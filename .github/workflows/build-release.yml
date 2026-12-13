@@ -127,25 +127,12 @@ jobs:
 
           TAG="v${APP_VERSION}-build.${APP_BUILD}-${{ github.run_number }}-${{ github.run_attempt }}"
           TITLE="Telegram Auto Backup v${APP_VERSION} (Build ${APP_BUILD})"
-          DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-release.apk"
-
-          NOTES=$(printf '%s\n' \
-            "Rilis **Telegram Auto Backup v${APP_VERSION} (Build ${APP_BUILD})** — APK release bertanda tangan resmi (signed)." \
-            "" \
-            "" \
-            "- **Application**: Telegram Auto Backup" \
-            "- **Application ID**: \`com.gfarbeckup.dev\`" \
-            "- **Version**: \`${APP_VERSION}\` (versionCode \`${APP_BUILD}\`)" \
-            "- **APK Size**: ${{ steps.apk.outputs.apk_human }} (${{ steps.apk.outputs.apk_bytes }} bytes)" \
-            "- **SHA-256**: \`${{ steps.apk.outputs.apk_sha256 }}\`" \
-            "- **Direct Download**: ${DIRECT_URL}" \
-          )
-
+          NOTES=""
           if [ -s "CHANGELOG.md" ]; then
-            LATEST_CHANGES=$(awk '/^### /{count++} count==1{print} count==2{exit}' CHANGELOG.md)
-            if [ -n "$LATEST_CHANGES" ]; then
-              NOTES=$(printf '%s\n\n## Catatan Rilis\n\n%s\n' "$NOTES" "$LATEST_CHANGES")
-            fi
+            NOTES=$(awk '/^### /{count++} count==1{print} count==2{exit}' CHANGELOG.md)
+          fi
+          if [ -z "$NOTES" ]; then
+            NOTES="### v${APP_VERSION} (Build ${APP_BUILD})"
           fi
 
           gh release create "$TAG" \
