@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.backup.ActiveTransferProgress
 import com.example.backup.BackupAndRestoreOrchestrator
@@ -98,7 +99,8 @@ fun HomeDashboardScreen(
     onNavigateToCollection: () -> Unit,
     onNavigateToActivity: () -> Unit,
     onRequestPermissions: () -> Unit,
-    onRequestBatteryUnrestricted: () -> Unit
+    onRequestBatteryUnrestricted: () -> Unit,
+    bottomContentPadding: Dp = 114.dp
 ) {
     val glass = LocalLiquidGlassColors.current
     val dateFormatter = remember {
@@ -109,7 +111,7 @@ fun HomeDashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .testTag("home_dashboard_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 114.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Header Banner

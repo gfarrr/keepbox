@@ -12,6 +12,7 @@ import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Base64
 import android.util.Size
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -346,8 +347,31 @@ object BackupMediaMetadataHelper {
         return null
     }
 
+    /**
+     * Mengekstrak thumbnail EXIF tertanam langsung dari header JPEG (atau berkas gambar lokal/irisan awal)
+     * tanpa perlu mengunduh seluruh file foto resolusi penuh.
+     */
+    fun extractExifThumbnailBitmap(
+        file: File,
+        maxDim: Int = 320
+    ): Bitmap? {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        val targetDim = maxDim.coerceIn(96, 720)
+        val thumbBytes = runCatching {
+            ExifInterface(file.absolutePath).thumbnailBytes
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = decodeSampledByteArray(thumbBytes, targetDim) ?: return null
+        val rotated = applyExifOrientationIfNeeded(
+            context = null,
+            bitmap = decoded,
+            localFile = file,
+            uri = null
+        )
+        return scaleDownAndConvertForThumbnail(rotated, targetDim)
+    }
+
     private fun applyExifOrientationIfNeeded(
-        context: Context,
+        context: Context?,
         bitmap: Bitmap,
         localFile: File?,
         uri: Uri?
@@ -358,7 +382,7 @@ object BackupMediaMetadataHelper {
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
                 )
-                uri != null -> IntegrityChecker.openOriginalInputStream(context, uri)?.use { stream ->
+                uri != null && context != null -> IntegrityChecker.openOriginalInputStream(context, uri)?.use { stream ->
                     ExifInterface(stream).getAttributeInt(
                         ExifInterface.TAG_ORIENTATION,
                         ExifInterface.ORIENTATION_NORMAL
@@ -509,8 +533,8 @@ object BackupMediaMetadataHelper {
 
     private fun extractEmbeddedArtworkFromAudioStream(input: BufferedInputStream): ByteArray? {
         input.mark(16)
-        val magic = ByteArray(4)
-        val read = readFullyAtMost(input, magic, 0, 4)
+        val magic = ByteArray(12)
+        val read = readFullyAtMost(input, magic, 0, 12)
         input.reset()
         if (read < 4) return null
         return when {
@@ -518,7 +542,52 @@ object BackupMediaMetadataHelper {
                 magic[2] == 'a'.code.toByte() && magic[3] == 'C'.code.toByte() -> parseFlacPictureBlock(input)
             magic[0] == 'I'.code.toByte() && magic[1] == 'D'.code.toByte() && magic[2] == '3'.code.toByte() ->
                 parseId3ApicArtwork(input)
+            magic[0] == 'O'.code.toByte() && magic[1] == 'g'.code.toByte() &&
+                magic[2] == 'g'.code.toByte() && magic[3] == 'S'.code.toByte() ->
+                parseOggPictureArtwork(input)
+            read >= 8 && magic[4] == 'f'.code.toByte() && magic[5] == 't'.code.toByte() &&
+                magic[6] == 'y'.code.toByte() && magic[7] == 'p'.code.toByte() ->
+                parseMp4CovrArtwork(input)
             else -> null
+        }
+    }
+
+    /**
+     * Mengukur perkiraan panjang blok header metadata audio (misal ID3v2) dari byte awal
+     * agar pemuatan sampul musik dapat mengambil lanjutan range secukupnya jika cover art > 512 KiB.
+     */
+    fun estimateAudioMetadataHeaderSpan(prefix: ByteArray): Long? {
+        if (prefix.size < 10) return null
+        if (prefix[0] == 'I'.code.toByte() && prefix[1] == 'D'.code.toByte() && prefix[2] == '3'.code.toByte()) {
+            val tagSize = decodeSynchsafeInt(prefix, 6).toLong()
+            if (tagSize > 0L) {
+                return 10L + tagSize
+            }
+        }
+        return null
+    }
+
+    private fun extractFlacPictureData(buf: ByteArray): ByteArray? {
+        // Struktur METADATA_BLOCK_PICTURE (FLAC RFC):
+        // 4B pictureType + 4B mimeLen + mime + 4B descLen + desc + 16B dims/depth/colors + 4B dataLen + data
+        var pos = 4
+        if (pos + 4 > buf.size) return null
+        val mimeLen = readIntBE(buf, pos)
+        pos += 4
+        if (mimeLen < 0 || pos + mimeLen + 4 > buf.size) return null
+        val mimeStr = String(buf, pos, mimeLen, StandardCharsets.US_ASCII)
+        if (mimeStr == "-->") return null
+        pos += mimeLen
+        val descLen = readIntBE(buf, pos)
+        pos += 4
+        if (descLen < 0 || pos + descLen + 20 > buf.size) return null
+        pos += descLen + 16
+        val picLen = readIntBE(buf, pos)
+        pos += 4
+        return if (picLen > 0 && pos + picLen <= buf.size) {
+            buf.copyOfRange(pos, pos + picLen)
+        } else {
+            null
         }
     }
 
@@ -539,27 +608,154 @@ object BackupMediaMetadataHelper {
             if (blockType == 6 && len in 32..MAX_ARTWORK_PAYLOAD_BYTES) {
                 val buf = ByteArray(len)
                 if (!readExact(input, buf)) return null
-                // Struktur METADATA_BLOCK_PICTURE (FLAC RFC):
-                // 4B pictureType + 4B mimeLen + mime + 4B descLen + desc + 16B dims/depth/colors + 4B dataLen + data
-                var pos = 4
-                if (pos + 4 > buf.size) continue
-                val mimeLen = readIntBE(buf, pos)
-                pos += 4
-                if (mimeLen < 0 || pos + mimeLen + 4 > buf.size) continue
-                pos += mimeLen
-                val descLen = readIntBE(buf, pos)
-                pos += 4
-                if (descLen < 0 || pos + descLen + 20 > buf.size) continue
-                pos += descLen + 16
-                val picLen = readIntBE(buf, pos)
-                pos += 4
-                if (picLen > 0 && pos + picLen <= buf.size) {
-                    return buf.copyOfRange(pos, pos + picLen)
-                }
+                extractFlacPictureData(buf)?.let { return it }
             } else {
                 skipFully(input, len.toLong())
             }
             if (isLast) break
+        }
+        return null
+    }
+
+    private fun parseOggPictureArtwork(input: InputStream): ByteArray? {
+        val maxOggScanBytes = 2 * 1024 * 1024
+        val buffer = ByteArrayOutputStream()
+        val pageHdr = ByteArray(27)
+        var pages = 0
+        while (pages < 48 && buffer.size() < maxOggScanBytes) {
+            if (!readExact(input, pageHdr)) break
+            if (pageHdr[0] != 'O'.code.toByte() || pageHdr[1] != 'g'.code.toByte() ||
+                pageHdr[2] != 'g'.code.toByte() || pageHdr[3] != 'S'.code.toByte()
+            ) break
+            val segCount = pageHdr[26].toInt() and 0xFF
+            val segTable = ByteArray(segCount)
+            if (!readExact(input, segTable)) break
+            var bodyLen = 0
+            for (s in segTable) bodyLen += (s.toInt() and 0xFF)
+            if (bodyLen > 0) {
+                val cap = (maxOggScanBytes - buffer.size()).coerceAtLeast(0)
+                val readLen = bodyLen.coerceAtMost(cap)
+                if (readLen > 0) {
+                    val body = ByteArray(readLen)
+                    if (!readExact(input, body)) break
+                    buffer.write(body)
+                }
+                if (bodyLen > readLen) skipFully(input, (bodyLen - readLen).toLong())
+            }
+            pages++
+        }
+        val bytes = buffer.toByteArray()
+        val vorbisMagic = "\u0003vorbis".toByteArray(StandardCharsets.ISO_8859_1)
+        val opusMagic = "OpusTags".toByteArray(StandardCharsets.US_ASCII)
+        val vIdx = indexOfBytes(bytes, vorbisMagic)
+        val startOffset = when {
+            vIdx >= 0 -> vIdx + vorbisMagic.size
+            else -> {
+                val oIdx = indexOfBytes(bytes, opusMagic)
+                if (oIdx >= 0) oIdx + opusMagic.size else return null
+            }
+        }
+        var pos = startOffset
+        if (pos + 4 > bytes.size) return null
+        val vendorLen = readIntLE(bytes, pos)
+        pos += 4
+        if (vendorLen < 0 || pos + vendorLen + 4 > bytes.size) return null
+        pos += vendorLen
+        val listLen = readIntLE(bytes, pos)
+        pos += 4
+        for (i in 0 until listLen.coerceIn(0, 512)) {
+            if (pos + 4 > bytes.size) break
+            val itemLen = readIntLE(bytes, pos)
+            pos += 4
+            if (itemLen < 0 || pos + itemLen > bytes.size) break
+            if (itemLen <= MAX_ARTWORK_PAYLOAD_BYTES * 2) {
+                val prefixLen = minOf(itemLen, 32)
+                val prefix = String(bytes, pos, prefixLen, StandardCharsets.US_ASCII)
+                val eqIdx = prefix.indexOf('=')
+                if (eqIdx > 0 && prefix.substring(0, eqIdx).trim().equals("METADATA_BLOCK_PICTURE", ignoreCase = true)) {
+                    val b64Start = pos + eqIdx + 1
+                    val b64Len = itemLen - (eqIdx + 1)
+                    if (b64Len > 16) {
+                        val b64Str = String(bytes, b64Start, b64Len, StandardCharsets.US_ASCII)
+                        val decodedBlock = runCatching { Base64.decode(b64Str, Base64.DEFAULT) }.getOrNull()
+                        if (decodedBlock != null && decodedBlock.size > 32) {
+                            extractFlacPictureData(decodedBlock)?.let { return it }
+                        }
+                    }
+                }
+            }
+            pos += itemLen
+        }
+        return null
+    }
+
+    private fun parseMp4CovrArtwork(input: InputStream): ByteArray? {
+        return scanMp4BoxesForCovr(input, maxDepthBytes = 64L * 1024L * 1024L, depth = 0)
+    }
+
+    private fun scanMp4BoxesForCovr(input: InputStream, maxDepthBytes: Long, depth: Int): ByteArray? {
+        if (depth > 8) return null
+        var consumed = 0L
+        val hdr = ByteArray(8)
+        while (consumed + 8 <= maxDepthBytes) {
+            if (!readExact(input, hdr)) break
+            val size32 = (readIntBE(hdr, 0).toLong() and 0xFFFFFFFFL)
+            val boxType = String(hdr, 4, 4, StandardCharsets.ISO_8859_1)
+            var headerBytes = 8L
+            val boxSize: Long = when (size32) {
+                0L -> break
+                1L -> {
+                    val ext = ByteArray(8)
+                    if (!readExact(input, ext)) break
+                    headerBytes = 16L
+                    readLongBE(ext, 0)
+                }
+                else -> size32
+            }
+            if (boxSize < headerBytes || consumed + boxSize > maxDepthBytes) break
+            val payloadSize = boxSize - headerBytes
+
+            when (boxType) {
+                "moov", "udta", "ilst" -> {
+                    val found = scanMp4BoxesForCovr(input, payloadSize, depth + 1)
+                    if (found != null) return found
+                }
+                "meta" -> {
+                    if (payloadSize >= 4) {
+                        skipFully(input, 4L)
+                        val found = scanMp4BoxesForCovr(input, payloadSize - 4L, depth + 1)
+                        if (found != null) return found
+                    } else {
+                        skipFully(input, payloadSize)
+                    }
+                }
+                "covr" -> {
+                    if (payloadSize in 16L..MAX_ARTWORK_PAYLOAD_BYTES.toLong()) {
+                        val raw = ByteArray(payloadSize.toInt())
+                        if (readExact(input, raw)) {
+                            extractMp4CovrDataBytes(raw)?.let { return it }
+                        }
+                    } else {
+                        skipFully(input, payloadSize)
+                    }
+                }
+                else -> skipFully(input, payloadSize)
+            }
+            consumed += boxSize
+        }
+        return null
+    }
+
+    private fun extractMp4CovrDataBytes(boxBytes: ByteArray): ByteArray? {
+        var pos = 0
+        while (pos + 8 <= boxBytes.size) {
+            val subSize = readIntBE(boxBytes, pos)
+            val subType = String(boxBytes, pos + 4, 4, StandardCharsets.ISO_8859_1)
+            if (subSize < 8 || pos + subSize > boxBytes.size) break
+            if (subType == "data" && subSize > 16) {
+                return boxBytes.copyOfRange(pos + 16, pos + subSize)
+            }
+            pos += subSize
         }
         return null
     }

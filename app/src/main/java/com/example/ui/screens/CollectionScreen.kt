@@ -87,6 +87,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,7 +109,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -135,6 +138,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -166,7 +170,7 @@ private val CloudBadgeBgColor = Color(0xCC061326)
 
 private val localVideoThumbSemaphore = Semaphore(2)
 private val localCoverExtractSemaphore = Semaphore(2)
-private val remoteCoverFetchSemaphore = Semaphore(2)
+private val remoteCoverFetchSemaphore = Semaphore(3)
 
 object CollectionCoverMemoryCache {
     private const val MAX_CACHE_KB = 16 * 1024 // 16 MiB batas maksimum memori sampul
@@ -504,7 +508,8 @@ fun CollectionScreen(
     onToggleItemSelection: (BackupItemEntity) -> Unit = {},
     onSelectAllClick: (List<BackupItemEntity>) -> Unit = {},
     onExitMultiSelect: () -> Unit = {},
-    onBatchDeleteClick: () -> Unit = {}
+    onBatchDeleteClick: () -> Unit = {},
+    bottomContentPadding: Dp = 115.dp
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -512,6 +517,7 @@ fun CollectionScreen(
     val orchestrator = remember(context) {
         ServiceLocator.getInstance(context.applicationContext).orchestrator
     }
+    val isPreviewBandwidthBusy by orchestrator.isUserPreviewDownloadingFlow.collectAsStateWithLifecycle()
     LaunchedEffect(lowEndMode) {
         CollectionCoverMemoryCache.configureForLowEnd(lowEndMode)
     }
@@ -877,7 +883,7 @@ fun CollectionScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 110.dp),
+                    .padding(bottom = bottomContentPadding),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(color = glass.accentCyan)
@@ -887,7 +893,7 @@ fun CollectionScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 110.dp),
+                    .padding(bottom = bottomContentPadding),
                 contentAlignment = Alignment.Center
             ) {
                 LiquidGlassCard(
@@ -947,7 +953,7 @@ fun CollectionScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        contentPadding = PaddingValues(bottom = 115.dp, end = if (showScrollbar) 6.dp else 0.dp),
+                        contentPadding = PaddingValues(bottom = bottomContentPadding, end = if (showScrollbar) 6.dp else 0.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(
@@ -991,23 +997,26 @@ fun CollectionScreen(
                                         for (colIndex in 0 until 3) {
                                             val cell = row.cells.getOrNull(colIndex)
                                             if (cell != null) {
-                                                val itemSelected = cell.item.id in selectedItemIds
-                                                Box(modifier = Modifier.weight(1f)) {
-                                                    GalleryGridTile(
-                                                        cell = cell,
-                                                        orchestrator = orchestrator,
-                                                        lowEndMode = lowEndMode,
-                                                        isMultiSelectMode = isMultiSelectMode,
-                                                        isSelected = itemSelected,
-                                                        onToggleSelection = onToggleItemSelection,
-                                                        onEnterMultiSelect = onEnterMultiSelect,
-                                                        onClick = onItemClick,
-                                                        onRestoreClick = onRestoreClick,
-                                                        onBackupNowClick = onBackupNowClick,
-                                                        onOpenExternalClick = onOpenExternalClick,
-                                                        onViewDetailClick = onViewDetailClick,
-                                                        onDeleteClick = onDeleteClick
-                                                    )
+                                                key(cell.item.id) {
+                                                    val itemSelected = cell.item.id in selectedItemIds
+                                                    Box(modifier = Modifier.weight(1f)) {
+                                                        GalleryGridTile(
+                                                            cell = cell,
+                                                            orchestrator = orchestrator,
+                                                            lowEndMode = lowEndMode,
+                                                            isPreviewBandwidthBusy = isPreviewBandwidthBusy,
+                                                            isMultiSelectMode = isMultiSelectMode,
+                                                            isSelected = itemSelected,
+                                                            onToggleSelection = onToggleItemSelection,
+                                                            onEnterMultiSelect = onEnterMultiSelect,
+                                                            onClick = onItemClick,
+                                                            onRestoreClick = onRestoreClick,
+                                                            onBackupNowClick = onBackupNowClick,
+                                                            onOpenExternalClick = onOpenExternalClick,
+                                                            onViewDetailClick = onViewDetailClick,
+                                                            onDeleteClick = onDeleteClick
+                                                        )
+                                                    }
                                                 }
                                             } else {
                                                 Spacer(modifier = Modifier.weight(1f))
@@ -1022,6 +1031,7 @@ fun CollectionScreen(
                                         formattedTime = row.formattedTime,
                                         orchestrator = orchestrator,
                                         lowEndMode = lowEndMode,
+                                        isPreviewBandwidthBusy = isPreviewBandwidthBusy,
                                         isMultiSelectMode = isMultiSelectMode,
                                         isSelected = row.cell.item.id in selectedItemIds,
                                         onToggleSelection = onToggleItemSelection,
@@ -1042,7 +1052,8 @@ fun CollectionScreen(
                     if (showScrollbar) {
                         CollectionScrollbarTrack(
                             listState = listState,
-                            totalCount = flattenedRows.size
+                            totalCount = flattenedRows.size,
+                            bottomPadding = bottomContentPadding
                         )
                     }
                 }
@@ -1052,6 +1063,7 @@ fun CollectionScreen(
                         listState = listState,
                         flattenedRows = flattenedRows,
                         lowEndMode = lowEndMode,
+                        bottomPadding = bottomContentPadding,
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
                 }
@@ -1063,7 +1075,8 @@ fun CollectionScreen(
 @Composable
 private fun CollectionScrollbarTrack(
     listState: LazyListState,
-    totalCount: Int
+    totalCount: Int,
+    bottomPadding: Dp = 115.dp
 ) {
     val glass = LocalLiquidGlassColors.current
     val coroutineScope = rememberCoroutineScope()
@@ -1081,7 +1094,7 @@ private fun CollectionScrollbarTrack(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(bottom = 115.dp, top = 8.dp, start = 2.dp)
+            .padding(bottom = bottomPadding, top = 8.dp, start = 2.dp)
             .width(14.dp)
             .testTag("collection_scrollbar_track")
             .pointerInput(totalCount) {
@@ -1151,6 +1164,7 @@ private fun CollectionScrollbarTooltipOverlay(
     listState: LazyListState,
     flattenedRows: List<CollectionRowItem>,
     lowEndMode: Boolean,
+    bottomPadding: Dp = 115.dp,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassColors.current
@@ -1192,7 +1206,7 @@ private fun CollectionScrollbarTooltipOverlay(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
-            .padding(bottom = 115.dp, top = 8.dp, end = 20.dp),
+            .padding(bottom = bottomPadding, top = 8.dp, end = 20.dp),
         contentAlignment = Alignment.TopEnd
     ) {
         val trackHeightPx = constraints.maxHeight.toFloat()
@@ -1364,7 +1378,7 @@ fun BackupStatusCornerBadge(
  * Komponen Sampul Visual (Cover Thumbnail) cerdas untuk halaman Koleksi:
  * 1. Mempertahankan sampul foto/video (`collection_covers`) secara permanen meskipun file asli di perangkat telah dihapus.
  * 2. Untuk video lokal, memuat frame thumbnail secara asinkron dengan Semaphore(3) agar scroll tetap ringan (tanpa ANR).
- * 3. Untuk item foto Cloud-Only (<= 15 MB) yang belum punya sampul di disk, mengunduh sampul otomatis tanpa memblokir UI.
+ * 3. Untuk item visual Hanya Cloud (Foto, Video, Musik), memuat sampul dari irisan kecil Telegram secara lazy dengan pembatalan otomatis saat scroll.
  */
 @Composable
 private fun CollectionVisualCoverOrIcon(
@@ -1376,7 +1390,8 @@ private fun CollectionVisualCoverOrIcon(
     isCloudOnly: Boolean,
     isCompactCard: Boolean,
     orchestrator: BackupAndRestoreOrchestrator,
-    lowEndMode: Boolean
+    lowEndMode: Boolean,
+    isPreviewBandwidthBusy: Boolean = false
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -1412,7 +1427,16 @@ private fun CollectionVisualCoverOrIcon(
         }
     }
 
-    LaunchedEffect(item.id, item.sourceUri, item.status, item.sha256, isCloudOnly, localUriLoadFailed, lowEndMode) {
+    LaunchedEffect(
+        item.id,
+        item.sourceUri,
+        item.status,
+        item.sha256,
+        isCloudOnly,
+        localUriLoadFailed,
+        lowEndMode,
+        isPreviewBandwidthBusy
+    ) {
         if (!isVisualMedia) return@LaunchedEffect
 
         // Jika gambar lokal bisa dimuat langsung oleh Coil (AsyncImage), tidak perlu IO sampul tambahan
@@ -1465,7 +1489,7 @@ private fun CollectionVisualCoverOrIcon(
         }
 
         // 3. Ekstrak & simpan sampul dari file lokal (termasuk artwork album Musik & fallback Foto)
-        //    atau dari cache pratinjau lengkap (collection_preview) untuk item video/musik/foto > 15 MB yang pernah diputar
+        //    atau dari cache pratinjau lengkap (collection_preview) untuk item video/musik/foto yang pernah diputar
         val hasCompletedPreviewCache = withContext(Dispatchers.IO) {
             orchestrator.getValidCompletedPreviewCacheFile(item) != null
         }
@@ -1491,33 +1515,39 @@ private fun CollectionVisualCoverOrIcon(
             }
         }
 
-        // 4. Auto-fetch sampul Telegram untuk foto atau video kecil single-part (<= 15 MB) jika file lokal tidak tersedia
+        // 4. Auto-fetch sampul Telegram secara lazy saat terlihat di layar (Foto, Vidio, dan Musik semua ukuran)
         val localPresent = canPreviewLocalUri && !localUriLoadFailed
         val shouldAutoFetchCover = !localPresent &&
+            !isPreviewBandwidthBusy &&
             item.collectionBadgeState == CollectionBackupBadgeState.SUDAH_BACKUP &&
-            (isPhoto || isVideo) &&
-            item.sizeBytes in 1L..(15L * 1024L * 1024L)
+            (isPhoto || isVideo || isMusic || descriptor.supportsVisualThumbnail) &&
+            !orchestrator.isRemoteCoverKnownUnavailable(item)
 
         if (!shouldAutoFetchCover) {
             return@LaunchedEffect
         }
 
         isAutoFetchingPreview = true
-        val fetchedCoverBitmap = remoteCoverFetchSemaphore.withPermit {
-            withContext(Dispatchers.IO) {
-                val ensuredCover = runCatching {
-                    orchestrator.ensureCollectionCoverAndPreview(item)
-                }.getOrNull()
-                if (ensuredCover != null && ensuredCover.exists() && ensuredCover.length() > 0L) {
-                    runCatching {
-                        decodeSampledBitmapFromPath(ensuredCover.absolutePath, maxDim = thumbDecodePx)
-                    }.getOrNull()
-                } else {
-                    null
+        val fetchedCoverBitmap = try {
+            remoteCoverFetchSemaphore.withPermit {
+                withContext(Dispatchers.IO) {
+                    val ensuredCover = orchestrator.ensureCollectionCoverAndPreview(item)
+                    if (ensuredCover != null && ensuredCover.exists() && ensuredCover.length() > 0L) {
+                        runCatching {
+                            decodeSampledBitmapFromPath(ensuredCover.absolutePath, maxDim = thumbDecodePx)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            isAutoFetchingPreview = false
         }
-        isAutoFetchingPreview = false
 
         if (fetchedCoverBitmap != null) {
             CollectionCoverMemoryCache.put(cacheKey, fetchedCoverBitmap)
@@ -1650,6 +1680,7 @@ private fun GalleryGridTile(
     cell: PreparedCollectionCell,
     orchestrator: BackupAndRestoreOrchestrator,
     lowEndMode: Boolean,
+    isPreviewBandwidthBusy: Boolean = false,
     isMultiSelectMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelection: (BackupItemEntity) -> Unit = {},
@@ -1716,7 +1747,8 @@ private fun GalleryGridTile(
             isCloudOnly = isCloudOnly,
             isCompactCard = false,
             orchestrator = orchestrator,
-            lowEndMode = lowEndMode
+            lowEndMode = lowEndMode,
+            isPreviewBandwidthBusy = isPreviewBandwidthBusy
         )
 
         if (isMultiSelectMode && isSelected) {
@@ -1888,6 +1920,7 @@ private fun CollectionItemCard(
     formattedTime: String,
     orchestrator: BackupAndRestoreOrchestrator,
     lowEndMode: Boolean,
+    isPreviewBandwidthBusy: Boolean = false,
     isMultiSelectMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelection: (BackupItemEntity) -> Unit = {},
@@ -1970,7 +2003,8 @@ private fun CollectionItemCard(
                         isCloudOnly = isCloudOnly,
                         isCompactCard = true,
                         orchestrator = orchestrator,
-                        lowEndMode = lowEndMode
+                        lowEndMode = lowEndMode,
+                        isPreviewBandwidthBusy = isPreviewBandwidthBusy
                     )
                     if (cell.isVideo || cell.isMusic) {
                         Box(

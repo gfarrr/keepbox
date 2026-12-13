@@ -28,9 +28,8 @@ class SeekMapCalibrator(private val seekMap: SeekMap) {
         if (contiguousBytes <= 0L) return 0f
 
         val safetyHeadroomBytes = when {
-            totalBytes <= 0L -> 64L * 1024L
-            totalBytes <= 2L * 1024L * 1024L -> 32L * 1024L
-            else -> 256L * 1024L
+            totalBytes <= 512L * 1024L -> 0L
+            else -> 16L * 1024L
         }
         val safeContiguous = (contiguousBytes - safetyHeadroomBytes).coerceAtLeast(0L)
         if (safeContiguous <= 0L) return 0f
@@ -42,7 +41,7 @@ class SeekMapCalibrator(private val seekMap: SeekMap) {
             if (lo > hi) return@repeat
             val mid = lo + (hi - lo) / 2L
             val points = seekMap.getSeekPoints(mid)
-            val reqBytePos = maxOf(points.first.position, points.second.position)
+            val reqBytePos = minOf(points.first.position, points.second.position).coerceAtLeast(0L)
             if (reqBytePos <= safeContiguous) {
                 bestUs = mid
                 lo = mid + 1L
@@ -50,7 +49,25 @@ class SeekMapCalibrator(private val seekMap: SeekMap) {
                 hi = mid - 1L
             }
         }
-        return (bestUs.toDouble() / durationUs.toDouble()).toFloat().coerceIn(0f, 0.995f)
+
+        // Interpolasi halus di antara keyframe p1..p2 agar bar abu-abu tidak tertinggal di keyframe lama
+        val edgePoints = seekMap.getSeekPoints(bestUs)
+        val p1 = edgePoints.first
+        val p2 = edgePoints.second
+        val effectiveUs = if (
+            p2.position > p1.position &&
+            p2.timeUs > p1.timeUs &&
+            safeContiguous > p1.position &&
+            safeContiguous < p2.position
+        ) {
+            val segRatio = ((safeContiguous - p1.position).toDouble() / (p2.position - p1.position).toDouble())
+                .coerceIn(0.0, 1.0)
+            (p1.timeUs + ((p2.timeUs - p1.timeUs).toDouble() * segRatio).toLong()).coerceIn(0L, durationUs)
+        } else {
+            bestUs
+        }
+
+        return (effectiveUs.toDouble() / durationUs.toDouble()).toFloat().coerceIn(0f, 0.999f)
     }
 
     fun targetByteOffsetForTimeFraction(fraction: Float, totalBytes: Long): Long {

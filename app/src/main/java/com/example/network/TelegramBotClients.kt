@@ -723,10 +723,147 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
         )
     }
 
+    data class TelegramRemoteFileMeta(
+        val filePath: String,
+        val fileSize: Long
+    )
+
     private data class RemoteTelegramFileInfo(
         val filePath: String,
         val fileSize: Long
     )
+
+    internal fun shouldUseLegacyFullDownloadForCover(): Boolean {
+        val clientClass = this@TelegramBackupClient.javaClass
+        if (clientClass == TelegramBackupClient::class.java) return false
+        return runCatching {
+            val overridesLegacy = clientClass.methods.any {
+                it.name == "downloadFileById" && it.declaringClass != TelegramBackupClient::class.java
+            }
+            val overridesRange = clientClass.methods.any {
+                (it.name == "getRemoteFileMeta" || it.name == "downloadFileRangeToBytes") &&
+                    it.declaringClass != TelegramBackupClient::class.java
+            }
+            overridesLegacy && !overridesRange
+        }.getOrDefault(false)
+    }
+
+    open suspend fun getRemoteFileMeta(
+        token: String,
+        fileId: String
+    ): TelegramApiResult<TelegramRemoteFileMeta> = withContext(Dispatchers.IO) {
+        if (fileId.isBlank()) {
+            return@withContext TelegramApiResult.Error(
+                httpCode = 400,
+                errorCode = 400,
+                description = "Telegram file_id kosong.",
+                isRetryable = false
+            )
+        }
+        val getFileUrl = "${buildBotUrl(token, "getFile")}?file_id=$fileId"
+        val getFileReq = Request.Builder().url(getFileUrl).get().build()
+        executeJsonRequest(getFileReq, clientToUse = downloadHttpClient) { resultObj ->
+            TelegramRemoteFileMeta(
+                filePath = resultObj.getString("file_path"),
+                fileSize = resultObj.optLong("file_size", -1L)
+            )
+        }
+    }
+
+    /**
+     * Mengunduh irisan byte kecil (HTTP Range) untuk ekstraksi thumbnail/cover art sampul
+     * tanpa mengunduh seluruh berkas dan membatalkan call OkHttp seketika bila coroutine dibatalkan.
+     */
+    open suspend fun downloadFileRangeToBytes(
+        token: String,
+        filePath: String,
+        startInclusive: Long,
+        endInclusive: Long
+    ): TelegramApiResult<ByteArray> = withContext(Dispatchers.IO) {
+        if (filePath.isBlank() || startInclusive < 0L || endInclusive < startInclusive) {
+            return@withContext TelegramApiResult.Error(
+                httpCode = 400,
+                errorCode = 400,
+                description = "Parameter range unduhan sampul tidak valid.",
+                isRetryable = false
+            )
+        }
+        val maxWantedBytes = ((endInclusive - startInclusive) + 1L)
+            .coerceIn(1L, 4L * 1024L * 1024L)
+            .toInt()
+        val fileUrl = buildFileDownloadUrl(token, filePath)
+        val req = Request.Builder()
+            .url(fileUrl)
+            .header("Range", "bytes=$startInclusive-$endInclusive")
+            .get()
+            .build()
+        val call = downloadHttpClient.newCall(req)
+        val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { call.cancel() }
+            }
+        }
+        try {
+            call.execute().use { response ->
+                currentCoroutineContext().ensureActive()
+                if (!response.isSuccessful) {
+                    return@withContext TelegramApiResult.Error(
+                        httpCode = response.code,
+                        errorCode = response.code,
+                        description = "Gagal mengunduh irisan sampul dari Telegram (HTTP ${response.code})",
+                        isRetryable = response.code == 429 || response.code >= 500
+                    )
+                }
+                val body = response.body ?: return@withContext TelegramApiResult.Error(
+                    httpCode = response.code,
+                    errorCode = -1,
+                    description = "Respons irisan sampul Telegram kosong.",
+                    isRetryable = true
+                )
+                if (response.code == 200 && startInclusive > 0L) {
+                    return@withContext TelegramApiResult.Error(
+                        httpCode = 200,
+                        errorCode = -1,
+                        description = "Server tidak mendukung HTTP Range untuk offset non-nol.",
+                        isRetryable = false
+                    )
+                }
+                val baos = ByteArrayOutputStream(minOf(maxWantedBytes, 256 * 1024))
+                val buf = ByteArray(32 * 1024)
+                var totalRead = 0
+                body.byteStream().use { inp ->
+                    while (totalRead < maxWantedBytes) {
+                        currentCoroutineContext().ensureActive()
+                        val toRead = minOf(buf.size, maxWantedBytes - totalRead)
+                        val r = inp.read(buf, 0, toRead)
+                        if (r == -1) break
+                        baos.write(buf, 0, r)
+                        totalRead += r
+                    }
+                    if (response.code == 200 && totalRead >= maxWantedBytes) {
+                        runCatching { call.cancel() }
+                    }
+                }
+                TelegramApiResult.Success(baos.toByteArray())
+            }
+        } catch (ce: CancellationException) {
+            runCatching { call.cancel() }
+            throw ce
+        } catch (e: IOException) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Unduhan irisan sampul dibatalkan", e)
+            }
+            evictIdleConnectionsQuietly(downloadHttpClient)
+            TelegramApiResult.Error(
+                httpCode = 0,
+                errorCode = -1,
+                description = "Gangguan jaringan saat mengunduh sampul: ${SecureTokenStore.redactSecrets(e.message)}",
+                isRetryable = true
+            )
+        } finally {
+            completionHandle?.dispose()
+        }
+    }
 
     internal fun computeDownloadSegmentCount(fileSizeBytes: Long, activeDownloadsCount: Int): Int {
         if (fileSizeBytes < 1_024L * 1024L) return 1
@@ -875,10 +1012,15 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
             val fileUrl = buildFileDownloadUrl(token, fileInfo.filePath)
             val expectedTotalSize = fileInfo.fileSize
             val baseSegments = computeDownloadSegmentCount(expectedTotalSize, concurrentCount)
-            val segmentCount = if (prefetchTailForHeader && expectedTotalSize >= 512L * 1024L) {
-                maxOf(baseSegments, 2)
+            val streamingSegments = if (expectedTotalSize >= 8L * 1024L * 1024L) {
+                minOf(baseSegments, 3)
             } else {
-                baseSegments
+                minOf(baseSegments, 2)
+            }
+            val segmentCount = if (prefetchTailForHeader && expectedTotalSize >= 512L * 1024L) {
+                maxOf(streamingSegments, 2)
+            } else {
+                streamingSegments
             }
 
             if (segmentCount > 1 && expectedTotalSize > 0L) {
@@ -1078,9 +1220,16 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
                                     chosen
                                 } ?: break
 
-                                val res = downloadByteRangeToBytes(
+                                val res = downloadByteRangeStreamingToRaf(
                                     fileUrl = fileUrl,
-                                    range = ranges[idx]
+                                    range = ranges[idx],
+                                    raf = raf,
+                                    rafLock = rafLock,
+                                    shouldAbort = { workerFailure.get() != null },
+                                    onChunkFlushed = { flushedStart, flushedEnd, deltaNewBytes ->
+                                        onRangeFlushed(flushedStart, flushedEnd)
+                                        onProgressBytes(totalDownloadedAtomic.addAndGet(deltaNewBytes))
+                                    }
                                 )
                                 when (res) {
                                     is TelegramApiResult.Error -> {
@@ -1088,17 +1237,9 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
                                         return
                                     }
                                     is TelegramApiResult.Success -> {
-                                        val startOff = ranges[idx].first
-                                        val bytes = res.data
-                                        synchronized(rafLock) {
-                                            raf.seek(startOff)
-                                            raf.write(bytes)
-                                        }
                                         synchronized(queueLock) {
                                             chunkStates[idx] = 2
                                         }
-                                        onRangeFlushed(startOff, startOff + bytes.size)
-                                        onProgressBytes(totalDownloadedAtomic.addAndGet(bytes.size.toLong()))
                                     }
                                 }
                             }
@@ -1111,7 +1252,7 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
 
                         var chunk0Written = 0L
                         var lastReported0 = 0L
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(32 * 1024)
                         body0.byteStream().use { input0 ->
                             var read: Int
                             while (input0.read(buffer).also { read = it } != -1) {
@@ -1123,7 +1264,7 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
                                     raf.write(buffer, 0, read)
                                 }
                                 chunk0Written += read
-                                val step = if (lastReported0 == 0L) 32 * 1024L else 64 * 1024L
+                                val step = 32 * 1024L
                                 if (chunk0Written - lastReported0 >= step) {
                                     val delta = chunk0Written - lastReported0
                                     onRangeFlushed(lastReported0, chunk0Written)
@@ -1404,6 +1545,150 @@ open class TelegramBackupClient : BaseTelegramBotClient() {
         } finally {
             completionHandle0?.dispose()
         }
+    }
+
+    private suspend fun downloadByteRangeStreamingToRaf(
+        fileUrl: String,
+        range: LongRange,
+        raf: RandomAccessFile,
+        rafLock: Any,
+        shouldAbort: () -> Boolean,
+        onChunkFlushed: (flushedStart: Long, flushedEndExclusive: Long, deltaNewBytes: Long) -> Unit
+    ): TelegramApiResult<Unit> {
+        val expectedRangeLen = (range.last - range.first) + 1L
+        var bytesFlushedInRange = 0L
+        var lastError: TelegramApiResult.Error? = null
+
+        for (attempt in 1..2) {
+            currentCoroutineContext().ensureActive()
+            if (shouldAbort()) {
+                return TelegramApiResult.Error(0, -1, "Unduhan segmen dihentikan.", isRetryable = false)
+            }
+            val reqStart = range.first + bytesFlushedInRange
+            if (reqStart > range.last) return TelegramApiResult.Success(Unit)
+
+            val req = Request.Builder()
+                .url(fileUrl)
+                .header("Range", "bytes=$reqStart-${range.last}")
+                .get()
+                .build()
+            val call = downloadHttpClient.newCall(req)
+            val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    runCatching { call.cancel() }
+                }
+            }
+            try {
+                call.execute().use { response ->
+                    currentCoroutineContext().ensureActive()
+                    if (response.code != 206) {
+                        val err = TelegramApiResult.Error(
+                            httpCode = response.code,
+                            errorCode = response.code,
+                            description = "Segmen gagal (HTTP ${response.code})",
+                            isRetryable = response.code == 429 || response.code >= 500
+                        )
+                        lastError = err
+                        if (attempt == 1 && err.isRetryable && currentCoroutineContext().isActive) {
+                            evictIdleConnectionsQuietly(downloadHttpClient)
+                            delay(200L)
+                            return@use
+                        }
+                        return err
+                    }
+                    val parsedRange = parseContentRangeStartAndTotal(response.header("Content-Range"))
+                    if (parsedRange != null && parsedRange.first != reqStart) {
+                        val err = TelegramApiResult.Error(
+                            httpCode = response.code,
+                            errorCode = -1,
+                            description = "Offset Content-Range tidak sesuai (${parsedRange.first} vs $reqStart).",
+                            isRetryable = true
+                        )
+                        lastError = err
+                        if (attempt == 1 && currentCoroutineContext().isActive) {
+                            bytesFlushedInRange = 0L
+                            evictIdleConnectionsQuietly(downloadHttpClient)
+                            delay(200L)
+                            return@use
+                        }
+                        return err
+                    }
+                    val body = response.body ?: return TelegramApiResult.Error(
+                        httpCode = response.code,
+                        errorCode = -1,
+                        description = "Respons segmen kosong.",
+                        isRetryable = true
+                    )
+
+                    val buf = ByteArray(32 * 1024)
+                    var localOffset = reqStart
+                    var pendingFlushStart = localOffset
+                    var pendingCount = 0L
+                    body.byteStream().use { inp ->
+                        var r: Int
+                        while (inp.read(buf).also { r = it } != -1) {
+                            currentCoroutineContext().ensureActive()
+                            if (shouldAbort()) {
+                                runCatching { call.cancel() }
+                                break
+                            }
+                            val writePos = localOffset
+                            synchronized(rafLock) {
+                                raf.seek(writePos)
+                                raf.write(buf, 0, r)
+                            }
+                            localOffset += r
+                            pendingCount += r
+                            if (pendingCount >= 32 * 1024L) {
+                                val flushedEnd = localOffset
+                                bytesFlushedInRange = flushedEnd - range.first
+                                onChunkFlushed(pendingFlushStart, flushedEnd, pendingCount)
+                                pendingFlushStart = flushedEnd
+                                pendingCount = 0L
+                            }
+                        }
+                    }
+                    if (pendingCount > 0L) {
+                        val flushedEnd = localOffset
+                        bytesFlushedInRange = flushedEnd - range.first
+                        onChunkFlushed(pendingFlushStart, flushedEnd, pendingCount)
+                    }
+                    if (shouldAbort()) {
+                        return TelegramApiResult.Error(0, -1, "Unduhan segmen dihentikan.", isRetryable = false)
+                    }
+                    if (bytesFlushedInRange != expectedRangeLen) {
+                        throw IOException("Panjang byte segmen tidak cocok ($bytesFlushedInRange vs $expectedRangeLen).")
+                    }
+                    return TelegramApiResult.Success(Unit)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: IOException) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("Unduhan segmen dibatalkan", e)
+                }
+                lastError = TelegramApiResult.Error(
+                    httpCode = 0,
+                    errorCode = -1,
+                    description = "Gangguan jaringan segmen: ${SecureTokenStore.redactSecrets(e.message)}",
+                    isRetryable = true
+                )
+                if (attempt == 1 && currentCoroutineContext().isActive) {
+                    evictIdleConnectionsQuietly(downloadHttpClient)
+                    delay(200L)
+                    continue
+                }
+                return lastError!!
+            } finally {
+                completionHandle?.dispose()
+            }
+        }
+        return lastError ?: TelegramApiResult.Error(
+            httpCode = 0,
+            errorCode = -1,
+            description = "Gagal mengunduh segmen file.",
+            isRetryable = true
+        )
     }
 
     private suspend fun downloadByteRangeToBytes(

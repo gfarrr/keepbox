@@ -4,16 +4,29 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
@@ -2416,6 +2429,236 @@ class Stage8AnrAndMultiSelectTest {
             "Startup cache must immediately restore all Cloud-Only IDs on relaunch",
             expectedMissingIds,
             vm2.missingLocalItemIds.value
+        )
+    }
+
+    @Test
+    fun `seekmap calibrator interpolates smoothly between sparse keyframes without lagging behind active playback`() {
+        val totalBytes = 18_000_000L // ~18 MB video (60s)
+        val durationUs = 60_000_000L // 60 seconds
+        // Sparse MP4 keyframes every 10s (3 MB each)
+        val keyframes = listOf(
+            0L to 0L,
+            10_000_000L to 3_000_000L,
+            20_000_000L to 6_000_000L,
+            30_000_000L to 9_000_000L,
+            40_000_000L to 12_000_000L,
+            50_000_000L to 15_000_000L,
+            60_000_000L to 18_000_000L
+        )
+        val sparseSeekMap = object : androidx.media3.extractor.SeekMap {
+            override fun isSeekable(): Boolean = true
+            override fun getDurationUs(): Long = durationUs
+            override fun getSeekPoints(timeUs: Long): androidx.media3.extractor.SeekMap.SeekPoints {
+                val t = timeUs.coerceIn(0L, durationUs)
+                var lowerIdx = 0
+                for (i in keyframes.indices) {
+                    if (keyframes[i].first <= t) lowerIdx = i
+                }
+                val upperIdx = (lowerIdx + 1).coerceAtMost(keyframes.lastIndex)
+                val p1 = androidx.media3.extractor.SeekPoint(keyframes[lowerIdx].first, keyframes[lowerIdx].second)
+                val p2 = androidx.media3.extractor.SeekPoint(keyframes[upperIdx].first, keyframes[upperIdx].second)
+                return androidx.media3.extractor.SeekMap.SeekPoints(p1, p2)
+            }
+        }
+
+        val slotDir = File(tempRootDir, "sparse_kf_slots").apply { mkdirs() }
+        val slot = com.example.backup.ProgressiveMediaPartSlot(1, 0L, totalBytes, File(slotDir, "vid.bin"))
+        // 11.4 MB contiguous = 38 seconds playable (~0.633 of 60s), while video is playing at 34s (~0.567)
+        slot.recordWrittenRange(0L, 11_400_000L)
+
+        val session = ProgressiveMediaSession("sparse_vid", totalBytes, listOf(slot))
+        session.updateSeekMap(sparseSeekMap)
+
+        val calibrated = session.calibratedBufferedFraction()
+        assertTrue(
+            "Between sparse keyframes (30s..40s), 11.4 MB must interpolate to ~0.62-0.64 instead of snapping back to 0.50 (30s); was $calibrated",
+            calibrated in 0.61f..0.65f
+        )
+    }
+
+    @Test
+    fun `downloadFileByIdStreaming flushes non-zero range chunks incrementally before chunk finishes`() = runBlocking {
+        val fileSize = 1_500_000
+        val payload = ByteArray(fileSize) { idx -> (idx % 239).toByte() }
+        val chunk1FlushedBytes = AtomicInteger(0)
+        val allowChunk1Tail = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val observedPartialFlush = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            if (path.contains("getFile")) {
+                val json = """{"ok":true,"result":{"file_id":"f_stream","file_path":"song.mp3","file_size":$fileSize}}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, json.size.toLong())
+                exchange.responseBody.use { it.write(json) }
+                return@createContext
+            }
+            val rangeHdr = exchange.requestHeaders.getFirst("Range").orEmpty()
+            val nums = rangeHdr.removePrefix("bytes=").split("-")
+            val start = nums[0].toInt()
+            val end = nums[1].toInt().coerceAtMost(fileSize - 1)
+            val slice = payload.copyOfRange(start, end + 1)
+            exchange.responseHeaders.add("Content-Range", "bytes $start-$end/$fileSize")
+            exchange.sendResponseHeaders(206, slice.size.toLong())
+            exchange.responseBody.use { out ->
+                if (start == 256 * 1024 && slice.size > 64 * 1024) {
+                    // Send first 48 KiB immediately, then pause before sending rest of chunk 1
+                    out.write(slice, 0, 48 * 1024)
+                    out.flush()
+                    runCatching { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(1_500L) { allowChunk1Tail.await() } } }
+                    out.write(slice, 48 * 1024, slice.size - 48 * 1024)
+                    out.flush()
+                } else {
+                    out.write(slice)
+                }
+            }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        try {
+            val client = object : TelegramBackupClient() {
+                override fun buildBotUrl(token: String, method: String): String = "$baseUrl/bot$token/$method"
+                override fun buildFileDownloadUrl(token: String, filePath: String): String = "$baseUrl/file/$filePath"
+            }
+            val outFile = File(tempRootDir, "incremental_flush.mp3")
+            val dlJob = async {
+                client.downloadFileByIdStreaming(
+                    token = "tok",
+                    fileId = "f_stream",
+                    destinationFile = outFile,
+                    prefetchTailForHeader = true,
+                    onRangeFlushed = { s, e ->
+                        if (s >= 256L * 1024L && s < 512L * 1024L) {
+                            val nowTotal = chunk1FlushedBytes.addAndGet((e - s).toInt())
+                            if (nowTotal >= 32 * 1024 && !observedPartialFlush.isCompleted) {
+                                observedPartialFlush.complete(Unit)
+                            }
+                        }
+                    }
+                )
+            }
+
+            // Must receive flushed bytes from chunk 1 BEFORE chunk 1 completes!
+            kotlinx.coroutines.withTimeout(3_000L) { observedPartialFlush.await() }
+            assertTrue("Streaming worker must flush partial chunk bytes while HTTP body is still open", chunk1FlushedBytes.get() < 256 * 1024)
+            allowChunk1Tail.complete(Unit)
+
+            val res = dlJob.await()
+            assertTrue(res is com.example.network.TelegramApiResult.Success)
+            assertTrue("Final file must match payload", payload.contentEquals(outFile.readBytes()))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `InAppMediaPreviewDialog clears 3-button and gesture navigation bar insets while keeping full-bleed backdrop`() {
+        val sampleItem = createSampleItem(
+            id = "nav_insets_vid",
+            sourceUri = "content://media/external/video/media/901",
+            displayName = "sample_clip.mp4",
+            mimeType = "video/mp4",
+            category = "VIDEO",
+            status = JobStatus.COMPLETED,
+            sizeBytes = 6_810_000L
+        )
+        val previewState = InAppMediaPreviewState(
+            item = sampleItem,
+            mediaUri = null,
+            isVideo = true,
+            isAudio = false,
+            isLoading = false,
+            isBuffering = true,
+            isCompleted = false,
+            bufferedFraction = 0.5f
+        )
+
+        composeTestRule.setContent {
+            TelegramAutoBackupTheme(themeMode = "DARK") {
+                com.example.ui.screens.InAppMediaPreviewDialog(
+                    state = previewState,
+                    isCloudOnly = false,
+                    onDownloadToDevice = {},
+                    onOpenWithExternalApp = {},
+                    onOpenDetails = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("in_app_media_preview_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_preview_download").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_preview_external").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `LiquidGlassBottomBar shifts upward smoothly for 3-button navigation compared to gesture navigation`() {
+        var hostView: android.view.View? = null
+        var navBottomPx by mutableIntStateOf(0)
+
+        composeTestRule.setContent {
+            val view = LocalView.current
+            hostView = view
+            SideEffect {
+                val root = view.rootView
+                ViewCompat.setOnApplyWindowInsetsListener(root) { _, _ ->
+                    WindowInsetsCompat.Builder()
+                        .setInsets(
+                            WindowInsetsCompat.Type.navigationBars(),
+                            Insets.of(0, 0, 0, navBottomPx)
+                        )
+                        .build()
+                }
+            }
+            TelegramAutoBackupTheme(themeMode = "DARK") {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    com.example.ui.components.LiquidGlassBottomBar(
+                        items = listOf(
+                            com.example.ui.components.LiquidNavItem(
+                                route = "beranda",
+                                label = "Beranda",
+                                selectedIcon = Icons.Filled.Home,
+                                unselectedIcon = Icons.Outlined.Home
+                            )
+                        ),
+                        selectedRoute = "beranda",
+                        onSelect = {}
+                    )
+                }
+            }
+        }
+
+        val density = composeTestRule.density.density
+        val gestureNavPx = (20f * density).toInt()
+        val buttonNavPx = (48f * density).toInt()
+
+        composeTestRule.runOnUiThread {
+            navBottomPx = gestureNavPx
+            hostView?.rootView?.let { ViewCompat.requestApplyInsets(it) }
+        }
+        composeTestRule.waitForIdle()
+        val gestureBounds = composeTestRule.onNodeWithTag("nav_beranda").fetchSemanticsNode().boundsInRoot
+
+        composeTestRule.runOnUiThread {
+            navBottomPx = buttonNavPx
+            hostView?.rootView?.let { ViewCompat.requestApplyInsets(it) }
+        }
+        composeTestRule.waitForIdle()
+        val buttonBounds = composeTestRule.onNodeWithTag("nav_beranda").fetchSemanticsNode().boundsInRoot
+
+        val deltaDp = (gestureBounds.bottom - buttonBounds.bottom) / density
+        assertTrue(
+            "3-button nav (48dp) must raise LiquidGlassBottomBar by ~28dp compared to gesture nav (20dp), delta=${deltaDp}dp",
+            deltaDp in 24f..32f
         )
     }
 

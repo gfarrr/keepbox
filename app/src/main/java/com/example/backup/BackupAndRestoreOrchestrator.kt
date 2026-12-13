@@ -41,6 +41,7 @@ import com.example.network.PolicyCheckResult
 import com.example.network.TelegramApiResult
 import com.example.network.TelegramBackupClient
 import com.example.security.SecureTokenStore
+import com.example.security.VerifiedBotConfig
 import com.example.ui.screens.CollectionCoverMemoryCache
 import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
@@ -48,6 +49,7 @@ import com.example.worker.MediaTriggerJobService
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -335,11 +337,18 @@ class BackupAndRestoreOrchestrator(
     private val liveActiveTransfers = ConcurrentHashMap<String, ActiveTransferProgress>()
     private val lastProgressEmitMillis = ConcurrentHashMap<String, Long>()
     private val slotWakeupChannel = Channel<Unit>(Channel.CONFLATED)
-    private val autoCoverDownloadSemaphore = Semaphore(permits = 1)
-    private val inFlightCoverDownloads = ConcurrentHashMap<String, Deferred<File?>>()
+    private val autoCoverDownloadSemaphore = Semaphore(permits = 3)
+    private val inFlightCoverDownloads = ConcurrentHashMap<String, Job>()
+    private val coverFetchMutexes = ConcurrentHashMap<String, Mutex>()
+    private val coverUnavailablePrefs by lazy {
+        context.getSharedPreferences("collection_cover_unavailable_v1", Context.MODE_PRIVATE)
+    }
+    private val unavailableRemoteCovers = ConcurrentHashMap<String, Long>()
+    private val transientCoverCooldownUntil = ConcurrentHashMap<String, Long>()
     private val inFlightPreviewPreparations = ConcurrentHashMap<String, Deferred<Result<PreparedCollectionMedia>>>()
     private val activeUserPreviewCount = AtomicInteger(0)
     private val _isUserPreviewDownloadingFlow = MutableStateFlow(false)
+    val isUserPreviewDownloadingFlow: StateFlow<Boolean> = _isUserPreviewDownloadingFlow.asStateFlow()
     private val requestedPreviewSeekFractions = ConcurrentHashMap<String, Float>()
     private val previewSeekRequestSeq = ConcurrentHashMap<String, Long>()
     private val activeProgressiveSessions = ConcurrentHashMap<String, ProgressiveMediaSession>()
@@ -5440,6 +5449,7 @@ class BackupAndRestoreOrchestrator(
         }
         if (!savedOk) return null
         syncCoverAliases(item, primaryCoverFile)
+        clearRemoteCoverUnavailable(item)
         return primaryCoverFile
     }
 
@@ -5684,9 +5694,65 @@ class BackupAndRestoreOrchestrator(
         return bmp
     }
 
+    private fun coverUnavailableKey(item: BackupItemEntity): String {
+        return "${item.id}_${item.sha256}_${item.sizeBytes}"
+    }
+
+    fun isRemoteCoverKnownUnavailable(item: BackupItemEntity): Boolean {
+        val key = coverUnavailableKey(item)
+        val now = System.currentTimeMillis()
+        val transientUntil = transientCoverCooldownUntil[key]
+        if (transientUntil != null) {
+            if (now < transientUntil) return true
+            transientCoverCooldownUntil.remove(key, transientUntil)
+        }
+        val memExpiry = unavailableRemoteCovers[key]
+        if (memExpiry != null) {
+            if (now < memExpiry) return true
+            unavailableRemoteCovers.remove(key, memExpiry)
+            runCatching { coverUnavailablePrefs.edit().remove(key).apply() }
+            return false
+        }
+        val prefExpiry = runCatching { coverUnavailablePrefs.getLong(key, 0L) }.getOrDefault(0L)
+        if (prefExpiry > 0L) {
+            if (now < prefExpiry) {
+                unavailableRemoteCovers[key] = prefExpiry
+                return true
+            }
+            runCatching { coverUnavailablePrefs.edit().remove(key).apply() }
+        }
+        return false
+    }
+
+    private fun markRemoteCoverPermanentlyUnavailable(item: BackupItemEntity) {
+        val key = coverUnavailableKey(item)
+        val expiresAt = System.currentTimeMillis() + 7L * 24L * 3600L * 1000L
+        unavailableRemoteCovers[key] = expiresAt
+        transientCoverCooldownUntil.remove(key)
+        runCatching { coverUnavailablePrefs.edit().putLong(key, expiresAt).apply() }
+    }
+
+    private fun markRemoteCoverTransientCooldown(item: BackupItemEntity) {
+        val key = coverUnavailableKey(item)
+        transientCoverCooldownUntil[key] = System.currentTimeMillis() + 15_000L
+    }
+
+    private fun clearRemoteCoverUnavailable(item: BackupItemEntity) {
+        val key = coverUnavailableKey(item)
+        unavailableRemoteCovers.remove(key)
+        transientCoverCooldownUntil.remove(key)
+        runCatching {
+            if (coverUnavailablePrefs.contains(key)) {
+                coverUnavailablePrefs.edit().remove(key).apply()
+            }
+        }
+    }
+
     /**
-     * Memastikan sampul (cover thumbnail) tersedia dan otomatis memulai proses pengunduhan tampilan dari Telegram
-     * di latar belakang apabila file asli di perangkat telah dihapus — bahkan sebelum pengguna menekan file tersebut.
+     * Memastikan sampul (cover thumbnail) tersedia untuk item visual (Foto, Vidio, Musik) dengan cara:
+     * 1. Cek cache sampul persisten (`filesDir/collection_covers`) serta file lokal / cache pratinjau.
+     * 2. Jika item Hanya Cloud, unduh irisan kecil thumbnail/header dari Telegram secara lazy (batas konkurensi 3),
+     *    dibatalkan seketika bila item keluar layar, dan disimpan terpisah dari cache pratinjau.
      */
     suspend fun ensureCollectionCoverAndPreview(targetItem: BackupItemEntity): File? = withContext(Dispatchers.IO) {
         val dbItem = dao.getItemById(targetItem.id)
@@ -5701,15 +5767,21 @@ class BackupAndRestoreOrchestrator(
             dbItem ?: targetItem
         }
         val descriptor = UniversalFileFormatResolver.resolve(item.displayName, item.mimeType)
-        val isVisual = item.category == BackupCategory.PHOTO.name ||
-            item.category == BackupCategory.VIDEO.name ||
-            item.category == BackupCategory.MUSIC.name ||
-            descriptor.supportsVisualThumbnail ||
-            descriptor.formatFamily == UniversalFormatFamily.PHOTO ||
-            descriptor.formatFamily == UniversalFormatFamily.VIDEO ||
+        val isVideo = item.category == BackupCategory.VIDEO.name ||
+            descriptor.formatFamily == UniversalFormatFamily.VIDEO
+        val isAudio = item.category == BackupCategory.MUSIC.name ||
             descriptor.formatFamily == UniversalFormatFamily.AUDIO
+        val isPhoto = item.category == BackupCategory.PHOTO.name ||
+            descriptor.formatFamily == UniversalFormatFamily.PHOTO
+        val isVisual = isPhoto || isVideo || isAudio || descriptor.supportsVisualThumbnail
 
         if (!isVisual) return@withContext null
+
+        getExistingPersistentCoverFile(item)?.let { existing ->
+            syncCoverAliases(item, existing)
+            clearRemoteCoverUnavailable(item)
+            return@withContext existing
+        }
 
         // 1. Jika file lokal atau cache pratinjau tersedia, ekstrak & simpan sampul sekarang juga
         val localOrCacheCover = captureAndPersistCoverFromLocalOrCache(item)
@@ -5730,53 +5802,499 @@ class BackupAndRestoreOrchestrator(
         }
 
         // Jangan jalankan pengunduhan sampul latar belakang item lain saat pengguna sedang membuka pratinjau
-        // atau saat proses upload aktif agar melihat gambar/video tetap kencang penuh
-        if (activeUserPreviewCount.get() > 0 || activeUploadSlotCounter.get() > 0) {
+        // agar pemutaran vidio/pratinjau interaktif mendapat bandwidth penuh.
+        if (activeUserPreviewCount.get() > 0) {
             return@withContext getExistingPersistentCoverFile(item)
         }
 
-        // 2. Jika file asli telah dihapus dari perangkat, lakukan auto-fetch latar belakang
-        //    untuk FOTO atau VIDEO kecil single-part (<= 15 MB) agar sampul foto & video tetap terlihat
-        //    tanpa membebani jaringan/CPU pada file berukuran besar.
-        val isAutoFetchEligibleMedia = (
-            item.category == BackupCategory.PHOTO.name ||
-                descriptor.formatFamily == UniversalFormatFamily.PHOTO ||
-                item.category == BackupCategory.VIDEO.name ||
-                descriptor.formatFamily == UniversalFormatFamily.VIDEO
-            ) && item.sizeBytes in 1L..(15L * 1024L * 1024L)
-        if (!isAutoFetchEligibleMedia) {
+        if (isRemoteCoverKnownUnavailable(item)) {
+            return@withContext null
+        }
+
+        val (resolvedItem, resolvedParts) = resolveEffectiveBackupAndParts(item)
+        val botConfig = tokenStore.getBackupBotConfig()
+        if (resolvedParts.isEmpty() || botConfig == null || botConfig.token.isBlank()) {
+            return@withContext getExistingPersistentCoverFile(item)
+        }
+        if (resolvedItem.botId != 0L && resolvedItem.botId != botConfig.effectiveBotId) {
             return@withContext getExistingPersistentCoverFile(item)
         }
 
-        val (_, resolvedParts) = resolveEffectiveBackupAndParts(item)
-        val canDownloadFromTelegram = resolvedParts.size == 1 && tokenStore.getBackupBotConfig() != null
+        val itemMutex = coverFetchMutexes.getOrPut(item.id) { Mutex() }
+        val parentJob = kotlin.coroutines.coroutineContext[Job]
+        val coverJob = Job(parentJob)
 
-        if (!canDownloadFromTelegram) {
-            return@withContext getExistingPersistentCoverFile(item)
-        }
-
-        val existingDeferred = inFlightCoverDownloads[item.id]
-        if (existingDeferred != null && existingDeferred.isActive) {
-            return@withContext existingDeferred.await()
-        }
-
-        val deferred = scope.async {
-            autoCoverDownloadSemaphore.withPermit {
-                if (activeUserPreviewCount.get() > 0 || activeUploadSlotCounter.get() > 0) {
-                    return@withPermit getExistingPersistentCoverFile(item)
+        return@withContext try {
+            withContext(coverJob) {
+                itemMutex.withLock {
+                    getExistingPersistentCoverFile(item)?.let { existing ->
+                        syncCoverAliases(item, existing)
+                        clearRemoteCoverUnavailable(item)
+                        return@withLock existing
+                    }
+                    if (isRemoteCoverKnownUnavailable(item) || activeUserPreviewCount.get() > 0) {
+                        return@withLock null
+                    }
+                    inFlightCoverDownloads[item.id] = coverJob
+                    try {
+                        autoCoverDownloadSemaphore.withPermit {
+                            coroutineContext.ensureActive()
+                            if (activeUserPreviewCount.get() > 0) {
+                                return@withPermit getExistingPersistentCoverFile(item)
+                            }
+                            fetchRemoteCoverThumbnail(
+                                item = item,
+                                resolvedItem = resolvedItem,
+                                resolvedParts = resolvedParts,
+                                botConfig = botConfig,
+                                isVideo = isVideo,
+                                isAudio = isAudio
+                            )
+                        }
+                    } finally {
+                        inFlightCoverDownloads.remove(item.id, coverJob)
+                    }
                 }
-                val prepResult = prepareItemForPreviewOrOpen(item, isUserInteractive = false)
-                val downloadedFile = prepResult.getOrNull()?.localCacheFile
-                captureAndPersistCoverFromLocalOrCache(item, explicitSourceFile = downloadedFile)
-                    ?: getExistingPersistentCoverFile(item)
+            }
+        } catch (ce: CancellationException) {
+            if (parentJob != null && !parentJob.isActive) {
+                throw ce
+            }
+            null
+        } finally {
+            coverJob.complete()
+            inFlightCoverDownloads.remove(item.id, coverJob)
+        }
+    }
+
+    private suspend fun fetchRemoteCoverThumbnail(
+        item: BackupItemEntity,
+        resolvedItem: BackupItemEntity,
+        resolvedParts: List<BackupPartEntity>,
+        botConfig: VerifiedBotConfig,
+        isVideo: Boolean,
+        isAudio: Boolean
+    ): File? {
+        val safeName = item.displayName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .ifBlank { "cover_${sanitizeFileKey(item.id)}" }
+        val coverTmpDir = File(context.cacheDir, "cover_fetch_tmp/${sanitizeFileKey(item.id)}").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            if (backupClient.shouldUseLegacyFullDownloadForCover()) {
+                if (resolvedParts.size != 1 || resolvedItem.sizeBytes !in 1L..(15L * 1024L * 1024L)) {
+                    return null
+                }
+                val tmpFile = File(coverTmpDir, safeName)
+                val dlRes = backupClient.downloadFileById(
+                    token = botConfig.token,
+                    fileId = resolvedParts.first().telegramFileId,
+                    destinationFile = tmpFile
+                )
+                if (dlRes is TelegramApiResult.Error) {
+                    if (!dlRes.isRetryable) {
+                        markRemoteCoverPermanentlyUnavailable(item)
+                    } else {
+                        markRemoteCoverTransientCooldown(item)
+                    }
+                    return null
+                }
+                val bmp = extractRealCoverBitmapFromTempFile(tmpFile, isVideo = isVideo, isAudio = isAudio)
+                if (bmp == null) {
+                    markRemoteCoverPermanentlyUnavailable(item)
+                    return null
+                }
+                val scaled = scaleDownBitmap(bmp, 320)
+                return persistCoverBitmapToDisk(item = item, bitmap = scaled, recycleAfterSave = true)
+            }
+
+            val part1 = resolvedParts.first()
+            val meta1Res = backupClient.getRemoteFileMeta(botConfig.token, part1.telegramFileId)
+            val meta1 = when (meta1Res) {
+                is TelegramApiResult.Success -> meta1Res.data
+                is TelegramApiResult.Error -> {
+                    if (!meta1Res.isRetryable) {
+                        markRemoteCoverPermanentlyUnavailable(item)
+                    } else {
+                        markRemoteCoverTransientCooldown(item)
+                    }
+                    return null
+                }
+            }
+            val remoteSize1 = if (meta1.fileSize > 0L) meta1.fileSize else part1.partSizeBytes
+
+            return when {
+                isAudio -> fetchRemoteAudioCover(
+                    item = item,
+                    resolvedItem = resolvedItem,
+                    resolvedParts = resolvedParts,
+                    botConfig = botConfig,
+                    filePath1 = meta1.filePath,
+                    remoteSize1 = remoteSize1,
+                    tmpDir = coverTmpDir,
+                    safeName = safeName
+                )
+                isVideo -> fetchRemoteVideoCover(
+                    item = item,
+                    resolvedItem = resolvedItem,
+                    resolvedParts = resolvedParts,
+                    botConfig = botConfig,
+                    filePath1 = meta1.filePath,
+                    remoteSize1 = remoteSize1,
+                    tmpDir = coverTmpDir,
+                    safeName = safeName
+                )
+                else -> fetchRemotePhotoCover(
+                    item = item,
+                    resolvedParts = resolvedParts,
+                    botConfig = botConfig,
+                    filePath1 = meta1.filePath,
+                    remoteSize1 = remoteSize1,
+                    tmpDir = coverTmpDir,
+                    safeName = safeName
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            runCatching { coverTmpDir.deleteRecursively() }
+        }
+    }
+
+    private fun extractRealCoverBitmapFromTempFile(
+        file: File,
+        isVideo: Boolean,
+        isAudio: Boolean,
+        maxDim: Int = 320
+    ): Bitmap? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return when {
+            isAudio -> BackupMediaMetadataHelper.extractAudioArtworkBitmap(
+                context = context,
+                sourceUri = null,
+                localFile = file,
+                maxDim = maxDim
+            )
+            isVideo -> BackupMediaMetadataHelper.extractVideoThumbnailBitmap(
+                context = context,
+                sourceUri = null,
+                localFile = file,
+                maxDim = maxDim
+            )
+            else -> BackupMediaMetadataHelper.extractImageThumbnailBitmap(
+                context = context,
+                sourceUri = null,
+                localFile = file,
+                maxDim = maxDim
+            )
+        }?.takeIf { it.width > 0 && it.height > 0 }
+    }
+
+    private suspend fun fetchRemotePhotoCover(
+        item: BackupItemEntity,
+        resolvedParts: List<BackupPartEntity>,
+        botConfig: VerifiedBotConfig,
+        filePath1: String,
+        remoteSize1: Long,
+        tmpDir: File,
+        safeName: String
+    ): File? {
+        val maxDirectPhotoBytes = 3L * 1024L * 1024L
+        val maxFallbackPhotoBytes = 6L * 1024L * 1024L
+        if (remoteSize1 <= 0L) {
+            markRemoteCoverPermanentlyUnavailable(item)
+            return null
+        }
+
+        val tmpFile = File(tmpDir, safeName)
+        if (resolvedParts.size == 1 && remoteSize1 <= maxDirectPhotoBytes) {
+            val res = backupClient.downloadFileRangeToBytes(
+                token = botConfig.token,
+                filePath = filePath1,
+                startInclusive = 0L,
+                endInclusive = remoteSize1 - 1L
+            )
+            val bytes = when (res) {
+                is TelegramApiResult.Success -> res.data
+                is TelegramApiResult.Error -> {
+                    if (!res.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                    return null
+                }
+            }
+            tmpFile.writeBytes(bytes)
+            val bmp = extractRealCoverBitmapFromTempFile(tmpFile, isVideo = false, isAudio = false)
+            if (bmp == null) {
+                markRemoteCoverPermanentlyUnavailable(item)
+                return null
+            }
+            return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(bmp, 320), recycleAfterSave = true)
+        }
+
+        // Foto besar (> 3 MB): ambil header 256 KiB terlebih dahulu untuk mengekstrak thumbnail EXIF tertanam
+        val headEnd = minOf(remoteSize1 - 1L, 256L * 1024L - 1L)
+        val headRes = backupClient.downloadFileRangeToBytes(
+            token = botConfig.token,
+            filePath = filePath1,
+            startInclusive = 0L,
+            endInclusive = headEnd
+        )
+        val headBytes = when (headRes) {
+            is TelegramApiResult.Success -> headRes.data
+            is TelegramApiResult.Error -> {
+                if (!headRes.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                return null
             }
         }
-        inFlightCoverDownloads[item.id] = deferred
-        try {
-            deferred.await()
-        } finally {
-            inFlightCoverDownloads.remove(item.id, deferred)
+        tmpFile.writeBytes(headBytes)
+        val exifBmp = BackupMediaMetadataHelper.extractExifThumbnailBitmap(tmpFile, maxDim = 320)
+        if (exifBmp != null && exifBmp.width > 0 && exifBmp.height > 0) {
+            return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(exifBmp, 320), recycleAfterSave = true)
         }
+
+        // Jika foto tunggal 3..6 MB tidak punya EXIF thumb (mis. PNG besar), unduh sisa sekali agar tetap muncul di galeri
+        if (resolvedParts.size == 1 && remoteSize1 <= maxFallbackPhotoBytes && headBytes.size < remoteSize1) {
+            val tailRes = backupClient.downloadFileRangeToBytes(
+                token = botConfig.token,
+                filePath = filePath1,
+                startInclusive = headBytes.size.toLong(),
+                endInclusive = remoteSize1 - 1L
+            )
+            when (tailRes) {
+                is TelegramApiResult.Success -> {
+                    FileOutputStream(tmpFile, true).use { it.write(tailRes.data) }
+                    val bmp = extractRealCoverBitmapFromTempFile(tmpFile, isVideo = false, isAudio = false)
+                    if (bmp != null) {
+                        return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(bmp, 320), recycleAfterSave = true)
+                    }
+                    markRemoteCoverPermanentlyUnavailable(item)
+                    return null
+                }
+                is TelegramApiResult.Error -> {
+                    if (!tailRes.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                    return null
+                }
+            }
+        }
+
+        markRemoteCoverPermanentlyUnavailable(item)
+        return null
+    }
+
+    private suspend fun fetchRemoteAudioCover(
+        item: BackupItemEntity,
+        resolvedItem: BackupItemEntity,
+        resolvedParts: List<BackupPartEntity>,
+        botConfig: VerifiedBotConfig,
+        filePath1: String,
+        remoteSize1: Long,
+        tmpDir: File,
+        safeName: String
+    ): File? {
+        if (remoteSize1 <= 0L) {
+            markRemoteCoverPermanentlyUnavailable(item)
+            return null
+        }
+        val initialCap = 512L * 1024L
+        val headEnd = minOf(remoteSize1 - 1L, initialCap - 1L)
+        val headRes = backupClient.downloadFileRangeToBytes(
+            token = botConfig.token,
+            filePath = filePath1,
+            startInclusive = 0L,
+            endInclusive = headEnd
+        )
+        val headBytes = when (headRes) {
+            is TelegramApiResult.Success -> headRes.data
+            is TelegramApiResult.Error -> {
+                if (!headRes.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                return null
+            }
+        }
+
+        val tmpFile = File(tmpDir, safeName)
+        tmpFile.writeBytes(headBytes)
+
+        // Jika ID3 tag mendeklarasikan ukuran > 512 KiB (sampul album beresolusi tinggi), tarik lanjutan hingga maks 2.5 MiB
+        val declaredHeaderSpan = BackupMediaMetadataHelper.estimateAudioMetadataHeaderSpan(headBytes)
+        if (declaredHeaderSpan != null &&
+            declaredHeaderSpan > headBytes.size.toLong() &&
+            headBytes.size.toLong() < remoteSize1
+        ) {
+            val targetMax = minOf(remoteSize1, declaredHeaderSpan + 64L, 2_621_440L)
+            if (targetMax > headBytes.size.toLong()) {
+                val extraRes = backupClient.downloadFileRangeToBytes(
+                    token = botConfig.token,
+                    filePath = filePath1,
+                    startInclusive = headBytes.size.toLong(),
+                    endInclusive = targetMax - 1L
+                )
+                if (extraRes is TelegramApiResult.Success && extraRes.data.isNotEmpty()) {
+                    FileOutputStream(tmpFile, true).use { it.write(extraRes.data) }
+                }
+            }
+        }
+
+        val headBmp = extractRealCoverBitmapFromTempFile(tmpFile, isVideo = false, isAudio = true)
+        if (headBmp != null) {
+            return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(headBmp, 320), recycleAfterSave = true)
+        }
+
+        // Untuk kontainer MP4/M4A yang atom `moov` + `covr`-nya diletakkan di akhir file
+        val isMp4Header = headBytes.size >= 8 &&
+            headBytes[4] == 'f'.code.toByte() && headBytes[5] == 't'.code.toByte() &&
+            headBytes[6] == 'y'.code.toByte() && headBytes[7] == 'p'.code.toByte()
+        if (isMp4Header) {
+            val lastPart = resolvedParts.last()
+            val (lastFilePath, lastRemoteSize) = if (resolvedParts.size == 1) {
+                filePath1 to remoteSize1
+            } else {
+                when (val lastMeta = backupClient.getRemoteFileMeta(botConfig.token, lastPart.telegramFileId)) {
+                    is TelegramApiResult.Success -> {
+                        val sz = if (lastMeta.data.fileSize > 0L) lastMeta.data.fileSize else lastPart.partSizeBytes
+                        lastMeta.data.filePath to sz
+                    }
+                    is TelegramApiResult.Error -> {
+                        if (!lastMeta.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                        return null
+                    }
+                }
+            }
+            val totalSize = if (resolvedParts.size == 1) {
+                remoteSize1
+            } else {
+                val computed = resolvedParts.dropLast(1).sumOf { it.partSizeBytes } + lastRemoteSize
+                maxOf(resolvedItem.sizeBytes, computed)
+            }
+            if (totalSize in (tmpFile.length() + 1L)..(80L * 1024L * 1024L) && lastRemoteSize > 0L) {
+                val tailLen = minOf(lastRemoteSize, 512L * 1024L)
+                val tailStart = (lastRemoteSize - tailLen).coerceAtLeast(0L)
+                val tailRes = backupClient.downloadFileRangeToBytes(
+                    token = botConfig.token,
+                    filePath = lastFilePath,
+                    startInclusive = tailStart,
+                    endInclusive = lastRemoteSize - 1L
+                )
+                if (tailRes is TelegramApiResult.Success && tailRes.data.isNotEmpty()) {
+                    val sparseFile = File(tmpDir, "sparse_$safeName")
+                    val currentHead = tmpFile.readBytes()
+                    RandomAccessFile(sparseFile, "rw").use { raf ->
+                        raf.setLength(totalSize)
+                        raf.seek(0L)
+                        raf.write(currentHead)
+                        val tailOffset = (totalSize - tailRes.data.size.toLong()).coerceAtLeast(0L)
+                        raf.seek(tailOffset)
+                        raf.write(tailRes.data)
+                    }
+                    val tailBmp = extractRealCoverBitmapFromTempFile(sparseFile, isVideo = false, isAudio = true)
+                    if (tailBmp != null) {
+                        return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(tailBmp, 320), recycleAfterSave = true)
+                    }
+                }
+            }
+        }
+
+        markRemoteCoverPermanentlyUnavailable(item)
+        return null
+    }
+
+    private suspend fun fetchRemoteVideoCover(
+        item: BackupItemEntity,
+        resolvedItem: BackupItemEntity,
+        resolvedParts: List<BackupPartEntity>,
+        botConfig: VerifiedBotConfig,
+        filePath1: String,
+        remoteSize1: Long,
+        tmpDir: File,
+        safeName: String
+    ): File? {
+        if (remoteSize1 <= 0L) {
+            markRemoteCoverPermanentlyUnavailable(item)
+            return null
+        }
+        val headCap = 1024L * 1024L // 1 MiB irisan awal
+        val headEnd = minOf(remoteSize1 - 1L, headCap - 1L)
+        val headRes = backupClient.downloadFileRangeToBytes(
+            token = botConfig.token,
+            filePath = filePath1,
+            startInclusive = 0L,
+            endInclusive = headEnd
+        )
+        val headBytes = when (headRes) {
+            is TelegramApiResult.Success -> headRes.data
+            is TelegramApiResult.Error -> {
+                if (!headRes.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                return null
+            }
+        }
+
+        val tmpFile = File(tmpDir, safeName)
+        tmpFile.writeBytes(headBytes)
+        val headBmp = extractRealCoverBitmapFromTempFile(tmpFile, isVideo = true, isAudio = false)
+        if (headBmp != null) {
+            return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(headBmp, 320), recycleAfterSave = true)
+        }
+
+        // Banyak rekaman layar Android menempatkan atom `moov` di akhir berkas: gabungkan head 1 MiB + tail 512 KiB
+        val lastPart = resolvedParts.last()
+        val (lastFilePath, lastRemoteSize) = if (resolvedParts.size == 1) {
+            filePath1 to remoteSize1
+        } else {
+            when (val lastMeta = backupClient.getRemoteFileMeta(botConfig.token, lastPart.telegramFileId)) {
+                is TelegramApiResult.Success -> {
+                    val sz = if (lastMeta.data.fileSize > 0L) lastMeta.data.fileSize else lastPart.partSizeBytes
+                    lastMeta.data.filePath to sz
+                }
+                is TelegramApiResult.Error -> {
+                    if (!lastMeta.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                    return null
+                }
+            }
+        }
+        val totalSize = if (resolvedParts.size == 1) {
+            remoteSize1
+        } else {
+            val computed = resolvedParts.dropLast(1).sumOf { it.partSizeBytes } + lastRemoteSize
+            maxOf(resolvedItem.sizeBytes, computed)
+        }
+
+        if (totalSize in (headBytes.size.toLong() + 1L)..(120L * 1024L * 1024L) && lastRemoteSize > 0L) {
+            val tailLen = minOf(lastRemoteSize, 512L * 1024L)
+            val tailStart = (lastRemoteSize - tailLen).coerceAtLeast(0L)
+            val tailRes = backupClient.downloadFileRangeToBytes(
+                token = botConfig.token,
+                filePath = lastFilePath,
+                startInclusive = tailStart,
+                endInclusive = lastRemoteSize - 1L
+            )
+            when (tailRes) {
+                is TelegramApiResult.Success -> {
+                    if (tailRes.data.isNotEmpty()) {
+                        val sparseFile = File(tmpDir, "sparse_$safeName")
+                        RandomAccessFile(sparseFile, "rw").use { raf ->
+                            raf.setLength(totalSize)
+                            raf.seek(0L)
+                            raf.write(headBytes)
+                            val tailOffset = (totalSize - tailRes.data.size.toLong()).coerceAtLeast(0L)
+                            raf.seek(tailOffset)
+                            raf.write(tailRes.data)
+                        }
+                        val sparseBmp = extractRealCoverBitmapFromTempFile(sparseFile, isVideo = true, isAudio = false)
+                        if (sparseBmp != null) {
+                            return persistCoverBitmapToDisk(item = item, bitmap = scaleDownBitmap(sparseBmp, 320), recycleAfterSave = true)
+                        }
+                    }
+                }
+                is TelegramApiResult.Error -> {
+                    if (!tailRes.isRetryable) markRemoteCoverPermanentlyUnavailable(item) else markRemoteCoverTransientCooldown(item)
+                    return null
+                }
+            }
+        }
+
+        markRemoteCoverPermanentlyUnavailable(item)
+        return null
     }
 
     // =========================================================================
@@ -5790,6 +6308,7 @@ class BackupAndRestoreOrchestrator(
     suspend fun calculatePreviewCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
         val cacheFolders = listOf(
             File(context.cacheDir, "collection_preview"),
+            File(context.cacheDir, "cover_fetch_tmp"),
             File(context.cacheDir, "preview_parts"),
             File(context.cacheDir, "preview_staging"),
             File(context.cacheDir, "restore_staging"),
@@ -5827,6 +6346,7 @@ class BackupAndRestoreOrchestrator(
 
         val cacheFolders = listOf(
             File(context.cacheDir, "collection_preview"),
+            File(context.cacheDir, "cover_fetch_tmp"),
             File(context.cacheDir, "preview_parts"),
             File(context.cacheDir, "preview_staging"),
             File(context.cacheDir, "restore_staging"),
@@ -6437,6 +6957,7 @@ class BackupAndRestoreOrchestrator(
     }
 
     private fun deletePersistentCoversForItem(item: BackupItemEntity) {
+        clearRemoteCoverUnavailable(item)
         for (coverFile in getCoverFileCandidates(item)) {
             runCatching {
                 if (coverFile.exists()) coverFile.delete()

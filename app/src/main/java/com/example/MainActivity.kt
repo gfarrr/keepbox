@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,7 +57,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -373,12 +377,18 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                 )
             }
         ) { innerPadding ->
+            val layoutDirection = LocalLayoutDirection.current
+            val bottomContentPadding = (innerPadding.calculateBottomPadding() + 8.dp).coerceAtLeast(16.dp)
             CachedTabHost(
                 currentRoute = currentRoute,
                 visitedRoutes = visitedRoutes,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = innerPadding.calculateTopPadding())
+                    .padding(
+                        start = innerPadding.calculateStartPadding(layoutDirection),
+                        top = innerPadding.calculateTopPadding(),
+                        end = innerPadding.calculateEndPadding(layoutDirection)
+                    )
             ) { screen, isActive ->
                 when (screen) {
                     ROUTE_HOME -> HomeRoute(
@@ -388,22 +398,28 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                         onNavigateToCollection = onNavigateToCollectionAction,
                         onNavigateToActivity = onNavigateToActivityAction,
                         onRequestPermissions = requestMediaPermissionsAction,
-                        onRequestBatteryUnrestricted = onRequestBatteryUnrestrictedAction
+                        onRequestBatteryUnrestricted = onRequestBatteryUnrestrictedAction,
+                        bottomContentPadding = bottomContentPadding
                     )
 
                     ROUTE_COLLECTION -> CollectionRoute(
                         viewModel = viewModel,
                         isTabActive = isActive,
-                        onPickFilesToBackup = onPickFilesAction
+                        onPickFilesToBackup = onPickFilesAction,
+                        bottomContentPadding = bottomContentPadding
                     )
 
-                    ROUTE_ACTIVITY -> ActivityRoute(viewModel = viewModel)
+                    ROUTE_ACTIVITY -> ActivityRoute(
+                        viewModel = viewModel,
+                        bottomContentPadding = bottomContentPadding
+                    )
 
                     ROUTE_SETTINGS -> SettingsRoute(
                         viewModel = viewModel,
                         onAddSafFolder = onAddSafFolderAction,
                         onExportCatalog = onExportCatalogAction,
-                        onImportCatalog = onImportCatalogAction
+                        onImportCatalog = onImportCatalogAction,
+                        bottomContentPadding = bottomContentPadding
                     )
                 }
             }
@@ -542,7 +558,8 @@ private fun HomeRoute(
     onNavigateToCollection: () -> Unit,
     onNavigateToActivity: () -> Unit,
     onRequestPermissions: () -> Unit,
-    onRequestBatteryUnrestricted: () -> Unit
+    onRequestBatteryUnrestricted: () -> Unit,
+    bottomContentPadding: Dp
 ) {
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val backupBot by viewModel.backupBotStatus.collectAsStateWithLifecycle()
@@ -579,7 +596,8 @@ private fun HomeRoute(
         onNavigateToCollection = onNavigateToCollection,
         onNavigateToActivity = onNavigateToActivity,
         onRequestPermissions = onRequestPermissions,
-        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted
+        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+        bottomContentPadding = bottomContentPadding
     )
 }
 
@@ -587,7 +605,8 @@ private fun HomeRoute(
 private fun CollectionRoute(
     viewModel: MainBackupViewModel,
     isTabActive: Boolean,
-    onPickFilesToBackup: () -> Unit
+    onPickFilesToBackup: () -> Unit,
+    bottomContentPadding: Dp
 ) {
     val catalogItems by viewModel.filteredCatalogItems.collectAsStateWithLifecycle()
     val missingLocalItemIds by viewModel.missingLocalItemIds.collectAsStateWithLifecycle()
@@ -619,12 +638,16 @@ private fun CollectionRoute(
         onToggleItemSelection = viewModel::toggleCollectionItemSelection,
         onSelectAllClick = viewModel::selectAllCollectionItems,
         onExitMultiSelect = viewModel::clearCollectionSelection,
-        onBatchDeleteClick = viewModel::requestBatchDeleteSelectedItems
+        onBatchDeleteClick = viewModel::requestBatchDeleteSelectedItems,
+        bottomContentPadding = bottomContentPadding
     )
 }
 
 @Composable
-private fun ActivityRoute(viewModel: MainBackupViewModel) {
+private fun ActivityRoute(
+    viewModel: MainBackupViewModel,
+    bottomContentPadding: Dp
+) {
     val activityItems by viewModel.activityTransferItems.collectAsStateWithLifecycle()
     val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
@@ -649,7 +672,8 @@ private fun ActivityRoute(viewModel: MainBackupViewModel) {
         onClearDiagnostics = viewModel::clearAllDiagnostics,
         onClearActivityHistory = viewModel::clearTransferActivityHistory,
         onDismissActivityItem = viewModel::dismissActivityItem,
-        onItemClick = viewModel::openItemDetail
+        onItemClick = viewModel::openItemDetail,
+        bottomContentPadding = bottomContentPadding
     )
 }
 
@@ -658,7 +682,8 @@ private fun SettingsRoute(
     viewModel: MainBackupViewModel,
     onAddSafFolder: () -> Unit,
     onExportCatalog: () -> Unit,
-    onImportCatalog: () -> Unit
+    onImportCatalog: () -> Unit,
+    bottomContentPadding: Dp
 ) {
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val backupBot by viewModel.backupBotStatus.collectAsStateWithLifecycle()
@@ -702,7 +727,8 @@ private fun SettingsRoute(
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
-        onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval
+        onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval,
+        bottomContentPadding = bottomContentPadding
     )
 }
 

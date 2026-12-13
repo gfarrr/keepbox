@@ -222,10 +222,10 @@ fun createBackupExoPlayer(
     }
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            if (isVideo) 12_000 else 15_000,
+            15_000,
             90_000,
-            if (isVideo) 250 else 500,
-            if (isVideo) 400 else 1_000
+            if (isVideo) 2_500 else 1_500,
+            if (isVideo) 4_500 else 3_000
         )
         .setBackBuffer(120_000, true)
         .build()

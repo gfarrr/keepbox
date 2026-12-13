@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.3.8 (Build 136)
+- **Perbaikan Sampul *Hanya Cloud* (Foto, Vidio, & Musik):** Memuat sampul secara lazy via irisan byte kecil (*HTTP Range*) saat terlihat di layar dengan batas konkurensi 3, tanpa terblokir oleh upload latar belakang dan langsung dibatalkan saat item digulir keluar layar.
+- **Dukungan Video > 15 MB & Sampul Audio Lengkap:** Menambahkan pengambilan irisan header+tail MP4 untuk thumbnail video berukuran besar/multi-part serta ekstraksi cover art ID3/FLAC/OGG/OPUS/M4A dari header.
+- **Penyimpanan Sampul Terpisah & Cache Kegagalan:** Sampul tersimpan permanen di `filesDir/collection_covers` sehingga tetap aman saat cache pratinjau dihapus, serta mencatat item tanpa thumbnail agar tidak mengulang unduhan dan memboroskan kuota.
+
 ### v1.3.7 (Build 135)
 - **Streaming Pratinjau Vidio Instan:** Mengambil chunk ujung berkas secara paralel agar atom `moov` MP4 terbaca lebih cepat sebelum unduhan penuh, mendukung prioritas seek byte-range, serta menampilkan progres buffering asli (`%` & MB) menggantikan angka detik simulasi.
 - **Pembeda Buffering Awal vs Pemutaran Berjalan:** Kartu status buffering hanya tampil saat pemutaran belum dimulai; jika vidio macet di tengah akibat koneksi lambat, hanya tampil *spinner* polos.

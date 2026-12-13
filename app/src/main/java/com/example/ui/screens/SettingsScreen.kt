@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.db.MonitoredFolderEntity
@@ -130,7 +131,8 @@ fun SettingsScreen(
     onChangeThemeColorPreset: (String) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
-    onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {}
+    onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
+    bottomContentPadding: Dp = 115.dp
 ) {
     val glass = LocalLiquidGlassColors.current
     val inputColors = OutlinedTextFieldDefaults.colors(
@@ -151,7 +153,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_screen"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 115.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {

@@ -1026,7 +1026,7 @@ class BackgroundMusicEngine(
                         else -> cur.mediaUri
                     }
                     val nextBuffered = prog.bufferedFraction.coerceIn(0f, 1f)
-                    val nextBucket = (nextBuffered * 200f).toInt()
+                    val nextBucket = (nextBuffered * 300f).toInt()
                     val uriChanged = resolvedUri != cur.mediaUri
                     val stateChanged = uriChanged ||
                         lastEmittedBuffering != prog.isBuffering ||

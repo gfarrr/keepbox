@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import android.content.Intent
 import android.provider.Settings
@@ -155,7 +156,8 @@ fun ActivityAndQueueScreen(
     onClearDiagnostics: () -> Unit = {},
     onClearActivityHistory: (onlyFailed: Boolean) -> Unit = {},
     onDismissActivityItem: (BackupItemEntity) -> Unit = {},
-    onItemClick: (BackupItemEntity) -> Unit
+    onItemClick: (BackupItemEntity) -> Unit,
+    bottomContentPadding: Dp = 115.dp
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -455,7 +457,7 @@ fun ActivityAndQueueScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 115.dp),
+                    contentPadding = PaddingValues(bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredTransferItems, key = { it.id }) { item ->
@@ -518,7 +520,7 @@ fun ActivityAndQueueScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 115.dp),
+                    contentPadding = PaddingValues(bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(logs, key = { it.id }) { log ->
@@ -538,7 +540,8 @@ fun ActivityAndQueueScreen(
                 systemStatus = systemStatus,
                 systemDiagnostics = systemDiagnostics,
                 dateFormat = dateFormat,
-                onClearDiagnostics = onClearDiagnostics
+                onClearDiagnostics = onClearDiagnostics,
+                bottomContentPadding = bottomContentPadding
             )
         }
     }
@@ -549,7 +552,8 @@ private fun SystemDiagnosticsTabContent(
     systemStatus: SystemMonitoringStatus,
     systemDiagnostics: List<SystemDiagnosticEntity>,
     dateFormat: SimpleDateFormat,
-    onClearDiagnostics: () -> Unit
+    onClearDiagnostics: () -> Unit,
+    bottomContentPadding: Dp = 120.dp
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -569,7 +573,7 @@ private fun SystemDiagnosticsTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("system_diagnostics_screen"),
-        contentPadding = PaddingValues(bottom = 120.dp),
+        contentPadding = PaddingValues(bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 0. Tombol Aksi Diagnostik di Atas agar langsung terlihat tanpa scroll panjang

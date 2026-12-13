@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -38,15 +39,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -95,6 +104,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -130,6 +140,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -149,6 +160,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -288,8 +302,32 @@ fun InAppMediaPreviewDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { window ->
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
+                    @Suppress("DEPRECATION")
+                    window.isStatusBarContrastEnforced = false
+                }
+                WindowInsetsControllerCompat(window, view).apply {
+                    isAppearanceLightStatusBars = !glass.isDark
+                    isAppearanceLightNavigationBars = !glass.isDark
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -298,6 +336,7 @@ fun InAppMediaPreviewDialog(
                         colors = listOf(animatedDialogBackdropTop, animatedDialogBackdropBottom)
                     )
                 )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(14.dp)
                 .testTag("in_app_media_preview_dialog")
         ) {
@@ -647,7 +686,7 @@ fun BufferedSeekBarWithGrayShadow(
     val clampedBuffered = bufferedFraction.coerceIn(0f, 1f)
     val animatedBuffered by animateFloatAsState(
         targetValue = clampedBuffered,
-        animationSpec = tween(durationMillis = 160, easing = LinearOutSlowInEasing),
+        animationSpec = tween(durationMillis = 65, easing = LinearOutSlowInEasing),
         label = "buffered_shadow_fraction"
     )
     var isDragging by remember { mutableStateOf(false) }
@@ -808,9 +847,30 @@ fun InAppVideoPlayerWithControls(
     var isUserSeeking by remember(itemId) { mutableStateOf(false) }
     var seekSliderMs by remember(itemId) { mutableFloatStateOf(0f) }
 
+    val exoBufferedFraction = if (durationMs > 0L && mediaUri != null && !hasPlayerError && !isWaitingForSeekBuffer) {
+        (exoBufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val activePlayFloorFraction = if (
+        durationMs > 0L &&
+        mediaUri != null &&
+        !hasPlayerError &&
+        !isWaitingForSeekBuffer &&
+        !isUserSeeking &&
+        (isPlaying || (hasPlaybackStarted && !isExoBuffering))
+    ) {
+        (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val effectiveBufferedFraction = when {
         state.isCompleted -> 1f
-        else -> state.bufferedFraction.coerceIn(0f, 1f)
+        else -> maxOf(
+            state.bufferedFraction.coerceIn(0f, 1f),
+            exoBufferedFraction,
+            activePlayFloorFraction
+        )
     }
 
     LaunchedEffect(
@@ -962,7 +1022,7 @@ fun InAppVideoPlayerWithControls(
                     isPlaying = playingNow
                 }
             }
-            delay(if (playingNow || isExoBuffering) 200L else 450L)
+            delay(if (playingNow || isExoBuffering) 150L else 450L)
         }
     }
 
@@ -1333,9 +1393,30 @@ fun InAppMusicPlayerView(
 
     val effectiveIsPlaying = isPlayingOverride ?: isPlaying
 
+    val exoBufferedFraction = if (durationMs > 0L && mediaUri != null && !hasPlayerError && !isWaitingForSeekBuffer) {
+        (exoBufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val activePlayFloorFraction = if (
+        durationMs > 0L &&
+        mediaUri != null &&
+        !hasPlayerError &&
+        !isWaitingForSeekBuffer &&
+        !isUserSeeking &&
+        (effectiveIsPlaying || (!isExoBuffering && currentPosMs > 0L))
+    ) {
+        (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val effectiveBufferedFraction = when {
         state.isCompleted -> 1f
-        else -> state.bufferedFraction.coerceIn(0f, 1f)
+        else -> maxOf(
+            state.bufferedFraction.coerceIn(0f, 1f),
+            exoBufferedFraction,
+            activePlayFloorFraction
+        )
     }
 
     LaunchedEffect(isExoBuffering, state.isCompleted, isWaitingForSeekBuffer, lastSeekWasLocalBuffered) {
@@ -1481,7 +1562,7 @@ fun InAppMusicPlayerView(
                     isPlaying = playingNow
                 }
             }
-            delay(if (playingNow || isExoBuffering) 200L else 450L)
+            delay(if (playingNow || isExoBuffering) 150L else 450L)
         }
     }
 
@@ -2167,6 +2248,11 @@ fun LiquidMusicMiniPlayerBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal)
+            )
             .padding(horizontal = 14.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(animatedMiniBg)
