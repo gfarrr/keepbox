@@ -2,6 +2,7 @@ package com.example
 
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.room.Room
@@ -20,6 +21,7 @@ import com.example.data.db.BackupCategory
 import com.example.data.db.BackupDatabase
 import com.example.data.db.BackupItemEntity
 import com.example.data.db.JobStatus
+import com.example.data.db.MonitoredFolderEntity
 import com.example.data.prefs.AppPreferencesRepository
 import com.example.data.prefs.MediaStoreVolumeCheckpoint
 import com.example.data.prefs.NetworkPolicyMode
@@ -35,6 +37,8 @@ import com.example.security.BotConfigStatus
 import com.example.security.SecureTokenStore
 import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
+import com.example.worker.BootRecoveryReceiver
+import com.example.worker.MediaTriggerJobService
 import com.example.worker.SystemDiagnosticTracker
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -693,5 +697,322 @@ class BackgroundAutoBackupRegressionTest {
         assertEquals(1, immediateFollowUps.size)
         assertEquals(WorkInfo.State.ENQUEUED, immediateFollowUps.first().state)
         assertTrue(BackupSyncWorker.TAG_IS_PENDING_FOLLOWUP_DELAYED in immediateFollowUps.first().tags)
+    }
+
+    @Test
+    fun `test 11 - delayed RETRY_WAIT or cooldown recovery is replaced immediately when new file arrives`() = runBlocking {
+        val retryItem = BackupItemEntity(
+            id = "retry-wait-item",
+            sourceUri = "file://${File(tempRootDir, "missing_retry.jpg").absolutePath}",
+            displayName = "missing_retry.jpg",
+            mimeType = "image/jpeg",
+            category = BackupCategory.PHOTO.name,
+            sizeBytes = 2048L,
+            sha256 = "",
+            status = JobStatus.RETRY_WAIT.name,
+            totalParts = 1,
+            uploadedParts = 0,
+            uploadedBytes = 0L,
+            botId = 101L,
+            targetChatId = chatId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            backedUpAt = null,
+            retryCount = 1,
+            nextRetryAt = System.currentTimeMillis() + 120_000L
+        )
+        db.backupDao().upsertItem(retryItem)
+
+        BackupSyncWorker.scheduleDelayedRetryRecoveryIfNeeded(
+            context = context,
+            fromWorkerWorkId = null,
+            triggerSource = "RETRY_WAIT_TEST"
+        )
+        val wm = WorkManager.getInstance(context)
+        val delayedInfos = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PENDING_RECOVERY)
+            .get(5, TimeUnit.SECONDS)
+        assertEquals(1, delayedInfos.size)
+        val delayedId = delayedInfos.first().id
+        assertTrue(BackupSyncWorker.TAG_PENDING_RECOVERY_DELAYED in delayedInfos.first().tags)
+
+        // New file arrives -> immediate enqueuePendingRecoveryWork must replace delayed timer rather than skipping
+        val newFile = File(tempRootDir, "brand_new_urgent.jpg").apply { writeBytes(ByteArray(1024) { 3 }) }
+        db.backupDao().upsertItem(
+            retryItem.copy(
+                id = "brand-new-queued",
+                sourceUri = Uri.fromFile(newFile).toString(),
+                displayName = "brand_new_urgent.jpg",
+                status = JobStatus.QUEUED.name,
+                retryCount = 0,
+                nextRetryAt = null
+            )
+        )
+        BackupSyncWorker.enqueuePendingRecoveryWork(
+            context = context,
+            triggerSource = "NEW_FILE_IMMEDIATE"
+        )
+
+        val immediateInfos = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PENDING_RECOVERY)
+            .get(5, TimeUnit.SECONDS)
+        assertEquals(1, immediateInfos.size)
+        assertTrue(
+            "Delayed recovery timer must be replaced by immediate work when new item arrives",
+            immediateInfos.first().id != delayedId &&
+                BackupSyncWorker.TAG_PENDING_RECOVERY_DELAYED !in immediateInfos.first().tags
+        )
+    }
+
+    @Test
+    fun `test 12 - CONTENT_TRIGGER_EMPTY_RECHECK continues boundedly for slow hidden IS_PENDING saves`() = runBlocking {
+        val wm = WorkManager.getInstance(context)
+        val pass = BackupSyncWorker.executeMediaEventWorkerPass(
+            context = context,
+            workId = "empty-recheck-attempt-0",
+            runAttemptCount = 0,
+            triggeredUris = emptyList(),
+            triggerSource = "CONTENT_TRIGGER_EMPTY_RECHECK(attempt=0)",
+            pendingWriteAttempt = 0,
+            isContentUriTriggerWork = false,
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), pass)
+
+        val followUps = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_IMMEDIATE_SCAN)
+            .get(5, TimeUnit.SECONDS)
+        assertEquals(1, followUps.size)
+        assertEquals(WorkInfo.State.ENQUEUED, followUps.first().state)
+        assertTrue(BackupSyncWorker.TAG_IS_PENDING_FOLLOWUP_DELAYED in followUps.first().tags)
+    }
+
+    @Test
+    fun `test 13 - out-of-order IS_PENDING row behind committed row does not advance checkpoint past pending ID`() = runBlocking {
+        prefs.saveMediaStoreCheckpoint(
+            MediaStoreVolumeCheckpoint(
+                volumeName = "external_primary",
+                mediaStoreVersion = "v1",
+                lastGenerationAdded = 60L,
+                lastGenerationModified = 60L,
+                lastDateAddedSec = 1_700_000_000L,
+                lastDateModifiedSec = 1_700_000_000L,
+                lastMaxMediaId = 7000L,
+                initialBaselineEstablished = true
+            )
+        )
+        // Row 7002 finishes before 7001; in DESC order 7002 is inspected first while 7001 is still IS_PENDING=1
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 7002L,
+            displayName = "faster_7002.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            dateAddedSec = 1_700_000_020L,
+            generationAdded = 72L,
+            isPending = 0,
+            createDiskFile = true
+        )
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 7001L,
+            displayName = "slower_7001.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 0L,
+            dateAddedSec = 1_700_000_010L,
+            generationAdded = 71L,
+            isPending = 1,
+            createDiskFile = true
+        )
+
+        val scan1 = scanner.scanCoordinator.submitScanAndAwait(
+            ScanRequest(
+                type = ScanType.MEDIASTORE_FAST,
+                source = ScanTriggerSource.WORK_MANAGER,
+                priority = ScanPriority.NEW_FILE_EVENT,
+                changedUris = setOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString())
+            )
+        )
+        assertEquals(1, scan1.enqueuedCount)
+
+        val ckpt = prefs.getMediaStoreCheckpoint("external_primary")
+        assertTrue(
+            "Checkpoint must stay below pending row 7001 (got maxId=${ckpt.lastMaxMediaId}, gen=${ckpt.lastGenerationAdded})",
+            ckpt.lastMaxMediaId < 7001L && ckpt.lastGenerationAdded < 71L
+        )
+    }
+
+    @Test
+    fun `test 14 - MainBackupViewModel refreshDeviceGalleryItems immediately enqueues new unbacked candidate when auto backup is on`() = runBlocking {
+        prefs.saveMediaStoreCheckpoint(
+            MediaStoreVolumeCheckpoint(
+                volumeName = "external_primary",
+                mediaStoreVersion = "v1",
+                lastGenerationAdded = 80L,
+                lastGenerationModified = 80L,
+                lastDateAddedSec = 1_700_000_000L,
+                lastDateModifiedSec = 1_700_000_000L,
+                lastMaxMediaId = 8000L,
+                initialBaselineEstablished = true
+            )
+        )
+        prefs.recordReconciliationTime(System.currentTimeMillis() - 10_000L)
+
+        val viewModel = com.example.ui.MainBackupViewModel(context.applicationContext as android.app.Application)
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 8050L,
+            displayName = "opened_app_capture_8050.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 6144L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            generationAdded = 85L,
+            isPending = 0,
+            createDiskFile = true
+        )
+
+        viewModel.refreshDeviceGalleryItems(force = true)
+
+        val uri8050 = "content://media/external/images/media/8050"
+        val deadline = System.currentTimeMillis() + 5_000L
+        var item8050: BackupItemEntity? = null
+        while (System.currentTimeMillis() < deadline) {
+            item8050 = db.backupDao().findAnyByUri(uri8050)
+            if (item8050 != null && item8050.status != JobStatus.NOT_BACKED_UP.name) break
+            kotlinx.coroutines.delay(50L)
+        }
+        assertNotNull("Newly visible item in Koleksi must be enqueued immediately for auto-backup", item8050)
+        assertTrue(
+            "Expected candidate in Koleksi to be visible",
+            viewModel.deviceMediaCandidates.value.any { it.uri.toString() == uri8050 }
+        )
+    }
+
+    @Test
+    fun `test 15 - PeriodicReconciliationWorker scans enabled SAF folders and dirty SAF trees instead of discarding them`() = runBlocking {
+        val safDir = File(tempRootDir, "saf_periodic_recovery").apply { mkdirs() }
+        val safFile = File(safDir, "saf_unseen_doc.pdf").apply { writeBytes(ByteArray(2048) { 0x2A }) }
+        val safTreeUri = Uri.fromFile(safDir).toString()
+
+        db.backupDao().insertMonitoredFolder(
+            MonitoredFolderEntity(
+                treeUri = safTreeUri,
+                displayName = "SAF Recovery Folder",
+                enabled = true,
+                addedAt = System.currentTimeMillis()
+            )
+        )
+        prefs.updatePersistedDirtySafTrees(setOf(safTreeUri))
+
+        val res = BackupSyncWorker.executePeriodicReconciliationWorkerPass(
+            context = context,
+            workId = "periodic-saf-recovery-test",
+            runAttemptCount = 0,
+            triggerSource = "PERIODIC_30M",
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), res)
+
+        val queuedSafItem = db.backupDao().getAllItemsSnapshot().firstOrNull {
+            it.displayName == safFile.name
+        }
+        assertNotNull("SAF file must be discovered and queued during PeriodicReconciliationWorker", queuedSafItem)
+        assertTrue("Persisted dirty SAF trees must be drained after periodic SAF scan", prefs.getPersistedDirtySafTrees().isEmpty())
+    }
+
+    @Test
+    fun `test 16 - BackupSyncWorker cancelled pass prioritizes shorter cooldown recovery over longer RETRY_WAIT timer`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val effectiveBotId = tokenStore.getBackupBotConfig()!!.effectiveBotId
+        val retryFile = File(tempRootDir, "retry_wait_long.jpg").apply { writeBytes(ByteArray(1024) { 1 }) }
+        val queuedFile = File(tempRootDir, "runnable_queued.jpg").apply { writeBytes(ByteArray(1024) { 2 }) }
+
+        db.backupDao().upsertItem(
+            BackupItemEntity(
+                id = "retry_long_1",
+                sourceUri = Uri.fromFile(retryFile).toString(),
+                displayName = retryFile.name,
+                mimeType = "image/jpeg",
+                category = BackupCategory.PHOTO.name,
+                sizeBytes = 1024L,
+                sha256 = "sha_retry_long_1",
+                status = JobStatus.RETRY_WAIT.name,
+                totalParts = 1,
+                uploadedParts = 0,
+                uploadedBytes = 0L,
+                botId = effectiveBotId,
+                targetChatId = chatId,
+                retryCount = 1,
+                nextRetryAt = now + 180_000L,
+                createdAt = now - 5_000L,
+                updatedAt = now - 1_000L,
+                backedUpAt = null
+            )
+        )
+        db.backupDao().upsertItem(
+            BackupItemEntity(
+                id = "queued_runnable_1",
+                sourceUri = Uri.fromFile(queuedFile).toString(),
+                displayName = queuedFile.name,
+                mimeType = "image/jpeg",
+                category = BackupCategory.PHOTO.name,
+                sizeBytes = 1024L,
+                sha256 = "sha_queued_runnable_1",
+                status = JobStatus.QUEUED.name,
+                totalParts = 1,
+                uploadedParts = 0,
+                uploadedBytes = 0L,
+                botId = effectiveBotId,
+                targetChatId = chatId,
+                createdAt = now - 3_000L,
+                updatedAt = now - 500L,
+                backedUpAt = null
+            )
+        )
+
+        BackupSyncWorker.simulatedWorkerFailureProvider = { uniqueWorkName, _ ->
+            if (uniqueWorkName == BackupSyncWorker.WORK_PENDING_RECOVERY) {
+                kotlinx.coroutines.CancellationException("Simulated OS cancellation with mixed queue")
+            } else null
+        }
+
+        val res = BackupSyncWorker.executePendingRecoveryWorkerPass(
+            context = context,
+            workId = "sync-cancel-cooldown-priority",
+            runAttemptCount = 0,
+            triggerSource = "PENDING_RECOVERY_QUEUE"
+        )
+        assertEquals(ListenableWorker.Result.success(), res)
+
+        val wm = WorkManager.getInstance(context)
+        val scheduled = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PENDING_RECOVERY).get(5, TimeUnit.SECONDS)
+        assertEquals(1, scheduled.size)
+        assertEquals(WorkInfo.State.ENQUEUED, scheduled.first().state)
+        assertTrue(
+            "Expected short cooldown recovery (ENQUEUED_COOLDOWN_RECOVERY) to take precedence over 180s delayed retry",
+            SystemDiagnosticTracker.recordedSchedulerEvents.any {
+                it.workName == BackupSyncWorker.WORK_PENDING_RECOVERY &&
+                    it.result == "ENQUEUED_COOLDOWN_RECOVERY"
+            }
+        )
+    }
+
+    @Test
+    fun `test 17 - BootRecoveryReceiver restores schedules and observers on ACTION_USER_UNLOCKED and ACTION_MY_PACKAGE_REPLACED`() = runBlocking {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelAllWork().result.get(5, TimeUnit.SECONDS)
+        wm.pruneWork().result.get(5, TimeUnit.SECONDS)
+
+        val receiver = BootRecoveryReceiver()
+        receiver.onReceive(context, Intent(Intent.ACTION_USER_UNLOCKED))
+        receiver.onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        val periodic = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PERIODIC_RECONCILIATION).get(5, TimeUnit.SECONDS)
+        val mediaEvent = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_EVENT).get(5, TimeUnit.SECONDS)
+        assertTrue(
+            "WORK_PERIODIC_RECONCILIATION must be restored after unlock/update",
+            periodic.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
+        )
+        assertTrue(
+            "WORK_MEDIA_EVENT must be restored after unlock/update",
+            mediaEvent.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
+        )
+        assertTrue("MediaStore observer must be registered on unlock/update recovery", scanner.isObserverRegistered())
+        assertFalse(BootRecoveryReceiver.hasActiveKeepAliveAlarm(context))
+        assertFalse(MediaTriggerJobService.hasAnyLegacyPendingJobs(context))
     }
 }

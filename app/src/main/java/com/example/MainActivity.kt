@@ -152,6 +152,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile
+    private var hasCompletedForegroundResumeOnce: Boolean = false
+
     override fun onResume() {
         super.onResume()
         handleMusicNotificationIntent(intent)
@@ -159,9 +162,15 @@ class MainActivity : ComponentActivity() {
         val locator = ServiceLocator.getInstance(appCtx)
         val resumedFromBackground = wasInactiveInBackground
         wasInactiveInBackground = false
+        val isInitialActivityResume = !hasCompletedForegroundResumeOnce
+        hasCompletedForegroundResumeOnce = true
         if (resumedFromBackground) {
             runCatching {
                 ViewModelProvider(this)[MainBackupViewModel::class.java].onAppResumedFromBackground()
+            }
+        } else if (isInitialActivityResume) {
+            runCatching {
+                ViewModelProvider(this)[MainBackupViewModel::class.java].refreshDeviceGalleryItems(force = true)
             }
         }
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {

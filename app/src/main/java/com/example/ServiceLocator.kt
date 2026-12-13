@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.core.os.UserManagerCompat
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -113,18 +114,20 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
             }
         }
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-            val locator = ServiceLocator.getInstance(this)
-            locator.engineScope.launch {
-                runCatching {
-                    SystemDiagnosticTracker.recordMemorySnapshot(
-                        context = this@TelegramBackupApplication,
-                        stage = "APP_START",
-                        componentName = "TelegramBackupApplication"
-                    )
-                    SystemDiagnosticTracker.inspectAndRecordProcessExits(this@TelegramBackupApplication)
+            if (UserManagerCompat.isUserUnlocked(this)) {
+                val locator = ServiceLocator.getInstance(this)
+                locator.engineScope.launch {
+                    runCatching {
+                        SystemDiagnosticTracker.recordMemorySnapshot(
+                            context = this@TelegramBackupApplication,
+                            stage = "APP_START",
+                            componentName = "TelegramBackupApplication"
+                        )
+                        SystemDiagnosticTracker.inspectAndRecordProcessExits(this@TelegramBackupApplication)
+                    }
                 }
+                locator.startBackgroundAutoBackupEngine()
             }
-            locator.startBackgroundAutoBackupEngine()
         } else {
             SystemDiagnosticTracker.recordMemorySnapshot(
                 context = this,
@@ -368,18 +371,34 @@ class ServiceLocator private constructor(context: Context) {
     fun startBackgroundAutoBackupEngine(
         triggerRecoveryScan: Boolean = BackupForegroundService.isAppProcessInForeground(appContext)
     ) {
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            !UserManagerCompat.isUserUnlocked(appContext)
+        ) {
+            return
+        }
         if (!engineStarted.compareAndSet(false, true)) {
-            // Jika mesin sudah hidup, pastikan observer tetap aktif di background thread tanpa menyalakan FGS idle
+            // Jika mesin sudah hidup, pastikan observer tetap aktif dan jalankan recovery scan saat app kembali ke foreground
             engineScope.launch {
                 runCatching {
                     val settings = preferences.getSnapshot()
                     if (settings.autoBackupEnabled) {
                         mediaScanner.registerObserversIfNeeded()
                         mediaScanner.startContinuousBackgroundWatch()
-                        if (triggerRecoveryScan &&
-                            orchestrator.hasEligibleTransferWork(isManualTrigger = false)
-                        ) {
-                            orchestrator.triggerQueueProcessing(isManualTrigger = false)
+                        if (triggerRecoveryScan) {
+                            mediaScanner.requestMediaScan(
+                                source = com.example.backup.ScanTriggerSource.RECOVERY
+                            )
+                            val hasSafFolders = runCatching {
+                                dao.getEnabledMonitoredFolders().isNotEmpty()
+                            }.getOrDefault(false)
+                            if (hasSafFolders) {
+                                mediaScanner.requestSafScan(
+                                    source = com.example.backup.ScanTriggerSource.RECOVERY
+                                )
+                            }
+                            if (orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
+                                orchestrator.triggerQueueProcessing(isManualTrigger = false)
+                            }
                         }
                     }
                 }
@@ -396,10 +415,16 @@ class ServiceLocator private constructor(context: Context) {
                                 dao.resetUnforwardedLogRetries()
                                 logger.flushPendingLogsToTelegram()
                                 val snap = preferences.getSnapshot()
-                                if (snap.autoBackupEnabled &&
-                                    orchestrator.hasRunnablePendingItems(isManualTrigger = false)
-                                ) {
-                                    orchestrator.triggerQueueProcessing(isManualTrigger = false)
+                                if (snap.autoBackupEnabled) {
+                                    BackupSyncWorker.ensurePersistentSchedulesRegistered(
+                                        context = appContext,
+                                        autoBackupEnabled = true,
+                                        policyMode = snap.networkPolicy,
+                                        triggerSource = "NetworkCallback.onAvailable"
+                                    )
+                                    if (orchestrator.hasRunnablePendingItems(isManualTrigger = false)) {
+                                        orchestrator.triggerQueueProcessing(isManualTrigger = false)
+                                    }
                                 }
                             }
                         }
@@ -436,7 +461,7 @@ class ServiceLocator private constructor(context: Context) {
                         val hasPendingRunnable = recoveredCount > 0 ||
                             orchestrator.hasRunnablePendingItems(isManualTrigger = false)
                         val staleReconcile = settings.lastReconciliationAt <= 0L ||
-                            (System.currentTimeMillis() - settings.lastReconciliationAt) >= 15 * 60_000L
+                            (System.currentTimeMillis() - settings.lastReconciliationAt) >= 2 * 60_000L
                         val newlyDetectedExits = runCatching {
                             SystemDiagnosticTracker.inspectAndRecordProcessExits(appContext)
                         }.getOrDefault(emptyList())

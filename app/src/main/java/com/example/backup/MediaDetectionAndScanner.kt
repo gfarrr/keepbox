@@ -1127,9 +1127,7 @@ class MediaDetectionAndScanner(
 
         val postScanSettings = preferences.getSnapshot()
         if (queued > 0 && postScanSettings.autoBackupEnabled && orchestrator.canAttemptAutoDispatchOrSelfHeal()) {
-            if (!com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()) {
-                orchestrator.triggerQueueProcessing(isManualTrigger = false)
-            }
+            orchestrator.triggerQueueProcessing(isManualTrigger = false)
         }
 
         val durationMs = (System.currentTimeMillis() - scanStartMs).coerceAtLeast(0L)
@@ -2015,8 +2013,7 @@ class MediaDetectionAndScanner(
         orchestrator.recoverInterruptedJobsIfNeeded()
 
         if (orchestrator.canAttemptAutoDispatchOrSelfHeal() &&
-            orchestrator.hasRunnablePendingItems(isManualTrigger = false) &&
-            !com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()
+            orchestrator.hasRunnablePendingItems(isManualTrigger = false)
         ) {
             orchestrator.triggerQueueProcessing(isManualTrigger = false)
         }
@@ -2175,9 +2172,7 @@ class MediaDetectionAndScanner(
                         updateSafMetadataResolvedSizeIfNeeded(uriStr, outcome.item.sizeBytes)
                     }
                     com.example.worker.SystemDiagnosticTracker.totalFilesEnqueued++
-                    if ((newlyQueued == 1 || newlyQueued % 3 == 0) &&
-                        !com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()
-                    ) {
+                    if (newlyQueued == 1 || newlyQueued % 3 == 0) {
                         orchestrator.triggerQueueProcessing(isManualTrigger = false)
                     }
                 }
@@ -2202,9 +2197,7 @@ class MediaDetectionAndScanner(
                 orchestrator.hasRunnablePendingItems(isManualTrigger = false))
 
         if (shouldStartQueue && (preferences.getSnapshot().autoBackupEnabled || forceAllowWhenAutoBackupDisabled)) {
-            if (!com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()) {
-                orchestrator.triggerQueueProcessing(isManualTrigger = false)
-            }
+            orchestrator.triggerQueueProcessing(isManualTrigger = false)
         }
         val nowReconcile = System.currentTimeMillis()
         com.example.worker.SystemDiagnosticTracker.lastReconciliationTimestamp = nowReconcile
@@ -3119,6 +3112,9 @@ class MediaDetectionAndScanner(
         var maxDateAddedSec = checkpoint?.lastDateAddedSec ?: 0L
         var maxDateModSec = checkpoint?.lastDateModifiedSec ?: 0L
         var maxMediaId = checkpoint?.lastMaxMediaId ?: 0L
+        var minPendingId = Long.MAX_VALUE
+        var minPendingGenAdded = Long.MAX_VALUE
+        var minPendingGenMod = Long.MAX_VALUE
         var truncatedByLimit = false
 
         try {
@@ -3185,15 +3181,20 @@ class MediaDetectionAndScanner(
                             checkpoint.lastDateModifiedSec > 0L
                         )
                     if (checkpoint != null && checkpoint.initialBaselineEstablished && hasAnyWatermark) {
-                        val isAfterGen = (checkpoint.lastGenerationAdded > 0L || checkpoint.lastGenerationModified > 0L) &&
+                        val hasGenWatermark = checkpoint.lastGenerationAdded > 0L || checkpoint.lastGenerationModified > 0L
+                        val rowHasGen = genAdded > 0L || genMod > 0L
+                        val isAfterGen = hasGenWatermark && rowHasGen &&
                             (genAdded > checkpoint.lastGenerationAdded || genMod > checkpoint.lastGenerationModified)
                         val isAfterId = checkpoint.lastMaxMediaId > 0L && id > checkpoint.lastMaxMediaId
                         val isAfterDate = checkpoint.lastDateAddedSec > 0L &&
                             (dateSec > checkpoint.lastDateAddedSec || modSec > checkpoint.lastDateModifiedSec)
+                        val isSameTimestampWithoutGen = (!hasGenWatermark || !rowHasGen) &&
+                            checkpoint.lastDateAddedSec > 0L &&
+                            (dateSec >= checkpoint.lastDateAddedSec || modSec >= checkpoint.lastDateModifiedSec)
                         val isSameTimestampNewId = checkpoint.lastDateAddedSec > 0L &&
                             dateSec == checkpoint.lastDateAddedSec &&
                             id > checkpoint.lastMaxMediaId
-                        if (!isAfterGen && !isAfterId && !isAfterDate && !isSameTimestampNewId) {
+                        if (!isAfterGen && !isAfterId && !isAfterDate && !isSameTimestampWithoutGen && !isSameTimestampNewId) {
                             continue
                         }
                     }
@@ -3207,6 +3208,9 @@ class MediaDetectionAndScanner(
                     if (pendingCol >= 0 && !cursor.isNull(pendingCol) && cursor.getInt(pendingCol) == 1) {
                         pendingWriteUris.add(contentUriStr)
                         skippedPendingCount++
+                        if (id < minPendingId) minPendingId = id
+                        if (genAdded > 0L && genAdded < minPendingGenAdded) minPendingGenAdded = genAdded
+                        if (genMod > 0L && genMod < minPendingGenMod) minPendingGenMod = genMod
                         recordSkippedFile(contentUriStr, rawName ?: "media_$id", "IS_PENDING_WRITING")
                         continue
                     }
@@ -3303,6 +3307,9 @@ class MediaDetectionAndScanner(
                     if (size <= 0L) {
                         pendingWriteUris.add(contentUriStr)
                         skippedZeroOrInvalidCount++
+                        if (id < minPendingId) minPendingId = id
+                        if (genAdded > 0L && genAdded < minPendingGenAdded) minPendingGenAdded = genAdded
+                        if (genMod > 0L && genMod < minPendingGenMod) minPendingGenMod = genMod
                         recordSkippedFile(contentUriStr, rawName ?: "media_$id", "ZERO_BYTES_OR_WRITING")
                         continue
                     }
@@ -3385,15 +3392,27 @@ class MediaDetectionAndScanner(
                 message = "URI: $collectionUriStr | Alasan: $safeReason"
             )
         }
+        val safeMaxMediaId = if (minPendingId < Long.MAX_VALUE) {
+            minOf(maxMediaId, (minPendingId - 1L).coerceAtLeast(0L))
+                .coerceAtLeast(checkpoint?.lastMaxMediaId ?: 0L)
+        } else maxMediaId
+        val safeMaxGenAdded = if (minPendingGenAdded < Long.MAX_VALUE) {
+            minOf(maxGenAdded, (minPendingGenAdded - 1L).coerceAtLeast(0L))
+                .coerceAtLeast(checkpoint?.lastGenerationAdded ?: 0L)
+        } else maxGenAdded
+        val safeMaxGenMod = if (minPendingGenMod < Long.MAX_VALUE) {
+            minOf(maxGenMod, (minPendingGenMod - 1L).coerceAtLeast(0L))
+                .coerceAtLeast(checkpoint?.lastGenerationModified ?: 0L)
+        } else maxGenMod
         return MediaStoreCategoryQueryOutput(
             candidates = result,
             rowsExamined = rowsExamined,
             skippedKnown = skippedKnownCount,
-            maxGenerationAdded = maxGenAdded,
-            maxGenerationModified = maxGenMod,
+            maxGenerationAdded = safeMaxGenAdded,
+            maxGenerationModified = safeMaxGenMod,
             maxDateAddedSec = maxDateAddedSec,
             maxDateModifiedSec = maxDateModSec,
-            maxMediaId = maxMediaId,
+            maxMediaId = safeMaxMediaId,
             truncatedByLimit = truncatedByLimit
         )
     }

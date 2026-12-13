@@ -490,7 +490,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     init {
-        locator.startBackgroundAutoBackupEngine()
+        locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = false)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cachedMissing = loadPersistedMissingLocalItemIds()
             if (cachedMissing.isNotEmpty() && _missingLocalItemIds.value.isEmpty() && !hasCompletedInitialMissingScan) {
@@ -530,7 +530,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             @OptIn(kotlinx.coroutines.FlowPreview::class)
             locator.mediaScanner.deviceMediaChangeTick
-                .debounce(1500L)
+                .debounce(300L)
                 .collect { tick ->
                     try {
                         if (tick > 0L && (tick > lastGalleryScanStartedAtMs || _deviceMediaCandidates.value.isEmpty())) {
@@ -1180,7 +1180,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshDeviceGalleryItems(force: Boolean = false) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            if (!force && _deviceMediaCandidates.value.isNotEmpty() && (now - lastGalleryRefreshAtMs) < 15_000L) {
+            if (!force && _deviceMediaCandidates.value.isNotEmpty() && (now - lastGalleryRefreshAtMs) < 1_500L) {
                 return@launch
             }
             if (!force && galleryScanMutex.isLocked) return@launch
@@ -1195,7 +1195,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         skipMissingRecheck: Boolean
     ) {
         val innerNow = System.currentTimeMillis()
-        if (!force && _deviceMediaCandidates.value.isNotEmpty() && (innerNow - lastGalleryRefreshAtMs) < 15_000L) {
+        if (!force && _deviceMediaCandidates.value.isNotEmpty() && (innerNow - lastGalleryRefreshAtMs) < 1_500L) {
             return
         }
         lastGalleryScanStartedAtMs = innerNow
@@ -1284,6 +1284,70 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         deletedLocalOnlyUris = deletedLocalOnly,
                         bypassPresentCache = force
                     )
+                }
+            }
+
+            val settingsSnapshot = locator.preferences.getSnapshot()
+            if (settingsSnapshot.autoBackupEnabled && scanned.isNotEmpty()) {
+                val primaryCheckpoint = locator.preferences.getMediaStoreCheckpoint("external_primary")
+                val recentCutoffMs = when {
+                    settingsSnapshot.lastReconciliationAt > 0L ->
+                        (settingsSnapshot.lastReconciliationAt - 5 * 60_000L).coerceAtLeast(0L)
+                    primaryCheckpoint.lastDateAddedSec > 0L ->
+                        (primaryCheckpoint.lastDateAddedSec * 1000L - 60_000L).coerceAtLeast(0L)
+                    else -> (nowMs - 60 * 60_000L).coerceAtLeast(0L)
+                }
+                val activeOrCompletedUris = HashSet<String>(dbSnapshot.size)
+                val activeOrCompletedNameSizes = HashSet<String>(dbSnapshot.size)
+                for (item in dbSnapshot) {
+                    if (item.status != com.example.data.db.JobStatus.NOT_BACKED_UP.name &&
+                        item.status != com.example.data.db.JobStatus.DISCOVERED.name
+                    ) {
+                        if (item.sourceUri.isNotBlank()) activeOrCompletedUris.add(item.sourceUri)
+                        if (item.sizeBytes > 0L && item.displayName.isNotBlank()) {
+                            activeOrCompletedNameSizes.add("${item.displayName.lowercase()}_${item.sizeBytes}")
+                        }
+                    }
+                }
+                val newCandidatesToAutoBackup = scanned.filter { candidate ->
+                    val uriStr = candidate.uri.toString()
+                    if (uriStr.isBlank() || candidate.sizeBytes <= 0L) return@filter false
+                    if (uriStr in settingsSnapshot.deletedHiddenUris ||
+                        uriStr in settingsSnapshot.deletedLocalOnlyUris
+                    ) {
+                        return@filter false
+                    }
+                    val alreadyKnown = uriStr in activeOrCompletedUris ||
+                        (candidate.displayName.isNotBlank() &&
+                            "${candidate.displayName.lowercase()}_${candidate.sizeBytes}" in activeOrCompletedNameSizes)
+                    if (alreadyKnown) return@filter false
+
+                    val catAllowed = if (candidate.isFromSafFolder) {
+                        true
+                    } else {
+                        when (com.example.backup.UniversalFileFormatResolver.resolve(candidate.displayName, candidate.mimeType).backupCategory) {
+                            com.example.data.db.BackupCategory.PHOTO -> settingsSnapshot.backupPhotos
+                            com.example.data.db.BackupCategory.VIDEO -> settingsSnapshot.backupVideos
+                            com.example.data.db.BackupCategory.FILE,
+                            com.example.data.db.BackupCategory.MUSIC -> settingsSnapshot.backupDocuments
+                        }
+                    }
+                    if (!catAllowed) return@filter false
+
+                    val mediaId = candidate.uri.lastPathSegment?.toLongOrNull() ?: -1L
+                    candidate.isFromSafFolder ||
+                        candidate.dateAddedMillis >= recentCutoffMs ||
+                        (primaryCheckpoint.initialBaselineEstablished &&
+                            primaryCheckpoint.lastMaxMediaId > 0L &&
+                            mediaId > primaryCheckpoint.lastMaxMediaId)
+                }
+                if (newCandidatesToAutoBackup.isNotEmpty()) {
+                    locator.mediaScanner.requestEnsureCandidatesProcessed(
+                        candidates = newCandidatesToAutoBackup,
+                        source = com.example.backup.ScanTriggerSource.RECOVERY
+                    )
+                } else if (locator.orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
+                    locator.orchestrator.triggerQueueProcessing(isManualTrigger = false)
                 }
             }
         }.onFailure { err ->

@@ -1787,6 +1787,10 @@ class BackupAndRestoreOrchestrator(
                 }
                 val insideWorker = com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()
                 if (!isManualTrigger && insideWorker) {
+                    BackupSyncWorker.enqueuePendingRecoveryWork(
+                        context = context,
+                        triggerSource = "WORKER_CONCURRENT_QUEUE_TRIGGER"
+                    )
                     return@launch
                 }
                 val inForeground = BackupForegroundService.isAppProcessInForeground(context)

@@ -21,6 +21,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.core.os.UserManagerCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -2553,8 +2554,13 @@ class BackupForegroundService : Service() {
         super.onTaskRemoved(rootIntent)
         runCatching {
             val appCtx = applicationContext
+            if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+                !UserManagerCompat.isUserUnlocked(appCtx)
+            ) {
+                return
+            }
             val locator = ServiceLocator.getInstance(appCtx)
-            val snap = locator.preferences.getCachedSnapshot()
+            val snap = locator.preferences.getOrHydrateCachedSnapshot()
             val autoEnabled = snap.autoBackupEnabled
             recordDiagnostic(
                 status = if (isServiceCurrentlyForeground) ForegroundStartStatus.RUNNING_FOREGROUND else ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
@@ -4111,7 +4117,7 @@ class MediaContentTriggerWorker(
             triggerSource = triggerSrc,
             pendingWriteAttempt = pendingAttempt,
             isContentUriTriggerWork = isTriggerWork,
-            runUploadsInline = true,
+            runUploadsInline = !isTriggerWork || Build.FINGERPRINT.equals("robolectric", ignoreCase = true),
             onBeforeInlineUpload = {
                 if (!BackupForegroundService.isWithinDataSyncTimeoutCooldown()) {
                     runCatching { setForeground(getForegroundInfo()) }
@@ -4267,6 +4273,7 @@ class BackupSyncWorker(
         const val WORK_SAF_RECONCILIATION = "gfar_telegram_saf_reconcile"
         const val WORK_PENDING_RECOVERY = "gfar_telegram_immediate_queue"
         const val TAG_IS_PENDING_FOLLOWUP_DELAYED = "gfar_telegram_is_pending_followup_delayed"
+        const val TAG_PENDING_RECOVERY_DELAYED = "gfar_telegram_pending_recovery_delayed"
 
         // Alias kompatibilitas dengan kode yang sudah ada
         const val UNIQUE_MEDIA_TRIGGER_WORK = WORK_MEDIA_EVENT
@@ -4745,17 +4752,18 @@ class BackupSyncWorker(
                         attempt = nextAttempt,
                         triggerSource = "MEDIA_EVENT_IS_PENDING(attempt=$nextAttempt)"
                     )
-                } else if (isContentUriTriggerWork &&
-                    pendingWriteAttempt < 0 &&
+                } else if (
                     totalNewlyQueued == 0 &&
-                    triggeredUris.isNotEmpty()
+                    ((isContentUriTriggerWork && pendingWriteAttempt < 0 && triggeredUris.isNotEmpty()) ||
+                        (triggerSource.startsWith("CONTENT_TRIGGER_EMPTY_RECHECK") && pendingWriteAttempt in 0..1))
                 ) {
-                    // Pada Android 11+, baris IS_PENDING=1 milik kamera disembunyikan dari query pihak ketiga;
-                    // lakukan satu pemeriksaan ulang singkat 2 detik kemudian setelah kamera selesai menulis.
+                    // Pada Android 11+, baris IS_PENDING=1 milik kamera/pengunduh disembunyikan dari query pihak ketiga;
+                    // jadwalkan pemeriksaan ulang berbatas (2s -> 5s -> 12s) hingga penulisan selesai.
+                    val nextAttempt = if (pendingWriteAttempt >= 0) pendingWriteAttempt + 1 else 0
                     schedulePendingWriteFollowUpWork(
                         context = appCtx,
-                        attempt = 0,
-                        triggerSource = "CONTENT_TRIGGER_EMPTY_RECHECK"
+                        attempt = nextAttempt,
+                        triggerSource = "CONTENT_TRIGGER_EMPTY_RECHECK(attempt=$nextAttempt)"
                     )
                 }
 
@@ -4954,6 +4962,7 @@ class BackupSyncWorker(
             )
 
             var wasCancelled = false
+            var takenSafTreesForCancelRecovery: Set<String> = emptySet()
             return try {
                 simulatedWorkerFailureProvider?.invoke(WORK_PERIODIC_RECONCILIATION, runAttemptCount)?.let { throw it }
 
@@ -5020,8 +5029,37 @@ class BackupSyncWorker(
 
                 // Jalankan full 20-page sweep setiap 2 jam / saat ada dirty event, dan jaring pengaman 2 jam terakhir
                 // (independen dari checkpoint) setiap 30 menit agar tidak ada file baru yang bisa tertahan lama.
-                takeAndClearDirtySafTrees(appCtx)
-                val safQueued = 0
+                val dirtySafTrees = takeAndClearDirtySafTrees(appCtx)
+                takenSafTreesForCancelRecovery = dirtySafTrees
+                val hasSafFolders = runCatching {
+                    locator.dao.getEnabledMonitoredFolders().isNotEmpty()
+                }.getOrDefault(false)
+                val safQueued = if (dirtySafTrees.isNotEmpty() || hasSafFolders) {
+                    if ("__ALL_ENABLED_SAF__" in dirtySafTrees || dirtySafTrees.isEmpty()) {
+                        locator.mediaScanner.requestSafScan(
+                            explicitTreeUri = null,
+                            source = com.example.backup.ScanTriggerSource.WORK_MANAGER
+                        )
+                    } else {
+                        var count = 0
+                        for (rawTree in dirtySafTrees) {
+                            val parsed = runCatching { android.net.Uri.parse(rawTree) }.getOrNull()
+                            count += locator.mediaScanner.requestSafScan(
+                                explicitTreeUri = parsed,
+                                source = com.example.backup.ScanTriggerSource.WORK_MANAGER
+                            )
+                        }
+                        if (hasSafFolders && deepSweepDue) {
+                            count += locator.mediaScanner.requestSafScan(
+                                explicitTreeUri = null,
+                                source = com.example.backup.ScanTriggerSource.WORK_MANAGER
+                            )
+                        }
+                        count
+                    }
+                } else {
+                    0
+                }
                 val reconcileQueued = if (deepSweepDue) {
                     deepSweepPrefs.edit().putLong("last_deep_sweep_at_ms", nowScanMs).apply()
                     locator.mediaScanner.requestFullReconciliation(
@@ -5125,6 +5163,12 @@ class BackupSyncWorker(
                 if (isCancelled) {
                     wasCancelled = true
                     markMediaEventDirty(appCtx, emptyList(), "PERIODIC_CANCEL_RECOVERY")
+                    if (takenSafTreesForCancelRecovery.isNotEmpty()) {
+                        val parsedSafUris = takenSafTreesForCancelRecovery
+                            .filter { it != "__ALL_ENABLED_SAF__" }
+                            .mapNotNull { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                        markSafEventDirty(appCtx, parsedSafUris, "PERIODIC_CANCEL_RECOVERY")
+                    }
                 }
                 val isTransient = !isCancelled && isTransientWorkerError(t) && runAttemptCount < MAX_TRANSIENT_RETRY_ATTEMPTS
                 val outcomeLabel = when {
@@ -5188,8 +5232,9 @@ class BackupSyncWorker(
                                 wm.getWorkInfosForUniqueWork(WORK_PENDING_RECOVERY).get()
                             }.getOrDefault(emptyList())
                             val hasActiveOrEnqueued = existingRecovery.any {
-                                it.state == androidx.work.WorkInfo.State.ENQUEUED ||
-                                    it.state == androidx.work.WorkInfo.State.RUNNING
+                                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                                    (it.state == androidx.work.WorkInfo.State.ENQUEUED &&
+                                        TAG_PENDING_RECOVERY_DELAYED !in it.tags)
                             }
                             if (!hasActiveOrEnqueued) {
                                 enqueuePendingRecoveryWork(
@@ -5204,6 +5249,17 @@ class BackupSyncWorker(
                             fromWorkerWorkId = null,
                             triggerSource = "PeriodicReconciliationWorker.selfHealRetryWait"
                         )
+                        val hasRemainingDirtySaf = runCatching {
+                            pendingDirtySafTreeUris.isNotEmpty() ||
+                                locator.preferences.getPersistedDirtySafTrees().isNotEmpty()
+                        }.getOrDefault(false)
+                        if (hasRemainingDirtySaf) {
+                            enqueueSafReconciliation(
+                                context = appCtx,
+                                treeUri = null,
+                                triggerSource = if (wasCancelled) "PeriodicReconciliationWorker.cancelSelfHealSaf" else "PeriodicReconciliationWorker.selfHealSaf"
+                            )
+                        }
                     }
                 }
             }
@@ -5679,11 +5735,6 @@ class BackupSyncWorker(
                         componentName = "BackupSyncWorker"
                     )
                     if (!willReturnRetry) {
-                        scheduleDelayedRetryRecoveryIfNeeded(
-                            context = appCtx,
-                            fromWorkerWorkId = workId,
-                            triggerSource = "BACKUP_SYNC_RETRY_WAIT"
-                        )
                         if (shouldRecoverWithCooldown || wasCancelled) {
                             scheduleCooldownPendingRecoveryIfNeeded(
                                 context = appCtx,
@@ -5692,6 +5743,11 @@ class BackupSyncWorker(
                                 triggerSource = if (wasCancelled) "BACKUP_SYNC_CANCEL_RECOVERY" else "BACKUP_SYNC_EXHAUSTED_COOLDOWN"
                             )
                         }
+                        scheduleDelayedRetryRecoveryIfNeeded(
+                            context = appCtx,
+                            fromWorkerWorkId = workId,
+                            triggerSource = "BACKUP_SYNC_RETRY_WAIT"
+                        )
                     }
                     BackupForegroundService.releaseWakeLockQuietly(wakeLock)
                 }
@@ -6406,7 +6462,12 @@ class BackupSyncWorker(
                 val existing = runCatching { wm.getWorkInfosForUniqueWork(WORK_PENDING_RECOVERY).get() }.getOrDefault(emptyList())
                 val activeInfo = existing.firstOrNull {
                     it.state == androidx.work.WorkInfo.State.RUNNING ||
-                        it.state == androidx.work.WorkInfo.State.ENQUEUED
+                        (it.state == androidx.work.WorkInfo.State.ENQUEUED &&
+                            TAG_PENDING_RECOVERY_DELAYED !in it.tags)
+                }
+                val hasDelayedRecoveryEnqueued = existing.any {
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED &&
+                        TAG_PENDING_RECOVERY_DELAYED in it.tags
                 }
                 val networkType = resolveNetworkTypeForPolicy(policyMode ?: snap.networkPolicy)
                 val constraintsSummary = "network=${networkType.name},policy=KEEP"
@@ -6450,7 +6511,7 @@ class BackupSyncWorker(
                 val oneTime = oneTimeBuilder.build()
 
                 val hasOrphanBlocked = existing.any { it.state == androidx.work.WorkInfo.State.BLOCKED }
-                val effectivePolicy = if (hasOrphanBlocked) {
+                val effectivePolicy = if (hasOrphanBlocked || hasDelayedRecoveryEnqueued) {
                     ExistingWorkPolicy.REPLACE
                 } else {
                     resolveImmediateQueueWorkPolicy()
@@ -6549,6 +6610,7 @@ class BackupSyncWorker(
                     .setInputData(data)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .addTag(WORK_PENDING_RECOVERY)
+                    .addTag(TAG_PENDING_RECOVERY_DELAYED)
                     .build()
 
                 val isSelfRunning = fromWorkerWorkId != null && existing.any {
@@ -6610,6 +6672,7 @@ class BackupSyncWorker(
                     .setInputData(data)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .addTag(WORK_PENDING_RECOVERY)
+                    .addTag(TAG_PENDING_RECOVERY_DELAYED)
                     .build()
 
                 val isSelfRunning = fromWorkerWorkId != null && existing.any {
@@ -6655,6 +6718,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         val supportedActions = setOf(
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_USER_UNLOCKED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_POWER_CONNECTED,
@@ -6666,6 +6730,17 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         if (action !in supportedActions) return
 
         val appCtx = context.applicationContext
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            !UserManagerCompat.isUserUnlocked(appCtx)
+        ) {
+            BackupForegroundService.recordDiagnostic(
+                status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
+                action = action,
+                reason = "Perangkat masih terkunci (Direct Boot); menunda pemulihan hingga USER_UNLOCKED."
+            )
+            return
+        }
+
         val locator = ServiceLocator.getInstance(appCtx)
         val cachedSettings = locator.preferences.getCachedSnapshot()
 
@@ -6739,23 +6814,43 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             constraintsSummary = "autoBackupEnabled=${cachedSettings.autoBackupEnabled}"
         )
 
+        val isCriticalBootOrUpdate = action != Intent.ACTION_USER_PRESENT &&
+            action != Intent.ACTION_POWER_CONNECTED
+
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            val resolvedSettings = runCatching {
+                kotlinx.coroutines.runBlocking { locator.preferences.getSnapshot() }
+            }.getOrDefault(cachedSettings)
             BackupSyncWorker.ensurePersistentSchedulesRegistered(
                 context = appCtx,
-                autoBackupEnabled = cachedSettings.autoBackupEnabled,
-                policyMode = cachedSettings.networkPolicy,
+                autoBackupEnabled = resolvedSettings.autoBackupEnabled,
+                policyMode = resolvedSettings.networkPolicy,
                 forceUpdate = false,
                 triggerSource = "BOOT_RECEIVER:$action"
             )
-            if (cachedSettings.autoBackupEnabled) {
-                BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
-                if (runCatching {
-                        kotlinx.coroutines.runBlocking { locator.dao.getEnabledMonitoredFolders().isNotEmpty() }
-                    }.getOrDefault(false)
-                ) {
-                    BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+            if (resolvedSettings.autoBackupEnabled) {
+                locator.mediaScanner.registerObserversIfNeeded()
+                locator.mediaScanner.startContinuousBackgroundWatch()
+                val hasDirtyEvents = runCatching {
+                    kotlinx.coroutines.runBlocking { BackupSyncWorker.hasPendingDirtyEvents(appCtx) }
+                }.getOrDefault(false)
+                val staleReconcile = resolvedSettings.lastReconciliationAt <= 0L ||
+                    (System.currentTimeMillis() - resolvedSettings.lastReconciliationAt) >= 2 * 60_000L
+                val hasSafFolders = runCatching {
+                    kotlinx.coroutines.runBlocking { locator.dao.getEnabledMonitoredFolders().isNotEmpty() }
+                }.getOrDefault(false)
+                if (isCriticalBootOrUpdate || hasDirtyEvents || staleReconcile) {
+                    BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
+                    if (hasSafFolders) {
+                        BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+                    }
                 }
-                BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                val hasRunnable = runCatching {
+                    kotlinx.coroutines.runBlocking { locator.orchestrator.hasRunnablePendingItems(isManualTrigger = false) }
+                }.getOrDefault(false)
+                if (hasRunnable || isCriticalBootOrUpdate) {
+                    BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                }
                 val pendingUris = runCatching {
                     kotlinx.coroutines.runBlocking { locator.preferences.getPersistedPendingMediaUris() }
                 }.getOrDefault(emptySet())
@@ -6766,8 +6861,6 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         triggerSource = "BOOT_PENDING_URIS:$action"
                     )
                 }
-                val isCriticalBootOrUpdate = action != Intent.ACTION_USER_PRESENT &&
-                    action != Intent.ACTION_POWER_CONNECTED
                 val pendingCount = runCatching {
                     kotlinx.coroutines.runBlocking { locator.dao.getPendingItemsForWorker().size }
                 }.getOrDefault(0)
@@ -6796,6 +6889,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         val pendingResult = runCatching { goAsync() }.getOrNull()
         locator.engineScope.launch {
             try {
+                locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = false)
                 val settings = locator.preferences.getSnapshot()
                 BackupSyncWorker.ensurePersistentSchedulesRegistered(
                     context = appCtx,
@@ -6806,12 +6900,29 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 )
                 if (settings.autoBackupEnabled) {
                     locator.mediaScanner.registerObserversIfNeeded()
+                    locator.mediaScanner.startContinuousBackgroundWatch()
                     val recovered = locator.orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "BOOT_RECEIVER:$action")
-                    BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
-                    if (runCatching { locator.dao.getEnabledMonitoredFolders().isNotEmpty() }.getOrDefault(false)) {
-                        BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+                    val hasDirtyEvents = BackupSyncWorker.hasPendingDirtyEvents(appCtx)
+                    val staleReconcile = settings.lastReconciliationAt <= 0L ||
+                        (System.currentTimeMillis() - settings.lastReconciliationAt) >= 2 * 60_000L
+                    val hasSafFolders = runCatching {
+                        locator.dao.getEnabledMonitoredFolders().isNotEmpty()
+                    }.getOrDefault(false)
+                    if (isCriticalBootOrUpdate || recovered > 0 || hasDirtyEvents || staleReconcile) {
+                        BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
+                        if (hasSafFolders) {
+                            BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+                        }
                     }
-                    BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                    val hasRunnable = locator.orchestrator.hasRunnablePendingItems(isManualTrigger = false)
+                    if (hasRunnable || recovered > 0 || isCriticalBootOrUpdate) {
+                        BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                    }
+                    BackupSyncWorker.scheduleDelayedRetryRecoveryIfNeeded(
+                        context = appCtx,
+                        fromWorkerWorkId = null,
+                        triggerSource = "BOOT_RECEIVER_RETRY_WAIT:$action"
+                    )
                     if (locator.preferences.getPersistedPendingMediaUris().isNotEmpty()) {
                         BackupSyncWorker.schedulePendingWriteFollowUpWork(
                             context = appCtx,
@@ -6820,8 +6931,6 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         )
                     }
                     val pendingCount = locator.dao.getPendingItemsForWorker().size
-                    val isCriticalBootOrUpdate = action != Intent.ACTION_USER_PRESENT &&
-                        action != Intent.ACTION_POWER_CONNECTED
                     if (isCriticalBootOrUpdate || recovered > 0 || pendingCount > 0) {
                         BackupForegroundService.postTransientAutoRecoveryNotification(
                             context = appCtx,
