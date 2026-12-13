@@ -142,7 +142,10 @@ jobs:
           )
 
           if [ -s "CHANGELOG.md" ]; then
-            NOTES=$(printf '%s\n\n%s\n' "$NOTES" "$(cat CHANGELOG.md)")
+            LATEST_CHANGES=$(awk '/^### /{count++} count==1{print} count==2{exit}' CHANGELOG.md)
+            if [ -n "$LATEST_CHANGES" ]; then
+              NOTES=$(printf '%s\n\n## Catatan Rilis\n\n%s\n' "$NOTES" "$LATEST_CHANGES")
+            fi
           fi
 
           gh release create "$TAG" \
