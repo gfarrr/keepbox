@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.9 (Build 137)
+
+pengoptimalan kerja latar belakang aja.
+sitem recovery nya di perbaiki.
+sama media detektor ny
+
 ### v1.3.8 (Build 136)
 
 Ringkasan Penyebab Akar Masalah
