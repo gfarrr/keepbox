@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.1 (Build 139)
+
+Beta: pemulihan perilaku recovery latar belakang berdasarkan source lama, agar backup otomatis aktif kembali setelah perangkat restart tanpa membuka aplikasi.
+
 ### v1.3.10 (Build 138)
 
 Perbaikan recovery latar belakang yang berhenti setelah aplikasi dihentikan sistem, sehingga backup otomatis tetap berjalan tanpa membuka aplikasi.
