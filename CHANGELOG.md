@@ -2,7 +2,7 @@
 
 ### v1.3.10 (Build 138)
 
-perbaikan latar belakang yg gk nyala dan recovery yg gk kepicu klo sistem nya di kill os. backup ttap nyala dilatar belakang tampa harus buka app nya, bahkan saat gk pernah di sentuh.
+Perbaikan recovery latar belakang yang berhenti setelah aplikasi dihentikan sistem, sehingga backup otomatis tetap berjalan tanpa membuka aplikasi.
 
 ### v1.3.9 (Build 137)
 
