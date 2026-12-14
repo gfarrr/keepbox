@@ -114,7 +114,12 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
             }
         }
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-            if (UserManagerCompat.isUserUnlocked(this)) {
+            if (!UserManagerCompat.isUserUnlocked(this)) {
+                // Storage terenkripsi belum tersedia; jangan lewati pemulihan
+                // secara permanen. Watchdog akan membangunkan receiver untuk
+                // mendaftarkan ulang jadwal setelah perangkat terbuka.
+                com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(this)
+            } else {
                 val locator = ServiceLocator.getInstance(this)
                 locator.engineScope.launch {
                     runCatching {
@@ -374,6 +379,10 @@ class ServiceLocator private constructor(context: Context) {
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
             !UserManagerCompat.isUserUnlocked(appContext)
         ) {
+            // Belum bisa menyentuh storage terenkripsi, tetapi pendaftaran
+            // pemulihan tidak boleh hilang: pasang watchdog dan biarkan
+            // engineStarted belum terkonsumsi agar percobaan berikutnya jalan.
+            com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
             return
         }
         if (!engineStarted.compareAndSet(false, true)) {
