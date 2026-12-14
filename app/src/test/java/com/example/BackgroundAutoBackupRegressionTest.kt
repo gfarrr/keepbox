@@ -1,6 +1,9 @@
 package com.example
 
 import android.app.NotificationManager
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -1014,5 +1017,93 @@ class BackgroundAutoBackupRegressionTest {
         assertTrue("MediaStore observer must be registered on unlock/update recovery", scanner.isObserverRegistered())
         assertFalse(BootRecoveryReceiver.hasActiveKeepAliveAlarm(context))
         assertFalse(MediaTriggerJobService.hasAnyLegacyPendingJobs(context))
+    }
+
+    @Test
+    fun `test 18 - legacy job cleanup never cancels WorkManager jobs sharing legacy ids`() {
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        // Job lama milik MediaTriggerJobService dengan ID legacy.
+        scheduler.schedule(
+            JobInfo.Builder(
+                MediaTriggerJobService.JOB_ID_MEDIA_CONTENT_TRIGGER,
+                ComponentName(context, MediaTriggerJobService::class.java)
+            ).setMinimumLatency(60_000L).build()
+        )
+        // Job WorkManager (SystemJobService) yang kebetulan memakai ID di rentang legacy:
+        // membatalkannya membuat database WorkManager tetap ENQUEUED tetapi job sistem
+        // hilang, sehingga pemulihan latar belakang mati permanen.
+        scheduler.schedule(
+            JobInfo.Builder(
+                MediaTriggerJobService.JOB_ID_PERSISTED_BOOT_HEARTBEAT,
+                ComponentName(context, "androidx.work.impl.background.systemjob.SystemJobService")
+            ).setMinimumLatency(60_000L).build()
+        )
+
+        val cancelled = MediaTriggerJobService.cancelAllLegacySystemJobs(context)
+
+        assertEquals(1, cancelled)
+        val remainingIds = scheduler.allPendingJobs.map { it.id }
+        assertFalse(
+            "Legacy MediaTriggerJobService job must be cancelled",
+            MediaTriggerJobService.JOB_ID_MEDIA_CONTENT_TRIGGER in remainingIds
+        )
+        assertTrue(
+            "WorkManager job sharing a legacy id must survive legacy cleanup",
+            MediaTriggerJobService.JOB_ID_PERSISTED_BOOT_HEARTBEAT in remainingIds
+        )
+        assertFalse(MediaTriggerJobService.hasAnyLegacyPendingJobs(context))
+        assertFalse(
+            MediaTriggerJobService.isLegacyJob(
+                MediaTriggerJobService.JOB_ID_PERSISTED_BOOT_HEARTBEAT,
+                "androidx.work.impl.background.systemjob.SystemJobService"
+            )
+        )
+        assertTrue(
+            MediaTriggerJobService.isLegacyJob(
+                MediaTriggerJobService.JOB_ID_MEDIA_CONTENT_TRIGGER,
+                MediaTriggerJobService::class.java.name
+            )
+        )
+    }
+
+    @Test
+    fun `test 19 - persistent schedule registration arms watchdog and watchdog re-arms itself`() {
+        val wm = WorkManager.getInstance(context)
+        BackupSyncWorker.ensurePersistentSchedulesRegistered(
+            context = context,
+            autoBackupEnabled = true,
+            policyMode = NetworkPolicyMode.WIFI_AND_CELLULAR,
+            triggerSource = "RegressionTestWatchdog"
+        )
+
+        assertTrue(
+            "Watchdog alarm must be armed alongside persistent schedules",
+            BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
+        )
+        val repairPrefs = context.getSharedPreferences(
+            "backup_worker_deep_sweep_prefs",
+            Context.MODE_PRIVATE
+        )
+        assertTrue(
+            "One-time background schedule repair must be marked done",
+            repairPrefs.getBoolean("bg_schedule_repair_v2_done", false)
+        )
+
+        // Watchdog terpicu (mis. setelah proses dibunuh OS): harus memasang ulang
+        // dirinya dan memastikan jadwal periodik + trigger media tetap terdaftar.
+        BootRecoveryReceiver().onReceive(
+            context,
+            Intent(BootRecoveryReceiver.ACTION_WATCHDOG_ALARM)
+        )
+        assertTrue(
+            "Watchdog must re-arm itself when it fires",
+            BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
+        )
+        val periodic = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PERIODIC_RECONCILIATION)
+            .get(5, TimeUnit.SECONDS)
+        val mediaEvent = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_EVENT)
+            .get(5, TimeUnit.SECONDS)
+        assertTrue(periodic.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
+        assertTrue(mediaEvent.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
     }
 }
