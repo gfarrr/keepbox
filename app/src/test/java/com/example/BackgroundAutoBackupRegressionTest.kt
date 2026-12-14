@@ -1086,7 +1086,7 @@ class BackgroundAutoBackupRegressionTest {
         )
         assertTrue(
             "One-time background schedule repair must be marked done",
-            repairPrefs.getBoolean("bg_schedule_repair_v2_done", false)
+            repairPrefs.getBoolean("bg_schedule_repair_v3_done", false)
         )
 
         // Watchdog terpicu (mis. setelah proses dibunuh OS): harus memasang ulang
@@ -1105,5 +1105,53 @@ class BackgroundAutoBackupRegressionTest {
             .get(5, TimeUnit.SECONDS)
         assertTrue(periodic.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
         assertTrue(mediaEvent.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
+    }
+
+    @Test
+    fun `test 20 - native recovery jobs registered and survive legacy cleanup`() {
+        BackupSyncWorker.ensurePersistentSchedulesRegistered(
+            context = context,
+            autoBackupEnabled = true,
+            policyMode = NetworkPolicyMode.WIFI_AND_CELLULAR,
+            triggerSource = "RegressionTestNativeJobs"
+        )
+        assertTrue(
+            "Native persisted + content-trigger jobs must be registered",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
+        assertEquals(30 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
+
+        // Pembersihan legacy tidak boleh membatalkan job pemulihan native.
+        MediaTriggerJobService.cancelAllLegacySystemJobs(context)
+        assertTrue(
+            "Native recovery jobs must survive legacy cleanup",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
+
+        // Menonaktifkan auto backup membatalkan job native.
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = false)
+        assertFalse(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+    }
+
+    @Test
+    fun `test 21 - boot receiver unconditionally enqueues scan and pending recovery`() {
+        val wm = WorkManager.getInstance(context)
+        BootRecoveryReceiver().onReceive(
+            context,
+            Intent(Intent.ACTION_BOOT_COMPLETED)
+        )
+        val immediate = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_IMMEDIATE_SCAN)
+            .get(5, TimeUnit.SECONDS)
+        val pending = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PENDING_RECOVERY)
+            .get(5, TimeUnit.SECONDS)
+        assertTrue(
+            "Boot recovery must enqueue media scan without stale/runnable gates",
+            immediate.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
+        )
+        assertTrue(
+            "Boot recovery must enqueue pending recovery without runnable gate",
+            pending.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
+        )
+        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
     }
 }
