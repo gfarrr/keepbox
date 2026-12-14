@@ -2557,6 +2557,7 @@ class BackupForegroundService : Service() {
             if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
                 !UserManagerCompat.isUserUnlocked(appCtx)
             ) {
+                BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx)
                 return
             }
             val locator = ServiceLocator.getInstance(appCtx)
@@ -3905,18 +3906,27 @@ class MediaTriggerJobService : JobService() {
             JOB_ID_ROLLING_HEARTBEAT
         )
 
+        /**
+         * Job lama hanya boleh dibatalkan bila komponen servicenya benar-benar
+         * [MediaTriggerJobService]. ID lama (4111-4115) berada di dalam rentang ID
+         * JobScheduler yang dipakai WorkManager, jadi membatalkan berdasarkan ID saja
+         * dapat membunuh job WorkManager (periodik/ContentUriTrigger) sementara
+         * database WorkManager tetap menganggapnya ENQUEUED dan kebijakan KEEP
+         * tidak pernah mendaftarkannya ulang. Itulah yang membuat pemulihan latar
+         * belakang mati permanen sampai aplikasi dibuka.
+         */
+        internal fun isLegacyJob(jobId: Int, serviceClassName: String?): Boolean =
+            jobId in LEGACY_JOB_IDS && serviceClassName == MediaTriggerJobService::class.java.name
+
         fun cancelAllLegacySystemJobs(context: Context): Int {
             return runCatching {
                 val appCtx = context.applicationContext
                 val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return 0
                 var cancelled = 0
-                val pendingIds = scheduler.allPendingJobs.map { it.id }.toSet()
-                for (id in LEGACY_JOB_IDS) {
-                    if (id in pendingIds) {
-                        scheduler.cancel(id)
+                for (job in scheduler.allPendingJobs) {
+                    if (isLegacyJob(job.id, job.service?.className)) {
+                        scheduler.cancel(job.id)
                         cancelled++
-                    } else {
-                        scheduler.cancel(id)
                     }
                 }
                 if (cancelled > 0) {
@@ -3940,7 +3950,7 @@ class MediaTriggerJobService : JobService() {
             return runCatching {
                 val appCtx = context.applicationContext
                 val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
-                scheduler.allPendingJobs.any { it.id in LEGACY_JOB_IDS }
+                scheduler.allPendingJobs.any { isLegacyJob(it.id, it.service?.className) }
             }.getOrDefault(false)
         }
 
@@ -4274,6 +4284,7 @@ class BackupSyncWorker(
         const val WORK_PENDING_RECOVERY = "gfar_telegram_immediate_queue"
         const val TAG_IS_PENDING_FOLLOWUP_DELAYED = "gfar_telegram_is_pending_followup_delayed"
         const val TAG_PENDING_RECOVERY_DELAYED = "gfar_telegram_pending_recovery_delayed"
+        private const val KEY_BG_SCHEDULE_REPAIR_DONE = "bg_schedule_repair_v2_done"
 
         // Alias kompatibilitas dengan kode yang sudah ada
         const val UNIQUE_MEDIA_TRIGGER_WORK = WORK_MEDIA_EVENT
@@ -5838,6 +5849,7 @@ class BackupSyncWorker(
 
                 if (!autoBackupEnabled) {
                     lastRegisteredPeriodicConfigSignature = null
+                    BootRecoveryReceiver.cancelWatchdogAlarm(appCtx)
                     workManager.cancelUniqueWork(WORK_PERIODIC_RECONCILIATION)
                     workManager.cancelUniqueWork(WORK_PENDING_RECOVERY)
                     workManager.cancelUniqueWork(WORK_MEDIA_EVENT)
@@ -5884,6 +5896,17 @@ class BackupSyncWorker(
                         it.state == androidx.work.WorkInfo.State.BLOCKED
                 }
 
+                val periodicRequest = PeriodicWorkRequestBuilder<PeriodicReconciliationWorker>(
+                    PERIODIC_RECONCILIATION_INTERVAL_MINUTES,
+                    TimeUnit.MINUTES,
+                    PERIODIC_RECONCILIATION_FLEX_MINUTES,
+                    TimeUnit.MINUTES
+                )
+                    .setConstraints(periodicConstraints)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .addTag(WORK_PERIODIC_RECONCILIATION)
+                    .build()
+
                 if (activePeriodicInfo != null && !forceUpdate &&
                     (lastRegisteredPeriodicConfigSignature == null || lastRegisteredPeriodicConfigSignature == configSignature)
                 ) {
@@ -5901,17 +5924,6 @@ class BackupSyncWorker(
                         constraintsSummary = configSignature
                     )
                 } else {
-                    val periodicRequest = PeriodicWorkRequestBuilder<PeriodicReconciliationWorker>(
-                        PERIODIC_RECONCILIATION_INTERVAL_MINUTES,
-                        TimeUnit.MINUTES,
-                        PERIODIC_RECONCILIATION_FLEX_MINUTES,
-                        TimeUnit.MINUTES
-                    )
-                        .setConstraints(periodicConstraints)
-                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                        .addTag(WORK_PERIODIC_RECONCILIATION)
-                        .build()
-
                     val isUpdate = activePeriodicInfo != null &&
                         (forceUpdate || (lastRegisteredPeriodicConfigSignature != null && lastRegisteredPeriodicConfigSignature != configSignature))
                     val periodicPolicy = if (isUpdate) {
@@ -5957,6 +5969,43 @@ class BackupSyncWorker(
                     rearmAfterTriggerCompletion = false,
                     triggerSource = triggerSource
                 )
+
+                // Jalur pemulihan independen dari proses aplikasi: alarm watchdog
+                // membangunkan BootRecoveryReceiver secara berkala untuk mendaftarkan
+                // ulang jadwal + pemantau media bila proses dibunuh OS.
+                BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx)
+
+                // Perbaikan satu kali untuk instalasi yang job JobScheduler-nya sudah
+                // terlanjur dibatalkan versi lama (tabrakan ID legacy vs WorkManager):
+                // database WorkManager masih ENQUEUED sehingga KEEP tidak mendaftarkan
+                // ulang. Paksa UPDATE periodik + REPLACE trigger satu kali saja.
+                val repairPrefs = appCtx.getSharedPreferences(
+                    "backup_worker_deep_sweep_prefs",
+                    Context.MODE_PRIVATE
+                )
+                if (!repairPrefs.getBoolean(KEY_BG_SCHEDULE_REPAIR_DONE, false)) {
+                    workManager.enqueueUniquePeriodicWork(
+                        WORK_PERIODIC_RECONCILIATION,
+                        ExistingPeriodicWorkPolicy.UPDATE,
+                        periodicRequest
+                    )
+                    scheduleMediaContentTriggerWork(
+                        context = appCtx,
+                        autoBackupEnabled = true,
+                        policyMode = policyMode,
+                        rearmAfterTriggerCompletion = false,
+                        forceReplace = true,
+                        triggerSource = "BG_SCHEDULE_REPAIR"
+                    )
+                    repairPrefs.edit().putBoolean(KEY_BG_SCHEDULE_REPAIR_DONE, true).apply()
+                    SystemDiagnosticTracker.record(
+                        appCtx,
+                        eventType = "WORK_SCHEDULED",
+                        componentName = "WorkManager",
+                        status = "REPAIRED",
+                        details = "BG_SCHEDULE_REPAIR: periodik UPDATE + media trigger REPLACE satu kali untuk memulihkan job yang mungkin terhapus tabrakan ID legacy"
+                    )
+                }
             }.onFailure { err ->
                 runCatching {
                     SystemDiagnosticTracker.record(
@@ -6725,18 +6774,27 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON",
             ACTION_KEEP_ALIVE_ALARM,
+            ACTION_WATCHDOG_ALARM,
             ACTION_NOTIFICATION_DISMISSED
         )
         if (action !in supportedActions) return
 
         val appCtx = context.applicationContext
+        if (action == ACTION_WATCHDOG_ALARM) {
+            // Pasang ulang watchdog lebih dulu agar jalur pemulihan tidak pernah
+            // putus, bahkan bila langkah pemulihan di bawah gagal/terkunci.
+            scheduleWatchdogAlarm(appCtx)
+        }
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
             !UserManagerCompat.isUserUnlocked(appCtx)
         ) {
+            // Jangan lewati pemulihan secara permanen hanya karena storage belum
+            // terdekripsi: watchdog akan mencoba lagi setelah perangkat terbuka.
+            scheduleWatchdogAlarm(appCtx)
             BackupForegroundService.recordDiagnostic(
                 status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
                 action = action,
-                reason = "Perangkat masih terkunci (Direct Boot); menunda pemulihan hingga USER_UNLOCKED."
+                reason = "Perangkat masih terkunci (Direct Boot); watchdog dipasang ulang dan pemulihan ditunda hingga USER_UNLOCKED."
             )
             return
         }
@@ -6815,7 +6873,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         )
 
         val isCriticalBootOrUpdate = action != Intent.ACTION_USER_PRESENT &&
-            action != Intent.ACTION_POWER_CONNECTED
+            action != Intent.ACTION_POWER_CONNECTED &&
+            action != ACTION_WATCHDOG_ALARM
 
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             val resolvedSettings = runCatching {
@@ -6963,8 +7022,80 @@ class BootRecoveryReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_KEEP_ALIVE_ALARM = "com.example.worker.action.KEEP_ALIVE_ALARM"
+        const val ACTION_WATCHDOG_ALARM = "com.example.worker.action.WATCHDOG_ALARM"
         const val ACTION_NOTIFICATION_DISMISSED = "com.example.worker.action.NOTIFICATION_DISMISSED"
         private const val KEEP_ALIVE_REQUEST_CODE = 4114
+        private const val WATCHDOG_REQUEST_CODE = 4214
+
+        /** Interval watchdog pemulihan independen (bukan heartbeat menit-an). */
+        const val WATCHDOG_INTERVAL_MS = 6 * 60 * 60_000L
+        private const val WATCHDOG_WINDOW_MS = 30 * 60_000L
+
+        private fun watchdogPendingIntent(context: Context, flags: Int): PendingIntent? {
+            val intent = Intent(context, BootRecoveryReceiver::class.java).apply {
+                action = ACTION_WATCHDOG_ALARM
+            }
+            return PendingIntent.getBroadcast(context, WATCHDOG_REQUEST_CODE, intent, flags)
+        }
+
+        /**
+         * Memasang alarm watchdog satu kali yang memasang ulang dirinya sendiri
+         * setiap kali terpicu. Ini jalur pemulihan independen dari proses aplikasi
+         * dan dari WorkManager: bila proses dibunuh OS/Vivo, watchdog membangunkan
+         * receiver untuk mendaftarkan ulang jadwal WorkManager, observer media,
+         * dan memindai file yang terlewat, tanpa pengguna membuka aplikasi.
+         * Interval 6 jam agar tidak boros baterai; di Android 12+ tanpa izin
+         * exact alarm digunakan jendela inexact.
+         */
+        fun scheduleWatchdogAlarm(context: Context, delayMs: Long = WATCHDOG_INTERVAL_MS) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pi = watchdogPendingIntent(appCtx, flags) ?: return
+                val triggerAtMs = System.currentTimeMillis() + delayMs.coerceAtLeast(60_000L)
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms() ->
+                        am.setWindow(AlarmManager.RTC_WAKEUP, triggerAtMs, WATCHDOG_WINDOW_MS, pi)
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ->
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                    else -> am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+                }
+            }
+        }
+
+        fun cancelWatchdogAlarm(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_NO_CREATE
+                }
+                val pi = watchdogPendingIntent(appCtx, flags)
+                if (pi != null) {
+                    am.cancel(pi)
+                    pi.cancel()
+                }
+            }
+        }
+
+        fun hasActiveWatchdogAlarm(context: Context): Boolean {
+            return runCatching {
+                val appCtx = context.applicationContext
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_NO_CREATE
+                }
+                watchdogPendingIntent(appCtx, flags) != null
+            }.getOrDefault(false)
+        }
 
         /**
          * Pada Tahap 4, AlarmManager heartbeat 60-90 detik telah dipensiunkan sepenuhnya
