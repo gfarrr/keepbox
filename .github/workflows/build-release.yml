@@ -135,11 +135,16 @@ jobs:
             NOTES="### v${APP_VERSION} (Build ${APP_BUILD})"
           fi
 
+          RELEASE_FLAGS=(--latest)
+          case "$APP_VERSION" in
+            *beta*|*alpha*|*rc*) RELEASE_FLAGS=(--prerelease) ;;
+          esac
+
           gh release create "$TAG" \
             "app-release.apk#app-release.apk" \
             "app-release.apk.sha256#app-release.apk.sha256" \
             --target "${{ github.sha }}" \
-            --latest \
+            "${RELEASE_FLAGS[@]}" \
             --title "$TITLE" \
             --notes "$NOTES"
 
