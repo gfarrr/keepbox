@@ -490,7 +490,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     init {
-        locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = false)
+        locator.startBackgroundAutoBackupEngine()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cachedMissing = loadPersistedMissingLocalItemIds()
             if (cachedMissing.isNotEmpty() && _missingLocalItemIds.value.isEmpty() && !hasCompletedInitialMissingScan) {
