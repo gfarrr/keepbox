@@ -118,7 +118,7 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
                 // Storage terenkripsi belum tersedia; jangan lewati pemulihan
                 // secara permanen. Watchdog akan membangunkan receiver untuk
                 // mendaftarkan ulang jadwal setelah perangkat terbuka.
-                com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(this)
+                com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(this, delayMs = 2 * 60_000L)
             } else {
                 val locator = ServiceLocator.getInstance(this)
                 locator.engineScope.launch {
@@ -382,7 +382,7 @@ class ServiceLocator private constructor(context: Context) {
             // Belum bisa menyentuh storage terenkripsi, tetapi pendaftaran
             // pemulihan tidak boleh hilang: pasang watchdog dan biarkan
             // engineStarted belum terkonsumsi agar percobaan berikutnya jalan.
-            com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
+            com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext, delayMs = 2 * 60_000L)
             return
         }
         if (!engineStarted.compareAndSet(false, true)) {
