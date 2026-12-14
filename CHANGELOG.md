@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.3.10 (Build 138)
+
+perbaikan latar belakang yg gk nyala dan recovery yg gk kepicu klo sistem nya di kill os. backup ttap nyala dilatar belakang tampa harus buka app nya, bahkan saat gk pernah di sentuh.
+
 ### v1.3.9 (Build 137)
 
 pengoptimalan kerja latar belakang aja.
