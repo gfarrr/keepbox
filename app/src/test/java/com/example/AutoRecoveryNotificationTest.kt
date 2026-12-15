@@ -657,4 +657,97 @@ class AutoRecoveryNotificationTest {
             )
         }
     }
+
+    @Test
+    fun completionNotificationUsesDefaultImportanceChannel_andBackgroundRecoveryNotificationStaysVisibleUntilDismissed() = runBlocking {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        Stage3FakeMediaStoreProvider.reset(tempDir)
+        Robolectric.setupContentProvider(Stage3FakeMediaStoreProvider::class.java, "media")
+        prefs.setCategoryEnabled(photos = true, videos = false, documents = false)
+        prefs.resetMediaStoreCheckpoint("external_primary")
+        scanner.customMediaStoreVersionProvider = { "v_notif_fix_1" }
+
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9501L,
+            displayName = "camera_bg_notify_9501.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 10_240L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            generationAdded = 95L,
+            isPending = 0,
+            createDiskFile = true
+        )
+
+        val recoveryResult = BackupSyncWorker.executePendingRecoveryWorkerPass(
+            context = context,
+            workId = "bg-media-event-recovery-notif",
+            runAttemptCount = 0,
+            triggerSource = "MEDIA_EVENT_NEW_ITEMS(queued=1)"
+        )
+        assertEquals(ListenableWorker.Result.success(), recoveryResult)
+
+        val completionNotif = shadowOf(nm).getNotification(BackupForegroundService.COMPLETION_NOTIFICATION_ID)
+        assertNotNull("Background worker upload must post completion notification (4110)", completionNotif)
+        assertEquals(
+            "Completion notification must use dedicated visible completion channel",
+            BackupForegroundService.COMPLETION_CHANNEL_ID,
+            completionNotif.channelId
+        )
+        val completionChannel = nm.getNotificationChannel(BackupForegroundService.COMPLETION_CHANNEL_ID)
+        assertNotNull(completionChannel)
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, completionChannel.importance)
+
+        val recoveryNotif = shadowOf(nm).getNotification(BackupForegroundService.RECOVERY_NOTIFICATION_ID)
+        assertNotNull("Background catch-up recovery must post Auto-Recovery notification", recoveryNotif)
+        assertEquals(
+            "Real background recovery notification must stay visible until tapped/dismissed (timeoutAfter == 0)",
+            0L,
+            recoveryNotif.timeoutAfter
+        )
+        assertTrue((recoveryNotif.flags and Notification.FLAG_AUTO_CANCEL) != 0)
+    }
+
+    @Test
+    fun slowCameraPendingWriteRecheckContinuesUpToAttempt3AndStopsAtAttempt4() = runBlocking {
+        val wm = WorkManager.getInstance(context)
+
+        val attempt3Res = BackupSyncWorker.executeMediaEventWorkerPass(
+            context = context,
+            workId = "empty-recheck-attempt-3",
+            runAttemptCount = 0,
+            triggeredUris = emptyList(),
+            triggerSource = "CONTENT_TRIGGER_EMPTY_RECHECK(attempt=3)",
+            pendingWriteAttempt = 3,
+            isContentUriTriggerWork = false,
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), attempt3Res)
+
+        val afterAttempt3 = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_IMMEDIATE_SCAN)
+            .get(5, TimeUnit.SECONDS)
+        assertEquals(1, afterAttempt3.size)
+        assertTrue(BackupSyncWorker.TAG_IS_PENDING_FOLLOWUP_DELAYED in afterAttempt3.first().tags)
+
+        wm.cancelUniqueWork(BackupSyncWorker.WORK_MEDIA_IMMEDIATE_SCAN).result.get(5, TimeUnit.SECONDS)
+
+        val attempt4Res = BackupSyncWorker.executeMediaEventWorkerPass(
+            context = context,
+            workId = "empty-recheck-attempt-4",
+            runAttemptCount = 0,
+            triggeredUris = emptyList(),
+            triggerSource = "CONTENT_TRIGGER_EMPTY_RECHECK(attempt=4)",
+            pendingWriteAttempt = 4,
+            isContentUriTriggerWork = false,
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), attempt4Res)
+
+        val afterAttempt4 = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_MEDIA_IMMEDIATE_SCAN)
+            .get(5, TimeUnit.SECONDS)
+        assertTrue(
+            "Bounded recheck must stop after attempt 4 (max 5 attempts)",
+            afterAttempt4.isEmpty() || afterAttempt4.none { it.state == WorkInfo.State.ENQUEUED }
+        )
+    }
 }
+

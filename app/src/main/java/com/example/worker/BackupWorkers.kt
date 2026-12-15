@@ -1962,7 +1962,8 @@ class BackupForegroundService : Service() {
                     triggerSource = "START_STICKY_PROCESS_RESTART",
                     title = "Auto-Recovery Aktif • Aplikasi Hidup Kembali",
                     content = "Sistem memulihkan layanan Auto Backup, memindai file baru & melanjutkan antrean.",
-                    bypassCooldown = true
+                    bypassCooldown = true,
+                    timeoutMs = 0L
                 )
             }
         }
@@ -2798,6 +2799,7 @@ class BackupForegroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "gfar_telegram_backup_transfer_channel"
+        const val COMPLETION_CHANNEL_ID = "gfar_telegram_backup_completion_channel_v2"
         const val RECOVERY_CHANNEL_ID = "gfar_telegram_auto_recovery_channel"
         const val NOTIFICATION_ID = 4109
         const val COMPLETION_NOTIFICATION_ID = 4110
@@ -3053,14 +3055,26 @@ class BackupForegroundService : Service() {
                     }
                     nm.createNotificationChannel(channel)
                 }
+                if (nm.getNotificationChannel(COMPLETION_CHANNEL_ID) == null) {
+                    val completionChannel = NotificationChannel(
+                        COMPLETION_CHANNEL_ID,
+                        "Hasil Transfer & Backup Selesai",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = "Menampilkan pemberitahuan saat backup atau unduhan Telegram selesai."
+                        setShowBadge(true)
+                        enableLights(true)
+                    }
+                    nm.createNotificationChannel(completionChannel)
+                }
                 if (nm.getNotificationChannel(RECOVERY_CHANNEL_ID) == null) {
                     val recoveryChannel = NotificationChannel(
                         RECOVERY_CHANNEL_ID,
                         "Auto-Recovery & Status Backup",
                         NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "Menampilkan notifikasi sesaat saat aplikasi melakukan auto-recovery di latar belakang."
-                        setShowBadge(false)
+                        description = "Menampilkan notifikasi saat aplikasi melakukan auto-recovery atau catch-up di latar belakang."
+                        setShowBadge(true)
                         setSound(null, null)
                         enableVibration(false)
                         enableLights(false)
@@ -3072,8 +3086,8 @@ class BackupForegroundService : Service() {
         }
 
         /**
-         * Menampilkan notifikasi sesaat (auto-dismiss via setTimeoutAfter) saat aplikasi melakukan auto-recovery
-         * atau pengecekan berkala di latar belakang, agar pengguna mengetahui mesin backup tetap hidup.
+         * Menampilkan notifikasi auto-recovery / catch-up latar belakang.
+         * Jika `timeoutMs <= 0L`, notifikasi tetap tampil sampai pengguna mengetuk atau menggesernya.
          */
         fun postTransientAutoRecoveryNotification(
             context: Context,
@@ -3100,7 +3114,7 @@ class BackupForegroundService : Service() {
                 return false
             }
 
-            val clampedTimeoutMs = timeoutMs.coerceIn(3_000L, 20_000L)
+            val clampedTimeoutMs = if (timeoutMs <= 0L) 0L else timeoutMs.coerceIn(3_000L, 600_000L)
             val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val canPostToOs = nm != null && nm.areNotificationsEnabled() && (
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -3129,7 +3143,7 @@ class BackupForegroundService : Service() {
                         openAppIntent,
                         pendingIntentFlags
                     )
-                    val notification = NotificationCompat.Builder(appCtx, RECOVERY_CHANNEL_ID)
+                    val builder = NotificationCompat.Builder(appCtx, RECOVERY_CHANNEL_ID)
                         .setSmallIcon(NotificationIconMode.STANDBY_SCAN_BOX.resolveSmallIconResId())
                         .setContentTitle(title)
                         .setContentText(content)
@@ -3137,17 +3151,19 @@ class BackupForegroundService : Service() {
                         .setOngoing(false)
                         .setAutoCancel(true)
                         .setOnlyAlertOnce(true)
-                        .setSilent(true)
                         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                         .setCategory(NotificationCompat.CATEGORY_STATUS)
                         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                        .setTimeoutAfter(clampedTimeoutMs)
                         .setContentIntent(openAppPendingIntent)
-                        .build()
+                    if (clampedTimeoutMs > 0L) {
+                        builder.setSilent(true)
+                        builder.setTimeoutAfter(clampedTimeoutMs)
+                    }
+                    val notification = builder.build()
 
                     nm.notify(RECOVERY_NOTIFICATION_ID, notification)
                     posted = true
-                    if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                    if (clampedTimeoutMs > 0L && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
                         locator.engineScope.launch {
                             delay(clampedTimeoutMs + 400L)
                             if (lastAutoRecoveryNotifyElapsedMs == nowElapsed) {
@@ -3232,7 +3248,20 @@ class BackupForegroundService : Service() {
 
             val smallIcon = iconMode.resolveSmallIconResId()
 
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            val isCompletionNotification = !isOngoing && iconMode == NotificationIconMode.COMPLETED_BOX
+            val targetChannelId = if (isCompletionNotification) COMPLETION_CHANNEL_ID else CHANNEL_ID
+            val targetPriority = if (isCompletionNotification) {
+                NotificationCompat.PRIORITY_DEFAULT
+            } else {
+                NotificationCompat.PRIORITY_LOW
+            }
+            val targetCategory = if (isCompletionNotification) {
+                NotificationCompat.CATEGORY_STATUS
+            } else {
+                NotificationCompat.CATEGORY_SERVICE
+            }
+
+            val builder = NotificationCompat.Builder(context, targetChannelId)
                 .setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(content)
@@ -3240,8 +3269,8 @@ class BackupForegroundService : Service() {
                 .setOngoing(isOngoing)
                 .setAutoCancel(!isOngoing)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setPriority(targetPriority)
+                .setCategory(targetCategory)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(pendingIntent)
@@ -4385,21 +4414,34 @@ class BackupSyncWorker(
         } else {
             false
         }
+        var promotedForeground = false
         if (hasEligibleTransfer && netAllowed && !BackupForegroundService.isWithinDataSyncTimeoutCooldown()) {
-            runCatching { setForeground(getForegroundInfo()) }.onFailure { err ->
+            promotedForeground = runCatching {
+                setForeground(getForegroundInfo())
+                true
+            }.getOrElse { err ->
                 BackupForegroundService.recordDiagnostic(
                     status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
                     action = "BackupSyncWorker.setForeground",
                     reason = "Worker berjalan di latar belakang standar (${err.javaClass.simpleName}: ${err.message})",
                     exceptionClass = err.javaClass.simpleName
                 )
+                false
             }
         }
         return executePendingRecoveryWorkerPass(
             context = applicationContext,
             workId = id.toString(),
             runAttemptCount = runAttemptCount,
-            triggerSource = triggerSrc
+            triggerSource = triggerSrc,
+            onBeforeUploadStart = {
+                if (!promotedForeground && !BackupForegroundService.isWithinDataSyncTimeoutCooldown()) {
+                    promotedForeground = runCatching {
+                        setForeground(getForegroundInfo())
+                        true
+                    }.getOrDefault(false)
+                }
+            }
         )
     }
 
@@ -4821,18 +4863,29 @@ class BackupSyncWorker(
                                 ranForegroundInlineHook = true
                                 runCatching { onBeforeInlineUpload.invoke() }
                             }
-                            if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-                                locator.orchestrator.processPendingQueue(
-                                    isManualTrigger = false,
-                                    waitIfAlreadyRunning = true
-                                )
-                            } else {
-                                kotlinx.coroutines.withTimeoutOrNull(4 * 60_000L) {
+                            val inlineProgressJob = locator.engineScope.launch {
+                                locator.orchestrator.activeTransfersMapFlow.collect { activeMap ->
+                                    if (activeMap.isNotEmpty()) {
+                                        locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = false)
+                                    }
+                                }
+                            }
+                            try {
+                                if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
                                     locator.orchestrator.processPendingQueue(
                                         isManualTrigger = false,
                                         waitIfAlreadyRunning = true
                                     )
+                                } else {
+                                    kotlinx.coroutines.withTimeoutOrNull(4 * 60_000L) {
+                                        locator.orchestrator.processPendingQueue(
+                                            isManualTrigger = false,
+                                            waitIfAlreadyRunning = true
+                                        )
+                                    }
                                 }
+                            } finally {
+                                inlineProgressJob.cancel()
                             }
                         }
                     }
@@ -4886,6 +4939,43 @@ class BackupSyncWorker(
                             triggerSource = "MEDIA_EVENT_NEW_ITEMS(queued=$totalNewlyQueued)"
                         )
                     }
+                    val isInBackgroundOrTest = Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
+                        !BackupForegroundService.isAppProcessInForeground(appCtx)
+                    val remainingPendingCount = locator.dao.getPendingItemsForWorker().size
+                    val recoveredViaPendingFollowUp = totalNewlyQueued > 0 &&
+                        (pendingWriteAttempt >= 0 ||
+                            triggerSource.contains("RECHECK", ignoreCase = true) ||
+                            triggerSource.contains("IS_PENDING", ignoreCase = true))
+                    if (isInBackgroundOrTest &&
+                        totalNewlyQueued > 0 &&
+                        (recoveredViaPendingFollowUp || !netAllowedForCatchUp || remainingPendingCount > 0)
+                    ) {
+                        val notifTitle = if (recoveredViaPendingFollowUp) {
+                            "Auto-Recovery Latar Belakang • File Baru Terdeteksi"
+                        } else {
+                            "Auto Backup Latar Belakang • Antrean Tersimpan"
+                        }
+                        val notifBody = when {
+                            recoveredViaPendingFollowUp && remainingPendingCount > 0 ->
+                                "Berhasil menangkap $totalNewlyQueued file kamera/media setelah penulisan selesai ($remainingPendingCount menunggu antrean)."
+                            recoveredViaPendingFollowUp ->
+                                "Berhasil menangkap & memproses $totalNewlyQueued file kamera/media di latar belakang."
+                            !netAllowedForCatchUp ->
+                                "Terdeteksi $totalNewlyQueued file baru. Menunggu koneksi sesuai kebijakan jaringan untuk mengunggah otomatis."
+                            else ->
+                                "Mendeteksi $totalNewlyQueued file baru & meneruskan $remainingPendingCount item ke antrean latar belakang."
+                        }
+                        BackupForegroundService.postTransientAutoRecoveryNotification(
+                            context = appCtx,
+                            triggerSource = triggerSource,
+                            title = notifTitle,
+                            content = notifBody,
+                            recoveredCount = if (recoveredViaPendingFollowUp) totalNewlyQueued else 0,
+                            pendingCount = remainingPendingCount,
+                            bypassCooldown = recoveredViaPendingFollowUp || !netAllowedForCatchUp,
+                            timeoutMs = 0L
+                        )
+                    }
                     scheduleDelayedRetryRecoveryIfNeeded(
                         context = appCtx,
                         fromWorkerWorkId = null,
@@ -4904,10 +4994,10 @@ class BackupSyncWorker(
                 } else if (
                     totalNewlyQueued == 0 &&
                     ((isContentUriTriggerWork && pendingWriteAttempt < 0 && triggeredUris.isNotEmpty()) ||
-                        (triggerSource.startsWith("CONTENT_TRIGGER_EMPTY_RECHECK") && pendingWriteAttempt in 0..1))
+                        (triggerSource.startsWith("CONTENT_TRIGGER_EMPTY_RECHECK") && pendingWriteAttempt in 0..3))
                 ) {
                     // Pada Android 11+, baris IS_PENDING=1 milik kamera/pengunduh disembunyikan dari query pihak ketiga;
-                    // jadwalkan pemeriksaan ulang berbatas (2s -> 5s -> 12s) hingga penulisan selesai.
+                    // jadwalkan pemeriksaan ulang berbatas (2s -> 5s -> 12s -> 30s -> 60s) hingga penulisan selesai.
                     val nextAttempt = if (pendingWriteAttempt >= 0) pendingWriteAttempt + 1 else 0
                     schedulePendingWriteFollowUpWork(
                         context = appCtx,
@@ -5286,7 +5376,8 @@ class BackupSyncWorker(
                         content = summaryContent,
                         recoveredCount = totalRecoveredNow,
                         pendingCount = remainingQueue,
-                        bypassCooldown = totalRecoveredNow > 0
+                        bypassCooldown = totalRecoveredNow > 0 || totalEnqueued > 0,
+                        timeoutMs = 0L
                     )
                 }
 
@@ -5585,7 +5676,8 @@ class BackupSyncWorker(
             context: Context,
             workId: String = "manual_pending_recovery",
             runAttemptCount: Int = 0,
-            triggerSource: String = "PENDING_RECOVERY_QUEUE"
+            triggerSource: String = "PENDING_RECOVERY_QUEUE",
+            onBeforeUploadStart: (suspend () -> Unit)? = null
         ): Result {
             val appCtx = context.applicationContext
             val startMs = SystemClock.elapsedRealtime()
@@ -5667,7 +5759,10 @@ class BackupSyncWorker(
                     triggerSource.contains("FGS_", ignoreCase = true) ||
                     triggerSource.contains("TASK_REMOVED", ignoreCase = true) ||
                     triggerSource.contains("BACKUP_SYNC_", ignoreCase = true) ||
-                    triggerSource.contains("TIMEOUT", ignoreCase = true)
+                    triggerSource.contains("TIMEOUT", ignoreCase = true) ||
+                    triggerSource.contains("MEDIA_EVENT", ignoreCase = true) ||
+                    triggerSource.contains("PERIODIC", ignoreCase = true) ||
+                    triggerSource.contains("WORK_MANAGER_DELEGATE", ignoreCase = true)
                 val staleReconcile = lastReconcileAt <= 0L ||
                     (nowScanMs - lastReconcileAt) >= 15 * 60_000L
                 val hasSafFolders = runCatching {
@@ -5740,10 +5835,24 @@ class BackupSyncWorker(
                     ) is com.example.network.PolicyCheckResult.Allowed
                     lastNetAllowed = netAllowed
                     if (netAllowed) {
-                        locator.orchestrator.processPendingQueue(
-                            isManualTrigger = false,
-                            waitIfAlreadyRunning = true
-                        )
+                        if (locator.orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
+                            runCatching { onBeforeUploadStart?.invoke() }
+                        }
+                        val workerProgressJob = locator.engineScope.launch {
+                            locator.orchestrator.activeTransfersMapFlow.collect { activeMap ->
+                                if (activeMap.isNotEmpty()) {
+                                    locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = false)
+                                }
+                            }
+                        }
+                        try {
+                            locator.orchestrator.processPendingQueue(
+                                isManualTrigger = false,
+                                waitIfAlreadyRunning = true
+                            )
+                        } finally {
+                            workerProgressJob.cancel()
+                        }
                         locator.engineScope.launch(Dispatchers.IO) {
                             runCatching { locator.logger.flushPendingLogsToTelegram() }
                         }
@@ -5789,7 +5898,8 @@ class BackupSyncWorker(
                         content = recoveryMsg,
                         recoveredCount = totalRecoveredInPass,
                         pendingCount = remainingPending,
-                        bypassCooldown = totalRecoveredInPass > 0
+                        bypassCooldown = totalRecoveredInPass > 0 || totalScannedInPass > 0,
+                        timeoutMs = 0L
                     )
                 }
 
@@ -7059,7 +7169,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
                         content = "Pemantau Auto Backup, pemindaian file baru & antrean dipulihkan aktif.",
                         pendingCount = pendingCount,
-                        bypassCooldown = isCriticalBootOrUpdate
+                        bypassCooldown = isCriticalBootOrUpdate,
+                        timeoutMs = 0L
                     )
                 }
             }
@@ -7123,7 +7234,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                             },
                             recoveredCount = recovered,
                             pendingCount = pendingCount,
-                            bypassCooldown = isCriticalBootOrUpdate || recovered > 0
+                            bypassCooldown = isCriticalBootOrUpdate || recovered > 0,
+                            timeoutMs = 0L
                         )
                     }
                 }

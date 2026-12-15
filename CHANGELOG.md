@@ -1,18 +1,9 @@
 ## Catatan Rilis
 
-### v1.3.11-beta.1 (Build 139)
-
-Beta: pemulihan perilaku recovery latar belakang berdasarkan source lama, agar backup otomatis aktif kembali setelah perangkat restart tanpa membuka aplikasi.
-
-### v1.3.10 (Build 138)
-
-Perbaikan recovery latar belakang yang berhenti setelah aplikasi dihentikan sistem, sehingga backup otomatis tetap berjalan tanpa membuka aplikasi.
-
 ### v1.3.9 (Build 137)
-
-pengoptimalan kerja latar belakang aja.
-sitem recovery nya di perbaiki.
-sama media detektor ny
+- **Notifikasi Backup & Auto-Recovery Latar Belakang:** Memisahkan saluran notifikasi selesai (`IMPORTANCE_DEFAULT`) agar status "Transfer Selesai" tidak tersembunyi di laci senyap atau terhapus otomatis saat membuka aplikasi, serta membuat notifikasi Auto-Recovery dan catch-up latar belakang tetap tampil sampai ditindaklanjuti pengguna (bukan hilang senyap dalam 8 detik).
+- **Unggahan Langsung Pemicu Kamera & Progres Real-Time:** `MediaContentTriggerWorker` kini mengunggah foto/video baru secara langsung saat kondisi jaringan mengizinkan tanpa menunda ke worker kedua, memperluas pemantauan ulang penulisan lambat `IS_PENDING=1` kamera hingga ~109 detik, serta menyiarkan progres transfer langsung dari worker latar belakang.
+- **Deteksi Izin Notifikasi Android 13+:** Menampilkan peringatan & tombol izin cepat di Beranda apabila izin `POST_NOTIFICATIONS` belum diberikan, serta menjaga jadwal `WORK_MEDIA_EVENT` dan pemulihan saat proses mati atau perangkat terkunci (`Direct Boot`).
 
 ### v1.3.8 (Build 136)
 

@@ -762,8 +762,10 @@ class BackupAndRestoreOrchestrator(
                 it.id !in activeMap.keys && it.canonicalTransferStatus == TransferCanonicalStatus.WAITING
             }
             val waitingCount = waitingItems.size
-            if (activeCount == 0 && (waitingCount == 0 || !BackupForegroundService.isServiceCurrentlyForeground)) {
-                if (!hasActiveTransfersOrDownloads() && !BackupForegroundService.isServiceCurrentlyForeground) {
+            val hasForegroundTransferContext = BackupForegroundService.isServiceCurrentlyForeground ||
+                com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()
+            if (activeCount == 0 && (waitingCount == 0 || !hasForegroundTransferContext)) {
+                if (!hasActiveTransfersOrDownloads() && !hasForegroundTransferContext) {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
                     nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
                 }

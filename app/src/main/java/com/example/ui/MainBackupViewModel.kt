@@ -353,6 +353,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     )
     val hasMediaPermissions: StateFlow<Boolean> = _hasMediaPermissions.asStateFlow()
 
+    private val _hasNotificationPermission = MutableStateFlow(
+        evaluateNotificationPermissionGranted()
+    )
+    val hasNotificationPermission: StateFlow<Boolean> = _hasNotificationPermission.asStateFlow()
+
     private val _isBatteryOptimized = MutableStateFlow(false)
     val isBatteryOptimized: StateFlow<Boolean> = _isBatteryOptimized.asStateFlow()
 
@@ -485,6 +490,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             locator.dao.clearAllDiagnostics()
+            com.example.worker.SystemDiagnosticTracker.clearAll()
             postMessage("Riwayat diagnostik 24/7 dibersihkan.")
         }
     }
@@ -561,6 +567,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         val s = locator.preferences.getSnapshot()
                         _mediaPermissionState.value = evaluateDetailedMediaPermissions()
                         _hasMediaPermissions.value = checkMediaPermissionsGranted(s)
+                        _hasNotificationPermission.value = evaluateNotificationPermissionGranted()
                         if (s.autoBackupEnabled) {
                             locator.mediaScanner.startContinuousBackgroundWatch()
                         } else {
@@ -1450,6 +1457,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
             _mediaPermissionState.value = perms
             _hasMediaPermissions.value = computeMediaPermissionsGranted(perms, settingsState.value)
+            _hasNotificationPermission.value = evaluateNotificationPermissionGranted()
             _isBatteryOptimized.value = checkIsBatteryOptimized()
         }
     }
@@ -1463,6 +1471,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
             _mediaPermissionState.value = perms
             _hasMediaPermissions.value = computeMediaPermissionsGranted(perms, settingsState.value)
+            _hasNotificationPermission.value = evaluateNotificationPermissionGranted()
             _isBatteryOptimized.value = checkIsBatteryOptimized()
         }
         refreshPreviewCacheSize()
@@ -1843,6 +1852,21 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             return perms.hasAnyMediaPermission
         }
         return photosOk && videosOk && audioOrDocsOk
+    }
+
+    private fun evaluateNotificationPermissionGranted(): Boolean {
+        val nm = appContext.getSystemService(Application.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        val systemEnabled = nm?.areNotificationsEnabled() ?: true
+        if (!systemEnabled) return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        ) {
+            return androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        return true
     }
 
     private fun checkIsBatteryOptimized(): Boolean {

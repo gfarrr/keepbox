@@ -89,6 +89,7 @@ fun HomeDashboardScreen(
     lastBackupTimeMillis: Long?,
     activeTransfer: ActiveTransferProgress?,
     hasMediaPermissions: Boolean,
+    hasNotificationPermission: Boolean = true,
     isBatteryOptimized: Boolean,
     onToggleAutoBackup: (Boolean) -> Unit,
     onPickFilesForBackup: () -> Unit,
@@ -187,7 +188,7 @@ fun HomeDashboardScreen(
         }
 
         // System Warnings (Permissions, Token, Battery Optimization)
-        if (!hasMediaPermissions || backupBot.config == null || !backupBot.isHealthy || isBatteryOptimized) {
+        if (!hasMediaPermissions || !hasNotificationPermission || backupBot.config == null || !backupBot.isHealthy || isBatteryOptimized) {
             item {
                 LiquidGlassCard(
                     accentGlow = glass.statusWarning
@@ -221,6 +222,16 @@ fun HomeDashboardScreen(
                                     icon = Icons.Default.Security,
                                     text = "Izin akses Foto/Video belum diberikan untuk deteksi Auto Backup.",
                                     actionLabel = "Berikan Izin",
+                                    onAction = onRequestPermissions
+                                )
+                            }
+                        }
+                        if (!hasNotificationPermission) {
+                            add {
+                                WarningRowItem(
+                                    icon = Icons.Default.WarningAmber,
+                                    text = "Izin notifikasi belum aktif — pemberitahuan backup & Auto-Recovery tidak dapat tampil di layar.",
+                                    actionLabel = "Izinkan Notifikasi",
                                     onAction = onRequestPermissions
                                 )
                             }

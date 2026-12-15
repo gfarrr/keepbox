@@ -175,16 +175,17 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             runCatching {
-                com.example.worker.BackupForegroundService.dismissCompletionNotification(appCtx)
                 com.example.worker.BackupForegroundService.ensureStandbyNotificationActive(appCtx)
             }
         }
         locator.engineScope.launch {
             runCatching {
-                com.example.worker.BackupForegroundService.dismissCompletionNotification(appCtx)
                 com.example.worker.BackupForegroundService.ensureStandbyNotificationActive(appCtx)
                 locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = true)
             }
+        }
+        runCatching {
+            ViewModelProvider(this)[MainBackupViewModel::class.java].refreshSystemAndBotState(rescanGallery = false)
         }
     }
 
@@ -216,6 +217,7 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     }
 
     val hasMediaPermissions by viewModel.hasMediaPermissions.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -294,8 +296,11 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     }
 
     var hasAutoPromptedPermissions by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(hasMediaPermissions) {
-        if (!hasMediaPermissions && !hasAutoPromptedPermissions && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+    LaunchedEffect(hasMediaPermissions, hasNotificationPermission) {
+        if ((!hasMediaPermissions || !hasNotificationPermission) &&
+            !hasAutoPromptedPermissions &&
+            !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        ) {
             hasAutoPromptedPermissions = true
             runCatching { requestMediaPermissionsAction() }
         }
@@ -581,6 +586,7 @@ private fun HomeRoute(
     val lastBackupTime by viewModel.lastSuccessfulBackupTime.collectAsStateWithLifecycle()
     val activeTransfer by viewModel.activeTransferProgress.collectAsStateWithLifecycle()
     val hasMediaPermissions by viewModel.hasMediaPermissions.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isBatteryOptimized by viewModel.isBatteryOptimized.collectAsStateWithLifecycle()
 
     HomeDashboardScreen(
@@ -595,6 +601,7 @@ private fun HomeRoute(
         lastBackupTimeMillis = lastBackupTime,
         activeTransfer = activeTransfer,
         hasMediaPermissions = hasMediaPermissions,
+        hasNotificationPermission = hasNotificationPermission,
         isBatteryOptimized = isBatteryOptimized,
         onToggleAutoBackup = viewModel::setAutoBackupEnabled,
         onPickFilesForBackup = onPickFilesForBackup,
