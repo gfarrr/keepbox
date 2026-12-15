@@ -75,7 +75,7 @@ class AutoRecoveryNotificationTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         BackupSyncWorker.getWorkManagerSafe(context)
-        BackupForegroundService.resetDiagnosticsForTesting()
+        BackupForegroundService.resetDiagnosticsForTesting(context)
         BackupSyncWorker.resetSchedulerTrackingForTesting(context)
         SystemDiagnosticTracker.clearAll()
 
@@ -146,7 +146,7 @@ class AutoRecoveryNotificationTest {
     fun tearDown() {
         scanner.stopContinuousBackgroundWatch()
         ServiceLocator.clearTestOverrides()
-        BackupForegroundService.resetDiagnosticsForTesting()
+        BackupForegroundService.resetDiagnosticsForTesting(context)
         BackupSyncWorker.resetSchedulerTrackingForTesting(context)
         db.close()
         tokenStore.clearBackupBotConfig()

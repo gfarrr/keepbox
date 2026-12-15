@@ -330,18 +330,21 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     }
     val onRequestBatteryUnrestrictedAction = remember(context) {
         {
-            val launched = runCatching {
+            val pkgUri = android.net.Uri.fromParts("package", context.packageName, null)
+            val directPromptLaunched = runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+                )
+            }.isSuccess
+            val listLaunched = directPromptLaunched || runCatching {
                 context.startActivity(
                     Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                 )
             }.isSuccess
-            if (!launched) {
+            if (!listLaunched) {
                 runCatching {
                     context.startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", context.packageName, null)
-                        )
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
                     )
                 }
             }
@@ -433,6 +436,7 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                         onAddSafFolder = onAddSafFolderAction,
                         onExportCatalog = onExportCatalogAction,
                         onImportCatalog = onImportCatalogAction,
+                        onRequestBatteryUnrestricted = onRequestBatteryUnrestrictedAction,
                         bottomContentPadding = bottomContentPadding
                     )
                 }
@@ -699,6 +703,7 @@ private fun SettingsRoute(
     onAddSafFolder: () -> Unit,
     onExportCatalog: () -> Unit,
     onImportCatalog: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
     bottomContentPadding: Dp
 ) {
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
@@ -708,6 +713,7 @@ private fun SettingsRoute(
     val loggingBotForm by viewModel.loggingBotForm.collectAsStateWithLifecycle()
     val monitoredFolders by viewModel.monitoredFolders.collectAsStateWithLifecycle()
     val previewCacheSizeBytes by viewModel.previewCacheSizeBytes.collectAsStateWithLifecycle()
+    val isBatteryOptimized by viewModel.isBatteryOptimized.collectAsStateWithLifecycle()
 
     SettingsScreen(
         settings = settings,
@@ -727,6 +733,9 @@ private fun SettingsRoute(
         onSendTestLogToGroup = { viewModel.verifyTargetAndSendTest(false) },
         onDisconnectBot = viewModel::disconnectBot,
         onToggleAutoBackup = viewModel::setAutoBackupEnabled,
+        onToggleStandby24x7 = viewModel::setStandby24x7Enabled,
+        isBatteryOptimized = isBatteryOptimized,
+        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
         onToggleCategories = viewModel::updateCategoryPreferences,
         onSelectNetworkPolicy = viewModel::updateNetworkPolicy,
         onSelectUploadSpeedMode = viewModel::updateUploadSpeedMode,

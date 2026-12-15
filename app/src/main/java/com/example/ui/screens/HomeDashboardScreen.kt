@@ -54,10 +54,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.backup.ActiveTransferProgress
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.prefs.BackupSettingsState
@@ -174,6 +176,14 @@ fun HomeDashboardScreen(
                         color = if (networkSnapshot.isConnected) glass.statusSuccess else glass.statusError,
                         icon = if (networkSnapshot.isWifi) Icons.Default.Wifi else Icons.Default.SignalCellularAlt
                     )
+                    if (settings.autoBackupEnabled && settings.standby24x7Enabled) {
+                        LiquidStatusPill(
+                            text = stringResource(R.string.standby_24x7_pill),
+                            color = glass.statusSuccess,
+                            icon = Icons.Default.Bolt,
+                            modifier = Modifier.testTag("home_pill_standby_24x7")
+                        )
+                    }
                     LiquidStatusPill(
                         text = "Mode: ${settings.networkPolicy.label}",
                         color = glass.accentCyan

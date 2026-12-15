@@ -83,7 +83,7 @@ class BackgroundAutoBackupRegressionTest {
         context = ApplicationProvider.getApplicationContext()
         BackupSyncWorker.getWorkManagerSafe(context)
         BackupSyncWorker.resetSchedulerStateForTesting(context)
-        BackupForegroundService.clearRecordedNotifications()
+        BackupForegroundService.resetDiagnosticsForTesting(context)
         SystemDiagnosticTracker.clearAll()
 
         tempRootDir = File(context.cacheDir, "bg_regression_${System.nanoTime()}").apply { mkdirs() }
@@ -152,7 +152,7 @@ class BackgroundAutoBackupRegressionTest {
         scanner.stopContinuousBackgroundWatch()
         BackupSyncWorker.resetSchedulerStateForTesting(context)
         ServiceLocator.clearTestOverrides()
-        BackupForegroundService.clearRecordedNotifications()
+        BackupForegroundService.resetDiagnosticsForTesting(context)
         db.close()
         tokenStore.clearBackupBotConfig()
         tokenStore.clearLoggingBotConfig()
@@ -1153,5 +1153,164 @@ class BackgroundAutoBackupRegressionTest {
             pending.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
         )
         assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+    }
+
+    @Test
+    fun `test 22 - ACTION_START_STANDBY_WATCH starts specialUse foreground standby service and stays FOREGROUND_ACTIVE on empty queue`() {
+        runBlocking {
+        prefs.setStandby24x7Enabled(true)
+        assertTrue(prefs.getSnapshot().standby24x7Enabled)
+
+        val controller = Robolectric.buildService(
+            BackupForegroundService::class.java,
+            Intent(context, BackupForegroundService::class.java).apply {
+                action = BackupForegroundService.ACTION_START_STANDBY_WATCH
+                putExtra("extra_trigger_reason", "STANDBY_TEST")
+            }
+        ).create().startCommand(0, 1)
+        val service = controller.get()
+
+        assertTrue(BackupForegroundService.isServiceCurrentlyForeground)
+        assertTrue(BackupForegroundService.shouldKeepStandbyServiceAlive(context))
+        assertEquals(
+            com.example.worker.ServiceLifecycleState.FOREGROUND_ACTIVE,
+            BackupForegroundService.currentLifecycleState
+        )
+        assertEquals(
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            service.foregroundServiceType
+        )
+        val latest = BackupForegroundService.recordedNotifications.lastOrNull { !it.isCompletion }
+        assertNotNull(latest)
+        assertEquals(BackupForegroundService.STANDBY_NOTIFICATION_TITLE, latest?.title)
+        assertEquals(null, latest?.overallProgressPercent)
+        assertTrue(BackupForegroundService.isStandbyNotificationActiveInSystem(context))
+        controller.destroy()
+        }
+    }
+
+    @Test
+    fun `test 23 - upload and download while 24x7 standby active return notification cleanly to Siaga without stuck 100 percent bar`() {
+        runBlocking {
+        prefs.setStandby24x7Enabled(true)
+        val controller = Robolectric.buildService(
+            BackupForegroundService::class.java,
+            Intent(context, BackupForegroundService::class.java).apply {
+                action = BackupForegroundService.ACTION_START_STANDBY_WATCH
+            }
+        ).create().startCommand(0, 1)
+
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9501L,
+            displayName = "standby_upload_9501.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 6144L,
+            dateAddedSec = 1_720_500_000L,
+            generationAdded = 95L,
+            isPending = 0,
+            createDiskFile = true
+        )
+        val uriStr = "content://media/external/images/media/9501"
+        val item = BackupItemEntity(
+            id = "item-standby-clean-9501",
+            sourceUri = uriStr,
+            displayName = "standby_upload_9501.jpg",
+            mimeType = "image/jpeg",
+            category = BackupCategory.PHOTO.name,
+            sizeBytes = 6144L,
+            sha256 = "",
+            status = JobStatus.QUEUED.name,
+            totalParts = 1,
+            uploadedParts = 0,
+            uploadedBytes = 0L,
+            botId = 101L,
+            targetChatId = chatId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            backedUpAt = null
+        )
+        db.backupDao().upsertItem(item)
+
+        orchestrator.processPendingQueue(isManualTrigger = false)
+
+        val finished = db.backupDao().getItemById("item-standby-clean-9501")
+        assertEquals(JobStatus.COMPLETED.name, finished?.status)
+        assertTrue(
+            "24/7 standby service must remain alive after queue drains",
+            BackupForegroundService.isServiceCurrentlyForeground
+        )
+        val lastProgressSnapshot = BackupForegroundService.recordedNotifications.lastOrNull { !it.isCompletion }
+        assertNotNull(lastProgressSnapshot)
+        assertEquals(BackupForegroundService.STANDBY_NOTIFICATION_TITLE, lastProgressSnapshot?.title)
+        assertEquals(
+            "Standby notification must have no progress bar after upload finishes",
+            null,
+            lastProgressSnapshot?.overallProgressPercent
+        )
+        controller.destroy()
+        }
+    }
+
+    @Test
+    fun `test 24 - ACTION_NOTIFICATION_DISMISSED reposts standby notification when 24x7 standby active`() {
+        runBlocking {
+        prefs.setStandby24x7Enabled(true)
+        Robolectric.buildService(
+            BackupForegroundService::class.java,
+            Intent(context, BackupForegroundService::class.java).apply {
+                action = BackupForegroundService.ACTION_START_STANDBY_WATCH
+            }
+        ).create().startCommand(0, 1)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(BackupForegroundService.NOTIFICATION_ID)
+        assertFalse(BackupForegroundService.isStandbyNotificationActiveInSystem(context))
+
+        BootRecoveryReceiver().onReceive(
+            context,
+            Intent(BootRecoveryReceiver.ACTION_NOTIFICATION_DISMISSED)
+        )
+
+        assertTrue(
+            "Swiped standby notification must be restored when 24/7 standby is active",
+            BackupForegroundService.isStandbyNotificationActiveInSystem(context)
+        )
+        }
+    }
+
+    @Test
+    fun `test 25 - MediaTriggerJobService executes scan and backup inline and re-arms native recovery jobs`() {
+        runBlocking {
+        prefs.saveMediaStoreCheckpoint(
+            MediaStoreVolumeCheckpoint(
+                volumeName = "external_primary",
+                mediaStoreVersion = "v1",
+                lastGenerationAdded = 10L,
+                lastGenerationModified = 10L,
+                lastDateAddedSec = 1_700_000_000L,
+                lastDateModifiedSec = 1_700_000_000L,
+                lastMaxMediaId = 100L,
+                initialBaselineEstablished = true
+            )
+        )
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9601L,
+            displayName = "native_job_shot_9601.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            dateAddedSec = 1_720_600_000L,
+            generationAdded = 96L,
+            isPending = 0,
+            createDiskFile = true
+        )
+
+        val jobService = Robolectric.buildService(MediaTriggerJobService::class.java).create().get()
+        jobService.runNativeJobForTesting(MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER)
+
+        val queued = db.backupDao().findAnyByUri("content://media/external/images/media/9601")
+        assertNotNull("MediaTriggerJobService must scan newly added photo inline", queued)
+        assertEquals(JobStatus.COMPLETED.name, queued?.status)
+        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        }
     }
 }

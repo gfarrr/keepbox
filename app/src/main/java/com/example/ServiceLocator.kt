@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 
 data class DevicePerformanceProfile(
@@ -190,16 +191,19 @@ class ServiceLocator private constructor(context: Context) {
     private val engineStarted = AtomicBoolean(false)
     private val networkCallbackRegistered = AtomicBoolean(false)
 
-    @Volatile
+    @field:Volatile
     var isDatabaseInitialized: Boolean = false
+        get() = field || testDaoOverride != null
         private set
 
-    @Volatile
+    @field:Volatile
     var isOrchestratorInitialized: Boolean = false
+        get() = field || testOrchestratorOverride != null
         private set
 
-    @Volatile
+    @field:Volatile
     var isMediaScannerInitialized: Boolean = false
+        get() = field || testMediaScannerOverride != null
         private set
 
     @Volatile
@@ -459,6 +463,11 @@ class ServiceLocator private constructor(context: Context) {
                 if (settings.autoBackupEnabled) {
                     mediaScanner.registerObserversIfNeeded()
                     mediaScanner.startContinuousBackgroundWatch()
+                    if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+                        settings.standby24x7Enabled
+                    ) {
+                        BackupForegroundService.startStandbyWatchService(appContext)
+                    }
                     if (triggerRecoveryScan) {
                         mediaScanner.requestMediaScan(
                             source = com.example.backup.ScanTriggerSource.RECOVERY
@@ -549,8 +558,18 @@ class ServiceLocator private constructor(context: Context) {
                         policyMode = snap.networkPolicy,
                         triggerSource = "ServiceLocator.onAppMovedToBackground"
                     )
+                    MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                        context = appContext,
+                        autoBackupEnabled = true
+                    )
+                    BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
                     mediaScanner.registerObserversIfNeeded()
                     mediaScanner.startContinuousBackgroundWatch()
+                    if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+                        snap.standby24x7Enabled
+                    ) {
+                        BackupForegroundService.startStandbyWatchService(appContext)
+                    }
                     if (orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
                         orchestrator.triggerQueueProcessing(isManualTrigger = false)
                     }
@@ -593,6 +612,8 @@ class ServiceLocator private constructor(context: Context) {
         }
 
         fun clearTestOverrides() {
+            INSTANCE?.engineScope?.coroutineContext?.cancelChildren()
+            INSTANCE = null
             testDaoOverride = null
             testPreferencesOverride = null
             testOrchestratorOverride = null

@@ -759,8 +759,17 @@ private fun SystemDiagnosticsTabContent(
                     text = "Buka Pengaturan Baterai Sistem",
                     icon = Icons.Default.PowerSettingsNew,
                     onClick = {
-                        runCatching {
+                        val pkgUri = android.net.Uri.fromParts("package", context.packageName, null)
+                        val directOk = runCatching {
+                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri))
+                        }.isSuccess
+                        val listOk = directOk || runCatching {
                             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }.isSuccess
+                        if (!listOk) {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),

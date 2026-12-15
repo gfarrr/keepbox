@@ -62,10 +62,12 @@ class ActivityClearHistoryTest {
     private lateinit var orchestrator: BackupAndRestoreOrchestrator
     private lateinit var scanner: MediaDetectionAndScanner
     private lateinit var tempRootDir: File
+    private lateinit var viewModelStore: androidx.lifecycle.ViewModelStore
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        viewModelStore = androidx.lifecycle.ViewModelStore()
         BackupSyncWorker.getWorkManagerSafe(context)
         BackupSyncWorker.resetSchedulerStateForTesting(context)
         SystemDiagnosticTracker.clearAll()
@@ -119,6 +121,7 @@ class ActivityClearHistoryTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         scanner.stopContinuousBackgroundWatch()
         BackupSyncWorker.resetSchedulerStateForTesting(context)
         ServiceLocator.clearTestOverrides()
@@ -178,7 +181,10 @@ class ActivityClearHistoryTest {
 
         db.backupDao().upsertItemsBatch(listOf(completed1, completed2, failedDead, queued))
 
-        val vm = MainBackupViewModel(context as Application)
+        val vm = androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(context as Application)
+        )[MainBackupViewModel::class.java]
         val collectorJob = launch { vm.activityTransferItems.collect {} }
 
         awaitCondition(3_000L) { vm.activityTransferItems.value.size == 4 }
@@ -233,22 +239,41 @@ class ActivityClearHistoryTest {
             )
         )
 
-        val vm = MainBackupViewModel(context as Application)
+        val vm = androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(context as Application)
+        )[MainBackupViewModel::class.java]
         val logJob = launch { vm.recentLogs.collect {} }
         val diagJob = launch { vm.systemDiagnostics.collect {} }
 
-        awaitCondition(3_000L) { vm.recentLogs.value.isNotEmpty() && vm.systemDiagnostics.value.isNotEmpty() }
+        awaitCondition(3_000L) {
+            vm.recentLogs.value.isNotEmpty() &&
+                vm.systemDiagnostics.value.isNotEmpty() &&
+                SystemDiagnosticTracker.recordedEvents.any { it.eventType == "SCAN_FINISHED" } &&
+                SystemDiagnosticTracker.recordedEvents.any { it.details.contains("BG_SCHEDULE_REPAIR") || it.eventType == "WORK_SCHEDULED" }
+        }
+        // Allow ViewModel init background observers/refresh coroutines to finish cleanly before user clears history
+        delay(200L)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue(vm.recentLogs.value.isNotEmpty())
         assertTrue(vm.systemDiagnostics.value.isNotEmpty())
 
         vm.clearLocalLogs()
         vm.clearAllDiagnostics()
 
-        awaitCondition(3_000L) { vm.recentLogs.value.isEmpty() && vm.systemDiagnostics.value.isEmpty() }
+        awaitCondition(3_000L) {
+            vm.recentLogs.value.isEmpty() &&
+                vm.systemDiagnostics.value.isEmpty() &&
+                SystemDiagnosticTracker.recordedEvents.isEmpty()
+        }
 
         assertTrue(vm.recentLogs.value.isEmpty())
         assertTrue(vm.systemDiagnostics.value.isEmpty())
-        assertTrue(SystemDiagnosticTracker.recordedEvents.isEmpty())
+        assertTrue(
+            "Expected SystemDiagnosticTracker.recordedEvents to be empty but found: " +
+                SystemDiagnosticTracker.recordedEvents.joinToString { "${it.eventType}@${it.componentName}(${it.status})" },
+            SystemDiagnosticTracker.recordedEvents.isEmpty()
+        )
 
         logJob.cancel()
         diagJob.cancel()

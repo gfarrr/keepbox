@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -158,6 +159,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     ): kotlinx.coroutines.flow.Flow<T> = flow {
         val dao = withContext(kotlinx.coroutines.Dispatchers.IO) { locator.dao }
         emitAll(block(dao))
+    }.catch { err ->
+        if (err is IllegalStateException && err.message?.contains("closed", ignoreCase = true) == true) {
+            return@catch
+        }
+        throw err
     }.flowOn(kotlinx.coroutines.Dispatchers.IO)
 
     val settingsState: StateFlow<BackupSettingsState> = flow {
@@ -489,6 +495,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             locator.mediaScanner.clearScanDiagnostics()
         }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.worker.SystemDiagnosticTracker.clearAll()
             locator.dao.clearAllDiagnostics()
             com.example.worker.SystemDiagnosticTracker.clearAll()
             postMessage("Riwayat diagnostik 24/7 dibersihkan.")
@@ -2822,8 +2829,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.orchestrator.triggerQueueProcessing(isManualTrigger = false)
                 locator.logger.flushPendingLogsToTelegram()
             } else {
+                com.example.worker.BackupForegroundService.setStandbyWatchSessionRequested(appContext, false)
+                com.example.worker.MediaTriggerJobService.scheduleNativeRecoveryJobs(appContext, autoBackupEnabled = false)
                 com.example.worker.MediaTriggerJobService.cancelAllLegacySystemJobs(appContext)
                 com.example.worker.BootRecoveryReceiver.cancelKeepAliveAlarm(appContext)
+                com.example.worker.BootRecoveryReceiver.cancelWatchdogAlarm(appContext)
+                com.example.worker.BackupForegroundService.stopQueueTransferService(
+                    context = appContext,
+                    reason = "AUTO_BACKUP_DISABLED"
+                )
                 com.example.worker.SystemDiagnosticTracker.record(
                     appContext,
                     eventType = "MONITORING_DISABLED",
@@ -2841,6 +2855,34 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.orchestrator.pauseActiveAutoBackupJobs()
                 postMessage("Auto Backup dimatikan. Semua proses auto backup telah dihentikan.")
                 locator.logger.flushPendingLogsToTelegram()
+            }
+            refreshSystemAndBotState()
+        }
+    }
+
+    fun setStandby24x7Enabled(enabled: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setStandby24x7Enabled(enabled)
+            val s = locator.preferences.getSnapshot()
+            if (enabled && s.autoBackupEnabled) {
+                com.example.worker.BackupForegroundService.startStandbyWatchService(appContext)
+                com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
+                locator.logger.log(
+                    level = "INFO",
+                    category = "PENGATURAN",
+                    title = "Mode Siaga 24/7 Diaktifkan",
+                    message = "Layanan Siaga 24/7 nonstop aktif menjaga pemantau file baru di latar belakang."
+                )
+                postMessage("Mode Siaga 24/7 aktif. Pemantau tetap menjaga deteksi file baru di latar belakang.")
+            } else {
+                com.example.worker.BackupForegroundService.startStandbyWatchService(appContext)
+                locator.logger.log(
+                    level = "INFO",
+                    category = "PENGATURAN",
+                    title = "Mode Siaga 24/7 Dimatikan",
+                    message = "Notifikasi siaga dimatikan; pemantauan dijalankan melalui ContentObserver & WorkManager berkala."
+                )
+                postMessage("Mode Siaga 24/7 dimatikan.")
             }
             refreshSystemAndBotState()
         }

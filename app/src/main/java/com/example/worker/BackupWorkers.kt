@@ -1839,6 +1839,7 @@ class BackupForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var progressObserverJob: Job? = null
     private var queueExecutionJob: Job? = null
+    private var standbyMonitorJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1968,8 +1969,24 @@ class BackupForegroundService : Service() {
             }
         }
 
+        val isStandbyIntentAction = action == ACTION_START_STANDBY_WATCH
+        if (isStandbyIntentAction) {
+            setStandbyWatchSessionRequested(applicationContext, true)
+        } else if (isProcessRestart && isPersistedStandbyWatchRequested(applicationContext)) {
+            val snapRestart = ServiceLocator.getInstance(applicationContext).preferences.getOrHydrateCachedSnapshot()
+            if (snapRestart.autoBackupEnabled && snapRestart.standby24x7Enabled) {
+                isStandbyWatchSessionRequested = true
+            }
+        }
+        val standbyModeActive = shouldKeepStandbyServiceAlive(applicationContext)
+
         if (action == ACTION_STOP_SERVICE) {
             val stopReason = intent?.getStringExtra(EXTRA_STOP_REASON) ?: "ACTION_STOP_SERVICE"
+            if (stopReason.contains("DISABLED", ignoreCase = true) || stopReason.contains("OFF", ignoreCase = true)) {
+                setStandbyWatchSessionRequested(applicationContext, false)
+            }
+            standbyMonitorJob?.cancel()
+            standbyMonitorJob = null
             transitionLifecycleState(ServiceLifecycleState.STOPPING)
             recordDiagnostic(
                 status = ForegroundStartStatus.STOPPED_NORMALLY,
@@ -2014,21 +2031,40 @@ class BackupForegroundService : Service() {
         }
 
         val isManualTrigger = intent?.getBooleanExtra(EXTRA_MANUAL_TRIGGER, false) ?: false
-        val isStandbyOnly = action == ACTION_START_STANDBY_WATCH
-        val wasAlreadyRunningForeground = isServiceCurrentlyForeground && queueExecutionJob?.isActive == true
+        val useSpecialUseType = standbyModeActive && action != ACTION_START_QUEUE
+        val wasAlreadyRunningForeground = isServiceCurrentlyForeground &&
+            (queueExecutionJob?.isActive == true || standbyMonitorJob?.isActive == true)
 
         if (!wasAlreadyRunningForeground) {
-            val initialNotification = buildUploadNotification(
-                context = this,
-                title = "Menyiapkan Antrean Backup",
-                content = "Memeriksa antrean transfer...",
-                progressPercent = null,
-                isOngoing = true,
-                indeterminate = true,
-                iconMode = NotificationIconMode.STANDBY_SCAN_BOX
-            )
+            val initialNotification = if (standbyModeActive && isStandbyIntentAction) {
+                buildUploadNotification(
+                    context = this,
+                    title = STANDBY_NOTIFICATION_TITLE,
+                    content = STANDBY_NOTIFICATION_CONTENT,
+                    progressPercent = null,
+                    isOngoing = true,
+                    indeterminate = false,
+                    iconMode = NotificationIconMode.STANDBY_SCAN_BOX
+                )
+            } else {
+                buildUploadNotification(
+                    context = this,
+                    title = "Menyiapkan Antrean Backup",
+                    content = "Memeriksa antrean transfer...",
+                    progressPercent = null,
+                    isOngoing = true,
+                    indeterminate = true,
+                    iconMode = NotificationIconMode.STANDBY_SCAN_BOX
+                )
+            }
 
-            val promoted = startForegroundCompat(initialNotification, action = action, startId = startId, trigger = triggerReason)
+            val promoted = startForegroundCompat(
+                notification = initialNotification,
+                action = action,
+                startId = startId,
+                trigger = triggerReason,
+                useSpecialUseType = useSpecialUseType
+            )
             if (!promoted) {
                 transitionLifecycleState(ServiceLifecycleState.ERROR)
                 SystemDiagnosticTracker.recordServiceLifecycle(
@@ -2056,14 +2092,20 @@ class BackupForegroundService : Service() {
                 runCatching {
                     locator.orchestrator.pauseAllActiveTransfers(reason = "Dijeda oleh pengguna melalui notifikasi.")
                 }
-                stopServiceWhenIdleInternal(
-                    startIdToStop = synchronized(startStopLock) { currentStartId },
-                    trigger = ACTION_PAUSE_ALL_TRANSFERS,
-                    stopReason = "USER_PAUSED_ALL_TRANSFERS",
-                    dbStatus = "PAUSED"
-                )
+                if (shouldKeepStandbyServiceAlive(applicationContext)) {
+                    transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
+                    enterStandbyMonitoringMode(applicationContext)
+                    ensureStandbyMonitorLoopRunning()
+                } else {
+                    stopServiceWhenIdleInternal(
+                        startIdToStop = synchronized(startStopLock) { currentStartId },
+                        trigger = ACTION_PAUSE_ALL_TRANSFERS,
+                        stopReason = "USER_PAUSED_ALL_TRANSFERS",
+                        dbStatus = "PAUSED"
+                    )
+                }
             }
-            return START_NOT_STICKY
+            return if (shouldKeepStandbyServiceAlive(applicationContext)) START_STICKY else START_NOT_STICKY
         }
 
         if (action == ACTION_CANCEL_ALL_TRANSFERS) {
@@ -2071,14 +2113,20 @@ class BackupForegroundService : Service() {
                 runCatching {
                     locator.orchestrator.cancelAllActiveTransfers(reason = "Dibatalkan oleh pengguna melalui notifikasi.")
                 }
-                stopServiceWhenIdleInternal(
-                    startIdToStop = synchronized(startStopLock) { currentStartId },
-                    trigger = ACTION_CANCEL_ALL_TRANSFERS,
-                    stopReason = "USER_CANCELLED_ALL_TRANSFERS",
-                    dbStatus = "CANCELED"
-                )
+                if (shouldKeepStandbyServiceAlive(applicationContext)) {
+                    transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
+                    enterStandbyMonitoringMode(applicationContext)
+                    ensureStandbyMonitorLoopRunning()
+                } else {
+                    stopServiceWhenIdleInternal(
+                        startIdToStop = synchronized(startStopLock) { currentStartId },
+                        trigger = ACTION_CANCEL_ALL_TRANSFERS,
+                        stopReason = "USER_CANCELLED_ALL_TRANSFERS",
+                        dbStatus = "CANCELED"
+                    )
+                }
             }
-            return START_NOT_STICKY
+            return if (shouldKeepStandbyServiceAlive(applicationContext)) START_STICKY else START_NOT_STICKY
         }
 
         if (action == ACTION_RESUME_ALL_TRANSFERS) {
@@ -2089,16 +2137,20 @@ class BackupForegroundService : Service() {
             }
         }
 
-        // Jika dipanggil dengan ACTION_START_STANDBY_WATCH tanpa transfer aktif, pastikan penjadwalan WorkManager
-        // terdaftar lalu hentikan service jika antrean kosong (Tahap 5: FGS tidak boleh hidup idle sebagai scanner permanen).
-        if (isStandbyOnly) {
-            val snap = locator.preferences.getCachedSnapshot()
+        if (isStandbyIntentAction) {
+            enterStandbyMonitoringMode(applicationContext)
+            val snap = locator.preferences.getOrHydrateCachedSnapshot()
             BackupSyncWorker.ensurePersistentSchedulesRegistered(
                 context = applicationContext,
                 autoBackupEnabled = snap.autoBackupEnabled,
                 policyMode = snap.networkPolicy,
-                triggerSource = "STANDBY_ACTION_DELEGATED"
+                triggerSource = "STANDBY_24X7_SERVICE"
             )
+            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                context = applicationContext,
+                autoBackupEnabled = snap.autoBackupEnabled
+            )
+            locator.mediaScanner.registerObserversIfNeeded()
         } else if (locator.isOrchestratorInitialized) {
             locator.orchestrator.requestQueueRerun(isManualTrigger = isManualTrigger)
         }
@@ -2111,6 +2163,10 @@ class BackupForegroundService : Service() {
                     }
                 }
             }
+        }
+
+        if (standbyModeActive) {
+            ensureStandbyMonitorLoopRunning()
         }
 
         ensureQueueExecutionRunning(
@@ -2131,7 +2187,7 @@ class BackupForegroundService : Service() {
         )
 
         val autoEnabled = locator.preferences.getCachedSnapshot().autoBackupEnabled
-        return if (autoEnabled || isManualTrigger) {
+        return if (autoEnabled || isManualTrigger || standbyModeActive) {
             START_STICKY
         } else {
             START_NOT_STICKY
@@ -2368,12 +2424,113 @@ class BackupForegroundService : Service() {
                 }
 
                 if (lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT) {
-                    stopServiceWhenIdleInternal(
-                        startIdToStop = synchronized(startStopLock) { currentStartId.takeIf { it > 0 } ?: startId },
-                        trigger = lastTriggerSource,
-                        stopReason = stopReasonForSession,
-                        dbStatus = finalDbStatus
+                    if (shouldKeepStandbyServiceAlive(applicationContext)) {
+                        transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
+                        enterStandbyMonitoringMode(applicationContext)
+                        ensureStandbyMonitorLoopRunning()
+                        SystemDiagnosticTracker.recordServiceLifecycle(
+                            context = applicationContext,
+                            event = "SERVICE_IDLE",
+                            startId = synchronized(startStopLock) { currentStartId.takeIf { it > 0 } ?: startId },
+                            trigger = lastTriggerSource,
+                            serviceStatus = ServiceLifecycleState.FOREGROUND_ACTIVE.name,
+                            stopReason = "STANDBY_24X7_KEPT_ALIVE",
+                            activeJobsCount = 0,
+                            pendingJobsCount = runCatching { locator.dao.getPendingItemsForWorker().size }.getOrDefault(0),
+                            dbStatus = finalDbStatus,
+                            serviceDurationMs = currentServiceDurationMs()
+                        )
+                    } else {
+                        stopServiceWhenIdleInternal(
+                            startIdToStop = synchronized(startStopLock) { currentStartId.takeIf { it > 0 } ?: startId },
+                            trigger = lastTriggerSource,
+                            stopReason = stopReasonForSession,
+                            dbStatus = finalDbStatus
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ensureStandbyMonitorLoopRunning() {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            return
+        }
+        if (standbyMonitorJob?.isActive == true) {
+            return
+        }
+        standbyMonitorJob = serviceScope.launch {
+            val locator = ServiceLocator.getInstance(applicationContext)
+            var lastIncrementalCheckAtMs = 0L
+            while (isActive) {
+                delay(STANDBY_WATCH_INTERVAL_MS)
+                val snap = runCatching { locator.preferences.getSnapshot() }
+                    .getOrElse { locator.preferences.getOrHydrateCachedSnapshot() }
+                if (!snap.autoBackupEnabled || !snap.standby24x7Enabled) {
+                    setStandbyWatchSessionRequested(applicationContext, false)
+                    val stillBusy = queueExecutionJob?.isActive == true ||
+                        (locator.isOrchestratorInitialized && locator.orchestrator.hasActiveTransfersOrDownloads())
+                    if (!stillBusy) {
+                        stopServiceWhenIdleInternal(
+                            startIdToStop = synchronized(startStopLock) { currentStartId },
+                            trigger = "STANDBY_MONITOR_DISABLED",
+                            stopReason = "STANDBY_OR_AUTO_DISABLED",
+                            dbStatus = "IDLE"
+                        )
+                    }
+                    break
+                }
+
+                runCatching {
+                    locator.mediaScanner.registerObserversIfNeeded()
+                    BackupSyncWorker.ensurePersistentSchedulesRegistered(
+                        context = applicationContext,
+                        autoBackupEnabled = true,
+                        policyMode = snap.networkPolicy,
+                        triggerSource = "STANDBY_24X7_LOOP"
                     )
+                    MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                        context = applicationContext,
+                        autoBackupEnabled = true
+                    )
+
+                    val activeTransfersNow = locator.isOrchestratorInitialized &&
+                        (locator.orchestrator.hasActiveTransfersOrDownloads() ||
+                            locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty())
+                    if (!activeTransfersNow && !isStandbyNotificationActiveInSystem(applicationContext)) {
+                        enterStandbyMonitoringMode(applicationContext)
+                    }
+
+                    val nowMs = System.currentTimeMillis()
+                    val hasUrgentDirty = BackupSyncWorker.hasPendingDirtyEvents(applicationContext) ||
+                        locator.mediaScanner.pendingWriteUris.isNotEmpty()
+                    if (hasUrgentDirty || (nowMs - lastIncrementalCheckAtMs) >= 30_000L) {
+                        lastIncrementalCheckAtMs = nowMs
+                        val newlyFound = locator.mediaScanner.requestMediaScan(
+                            source = com.example.backup.ScanTriggerSource.WATCHDOG,
+                            recentWindowMs = 30 * 60_000L
+                        )
+                        val hasSafFolders = runCatching {
+                            locator.dao.getEnabledMonitoredFolders().isNotEmpty()
+                        }.getOrDefault(false)
+                        if (hasSafFolders) {
+                            locator.mediaScanner.requestSafScan(
+                                explicitTreeUri = null,
+                                source = com.example.backup.ScanTriggerSource.WATCHDOG
+                            )
+                        }
+                        if (newlyFound > 0 || locator.orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
+                            ensureQueueExecutionRunning(
+                                isManualTrigger = false,
+                                startId = synchronized(startStopLock) { currentStartId },
+                                triggerSource = "STANDBY_WATCHDOG_DISCOVERY",
+                                isProcessRestart = false,
+                                scheduleSystemJobsOnStart = false
+                            )
+                        }
+                    }
+                    locator.logger.flushPendingLogsToTelegram()
                 }
             }
         }
@@ -2592,17 +2749,29 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "TASK_REMOVED"
                 )
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = true
+                )
+                BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx, delayMs = 60_000L)
                 BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "TASK_REMOVED")
+                if (snap.standby24x7Enabled && canStartForegroundServiceFromBackground(appCtx)) {
+                    locator.engineScope.launch {
+                        delay(350L)
+                        runCatching { startStandbyWatchService(appCtx) }
+                    }
+                }
             }
         }
     }
 
     override fun onDestroy() {
-        val wasRunning = isServiceCurrentlyForeground || (queueExecutionJob?.isActive == true)
+        val wasRunning = isServiceCurrentlyForeground || (queueExecutionJob?.isActive == true) || (standbyMonitorJob?.isActive == true)
         stopForegroundCompat(removeNotification = true)
         if (activeServiceInstance === this) {
             activeServiceInstance = null
         }
+        standbyMonitorJob?.cancel()
         progressObserverJob?.cancel()
         queueExecutionJob?.cancel()
         serviceScope.cancel()
@@ -2665,6 +2834,16 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "FGS_ON_DESTROY"
                 )
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = true
+                )
+                if (snap.standby24x7Enabled &&
+                    lastStartStatus != ForegroundStartStatus.STOPPED_NORMALLY &&
+                    lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT
+                ) {
+                    BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx, delayMs = 60_000L)
+                }
             }
         }
         super.onDestroy()
@@ -2674,15 +2853,21 @@ class BackupForegroundService : Service() {
         notification: Notification,
         action: String = ACTION_START_QUEUE,
         startId: Int = -1,
-        trigger: String = action
+        trigger: String = action,
+        useSpecialUseType: Boolean = false
     ): Boolean {
         return try {
             simulatedStartForegroundPromotionFailure?.let { throw it }
+            val resolvedType = if (useSpecialUseType && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    resolvedType
                 )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
@@ -2693,7 +2878,11 @@ class BackupForegroundService : Service() {
             recordDiagnostic(
                 status = ForegroundStartStatus.RUNNING_FOREGROUND,
                 action = action,
-                reason = "Service berhasil dipromosikan ke Foreground (dataSync)."
+                reason = if (useSpecialUseType) {
+                    "Service berhasil dipromosikan ke Foreground (specialUse 24/7 Standby)."
+                } else {
+                    "Service berhasil dipromosikan ke Foreground (dataSync)."
+                }
             )
             SystemDiagnosticTracker.recordServiceLifecycle(
                 context = applicationContext,
@@ -2817,9 +3006,50 @@ class BackupForegroundService : Service() {
         const val EXTRA_MANUAL_TRIGGER = "extra_manual_trigger"
         const val EXTRA_TRIGGER_REASON = "extra_trigger_reason"
         const val EXTRA_STOP_REASON = "extra_stop_reason"
-        const val STANDBY_WATCH_INTERVAL_MS = 30_000L
+        const val STANDBY_WATCH_INTERVAL_MS = 15_000L
+        private const val STANDBY_PREFS_NAME = "backup_fgs_standby_prefs"
+        private const val KEY_STANDBY_WATCH_REQUESTED = "standby_watch_requested"
         private const val MIN_PROGRESS_NOTIFY_INTERVAL_MS = 900L
         private val notificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        @Volatile
+        internal var isStandbyWatchSessionRequested: Boolean = false
+
+        internal fun setStandbyWatchSessionRequested(context: Context, requested: Boolean) {
+            isStandbyWatchSessionRequested = requested
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(STANDBY_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_STANDBY_WATCH_REQUESTED, requested)
+                    .apply()
+            }
+        }
+
+        internal fun isPersistedStandbyWatchRequested(context: Context): Boolean {
+            return runCatching {
+                context.applicationContext
+                    .getSharedPreferences(STANDBY_PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_STANDBY_WATCH_REQUESTED, false)
+            }.getOrDefault(false)
+        }
+
+        fun shouldKeepStandbyServiceAlive(context: Context): Boolean {
+            if (!isStandbyWatchSessionRequested) return false
+            val locator = ServiceLocator.getInstance(context.applicationContext)
+            val snap = locator.preferences.getOrHydrateCachedSnapshot()
+            return snap.autoBackupEnabled && snap.standby24x7Enabled
+        }
+
+        fun canStartForegroundServiceFromBackground(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            if (isAppProcessInForeground(appCtx)) return true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            return runCatching {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+                pm.isIgnoringBatteryOptimizations(appCtx.packageName)
+            }.getOrDefault(false)
+        }
 
         private fun isMainThreadOnDevice(): Boolean {
             return android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
@@ -3001,6 +3231,7 @@ class BackupForegroundService : Service() {
             lastNotifiedRemainingCount = -1
             lastNotifiedIconMode = null
             lastAutoRecoveryNotifyElapsedMs = 0L
+            isStandbyWatchSessionRequested = false
             isServiceCurrentlyForeground = false
             activeServiceInstance = null
             lastStartStatus = ForegroundStartStatus.IDLE
@@ -3011,8 +3242,17 @@ class BackupForegroundService : Service() {
             activeServiceWorkersCounter.set(0)
         }
 
-        fun resetDiagnosticsForTesting() {
+        fun resetDiagnosticsForTesting(context: Context? = null) {
             clearRecordedNotifications()
+            if (context != null) {
+                runCatching {
+                    context.applicationContext
+                        .getSharedPreferences(STANDBY_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .clear()
+                        .commit()
+                }
+            }
         }
 
         internal fun acquirePartialWakeLock(
@@ -3377,12 +3617,14 @@ class BackupForegroundService : Service() {
             runCatching {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 if (!nm.areNotificationsEnabled()) return
+                val isStandbyMode = iconMode == NotificationIconMode.STANDBY_SCAN_BOX && overallProgressPercent == null
                 val notification = buildUploadNotification(
                     context = context,
                     title = title,
                     content = content,
                     progressPercent = overallProgressPercent,
                     isOngoing = true,
+                    indeterminate = !isStandbyMode && overallProgressPercent == null,
                     iconMode = iconMode
                 )
                 nm.notify(NOTIFICATION_ID, notification)
@@ -3455,9 +3697,13 @@ class BackupForegroundService : Service() {
          * Memperbarui snapshot notifikasi ke mode Siaga tanpa pernah menyalakan Foreground Service idle.
          */
         fun enterStandbyMonitoringMode(context: Context) {
+            val appCtx = context.applicationContext
             val now = System.currentTimeMillis()
             val standbyTitle = STANDBY_NOTIFICATION_TITLE
             val standbyContent = STANDBY_NOTIFICATION_CONTENT
+            lastNotifiedCompletedCount = -1
+            lastNotifiedRemainingCount = -1
+            lastNotifiedIconMode = NotificationIconMode.STANDBY_SCAN_BOX
             val snapshot = TransferNotificationSnapshot(
                 notificationId = NOTIFICATION_ID,
                 isCompletion = false,
@@ -3465,7 +3711,7 @@ class BackupForegroundService : Service() {
                 content = standbyContent,
                 completedFilesCount = 0,
                 remainingFilesCount = 0,
-                overallProgressPercent = 0,
+                overallProgressPercent = null,
                 iconMode = NotificationIconMode.STANDBY_SCAN_BOX,
                 smallIconResId = NotificationIconMode.STANDBY_SCAN_BOX.resolveSmallIconResId(),
                 timestampMillis = now
@@ -3478,14 +3724,14 @@ class BackupForegroundService : Service() {
             }
 
             runCatching {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 if (!nm.areNotificationsEnabled()) return
                 val standbyNotification = buildUploadNotification(
-                    context = context,
+                    context = appCtx,
                     title = standbyTitle,
                     content = standbyContent,
-                    progressPercent = 0,
-                    isOngoing = false,
+                    progressPercent = null,
+                    isOngoing = isServiceCurrentlyForeground || shouldKeepStandbyServiceAlive(appCtx),
                     indeterminate = false,
                     iconMode = NotificationIconMode.STANDBY_SCAN_BOX
                 )
@@ -3509,14 +3755,14 @@ class BackupForegroundService : Service() {
         }
 
         /**
-         * Tahap 5: Memperbarui notifikasi progres jika sedang ada transfer aktif,
-         * tetapi TIDAK PERNAH memulai Foreground Service idle saat tidak ada transfer aktif.
+         * Memperbarui notifikasi progres jika sedang ada transfer aktif,
+         * atau menjaga Foreground Service Siaga 24/7 tetap hidup bila fitur aktif.
          */
         fun ensureStandbyNotificationActive(context: Context, forceRepost: Boolean = false): Boolean {
             val appCtx = context.applicationContext
             val locator = ServiceLocator.getInstance(appCtx)
-            val autoEnabled = locator.preferences.getCachedSnapshot().autoBackupEnabled
-            if (!autoEnabled) return false
+            val snap = locator.preferences.getOrHydrateCachedSnapshot()
+            if (!snap.autoBackupEnabled) return false
 
             val hasActiveTransfers = locator.isOrchestratorInitialized &&
                 locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty()
@@ -3525,6 +3771,15 @@ class BackupForegroundService : Service() {
                     runCatching {
                         locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
                     }
+                }
+                return true
+            }
+            if (snap.standby24x7Enabled && shouldKeepStandbyServiceAlive(appCtx)) {
+                if (!isServiceCurrentlyForeground) {
+                    return startStandbyWatchService(appCtx)
+                }
+                if (forceRepost || !isStandbyNotificationActiveInSystem(appCtx)) {
+                    enterStandbyMonitoringMode(appCtx)
                 }
                 return true
             }
@@ -3720,10 +3975,8 @@ class BackupForegroundService : Service() {
         }
 
         /**
-         * Menyiapkan pemantauan latar belakang terpusat (Tahap 4 & 5):
-         * - Mendaftarkan WorkManager Periodic Reconciliation (30 menit) & MediaStore ContentUri Trigger
-         * - Mendaftarkan ContentObserver ketika proses aplikasi aktif
-         * - TIDAK menyalakan Foreground Service jika tidak ada transfer aktif.
+         * Mengaktifkan pemantauan 24/7 nonstop (ContentObserver + WorkManager + Native JobScheduler +
+         * Foreground Service Siaga type `specialUse` pada Android 14+ bila `standby24x7Enabled` aktif).
          */
         fun startStandbyWatchService(context: Context): Boolean {
             val appCtx = context.applicationContext
@@ -3735,6 +3988,10 @@ class BackupForegroundService : Service() {
                 policyMode = snap.networkPolicy,
                 triggerSource = "STANDBY_WATCH_SERVICE"
             )
+            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                context = appCtx,
+                autoBackupEnabled = snap.autoBackupEnabled
+            )
             if (snap.autoBackupEnabled) {
                 val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
                 if (isRobolectric) {
@@ -3744,21 +4001,73 @@ class BackupForegroundService : Service() {
                         runCatching { locator.mediaScanner.registerObserversIfNeeded() }
                     }
                 }
-                recordDiagnostic(
-                    status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
-                    action = ACTION_START_STANDBY_WATCH,
-                    reason = "Pemantauan perubahan file menggunakan ContentObserver (proses hidup) & WorkManager ContentUriTrigger + Periodic 30m tanpa FGS permanen."
-                )
+                if (snap.standby24x7Enabled) {
+                    setStandbyWatchSessionRequested(appCtx, true)
+                    if (!canStartForegroundServiceFromBackground(appCtx)) {
+                        recordDiagnostic(
+                            status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
+                            action = ACTION_START_STANDBY_WATCH,
+                            reason = "Pembatasan FGS background aktif (Android 12+ tanpa pengecualian baterai); mengandalkan WorkManager, JobScheduler, dan Watchdog sampai dibuka."
+                        )
+                        return true
+                    }
+                    return try {
+                        synchronized(startStopLock) {
+                            lastTriggerSource = "STANDBY_WATCH_24X7"
+                            if (!isServiceCurrentlyForeground) {
+                                transitionLifecycleState(ServiceLifecycleState.STARTING)
+                            }
+                        }
+                        simulatedStartForegroundServiceFailure?.let { throw it }
+                        val intent = Intent(appCtx, BackupForegroundService::class.java).apply {
+                            action = ACTION_START_STANDBY_WATCH
+                            putExtra(EXTRA_TRIGGER_REASON, "STANDBY_WATCH_24X7")
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            appCtx.startForegroundService(intent)
+                        } else {
+                            appCtx.startService(intent)
+                        }
+                        true
+                    } catch (t: Throwable) {
+                        recordDiagnostic(
+                            status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
+                            action = ACTION_START_STANDBY_WATCH,
+                            reason = "FGS standby ditolak di latar belakang (${t.javaClass.simpleName}); melanjutkan via WorkManager & JobScheduler.",
+                            exceptionClass = t.javaClass.simpleName
+                        )
+                        false
+                    }
+                } else {
+                    setStandbyWatchSessionRequested(appCtx, false)
+                    val stillBusy = locator.isOrchestratorInitialized &&
+                        (locator.orchestrator.hasActiveTransfersOrDownloads() ||
+                            locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty())
+                    if (isServiceCurrentlyForeground && !stillBusy) {
+                        stopQueueTransferService(appCtx, reason = "STANDBY_24X7_DISABLED")
+                    }
+                    recordDiagnostic(
+                        status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
+                        action = ACTION_START_STANDBY_WATCH,
+                        reason = "Mode Siaga 24/7 dimatikan; pemantauan dijalankan oleh ContentObserver & WorkManager."
+                    )
+                }
             } else {
+                setStandbyWatchSessionRequested(appCtx, false)
                 BootRecoveryReceiver.cancelKeepAliveAlarm(appCtx)
+                BootRecoveryReceiver.cancelWatchdogAlarm(appCtx)
                 MediaTriggerJobService.cancelAllLegacySystemJobs(appCtx)
+                if (isServiceCurrentlyForeground) {
+                    stopQueueTransferService(appCtx, reason = "AUTO_BACKUP_DISABLED")
+                }
             }
             return true
         }
 
         /**
          * Dipanggil oleh `BackupAndRestoreOrchestrator` ketika suatu batch upload atau download selesai.
-         * Jika tidak ada lagi pekerjaan transfer yang memenuhi syarat, menghentikan service dengan aman.
+         * Jika Mode Siaga 24/7 aktif, service tetap hidup dan notifikasi bersih kembali ke mode Siaga
+         * tanpa progres bar 100% yang tersisa; jika tidak aktif, menghentikan service dengan aman.
          */
         fun notifyTransferQueueDrained(context: Context, reason: String = "Seluruh antrean transfer selesai") {
             val appCtx = context.applicationContext
@@ -3777,6 +4086,19 @@ class BackupForegroundService : Service() {
                 }
             }.getOrDefault(false)
             if (hasMoreEligible) return
+            if (shouldKeepStandbyServiceAlive(appCtx)) {
+                if (isServiceCurrentlyForeground || currentLifecycleState in setOf(
+                        ServiceLifecycleState.TRANSFER_RUNNING,
+                        ServiceLifecycleState.RECOVERING,
+                        ServiceLifecycleState.FOREGROUND_ACTIVE,
+                        ServiceLifecycleState.STARTING
+                    )
+                ) {
+                    transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
+                    enterStandbyMonitoringMode(appCtx)
+                }
+                return
+            }
             if (isServiceCurrentlyForeground || currentLifecycleState in setOf(
                     ServiceLifecycleState.STARTING,
                     ServiceLifecycleState.FOREGROUND_ACTIVE,
@@ -3785,6 +4107,11 @@ class BackupForegroundService : Service() {
                 )
             ) {
                 stopQueueTransferService(appCtx, reason = reason)
+            } else {
+                runCatching {
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIFICATION_ID)
+                }
             }
         }
 
@@ -3839,6 +4166,7 @@ class BackupForegroundService : Service() {
             )
             val liveService = activeServiceInstance
             runCatching {
+                liveService?.standbyMonitorJob?.cancel()
                 liveService?.stopForegroundCompat(removeNotification = true)
                 appCtx.stopService(Intent(appCtx, BackupForegroundService::class.java))
                 val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -3875,6 +4203,16 @@ class BackupForegroundService : Service() {
  */
 class MediaTriggerJobService : JobService() {
 
+    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeNativeJobs = java.util.concurrent.ConcurrentHashMap<Int, Job>()
+
+    override fun onDestroy() {
+        activeNativeJobs.values.forEach { it.cancel() }
+        activeNativeJobs.clear()
+        jobScope.cancel()
+        super.onDestroy()
+    }
+
     override fun onStartJob(params: JobParameters?): Boolean {
         val appCtx = applicationContext
         val jobId = params?.jobId ?: JOB_ID_MEDIA_CONTENT_TRIGGER
@@ -3885,35 +4223,37 @@ class MediaTriggerJobService : JobService() {
         }
 
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
-            // Jalur pemulihan native independen dari WorkManager: job periodik
-            // persisted bertahan melewati reboot & proses dibunuh OS, job
-            // content-trigger membangunkan proses saat MediaStore berubah.
             val snap = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
-            if (snap.autoBackupEnabled) {
-                scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
-                BackupSyncWorker.ensurePersistentSchedulesRegistered(
-                    context = appCtx,
-                    autoBackupEnabled = true,
-                    policyMode = snap.networkPolicy,
-                    triggerSource = "NATIVE_JOB_$jobId"
-                )
-                BackupSyncWorker.enqueueMediaEventScan(
-                    context = appCtx,
-                    changedUris = triggeredUris,
-                    triggerSource = "NATIVE_JOB_$jobId"
-                )
-                BackupSyncWorker.enqueuePendingRecoveryWork(
-                    context = appCtx,
-                    triggerSource = "NATIVE_JOB_$jobId"
-                )
-                BackupForegroundService.postTransientAutoRecoveryNotification(
-                    context = appCtx,
-                    triggerSource = "NATIVE_JOB_$jobId",
-                    content = "Pemantau Auto Backup & pemindaian file baru dipulihkan aktif."
-                )
+            if (!snap.autoBackupEnabled) {
+                cancelNativeRecoveryJobs(appCtx)
+                jobFinished(params, false)
+                return false
             }
-            jobFinished(params, false)
-            return false
+
+            if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
+                }
+                jobFinished(params, false)
+                return false
+            }
+
+            activeNativeJobs[jobId]?.cancel()
+            activeNativeJobs[jobId] = jobScope.launch {
+                try {
+                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
+                } finally {
+                    activeNativeJobs.remove(jobId)
+                    runCatching {
+                        val latest = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+                        if (latest.autoBackupEnabled) {
+                            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
+                        }
+                    }
+                    runCatching { jobFinished(params, false) }
+                }
+            }
+            return true
         }
 
         cancelAllLegacySystemJobs(appCtx)
@@ -3949,10 +4289,101 @@ class MediaTriggerJobService : JobService() {
         return false
     }
 
+    internal fun runNativeJobForTesting(
+        jobId: Int = JOB_ID_NATIVE_CONTENT_TRIGGER,
+        triggeredUris: List<android.net.Uri> = emptyList()
+    ) {
+        val appCtx = applicationContext
+        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
+        }
+    }
+
+    private suspend fun executeNativeJobScanAndDispatch(
+        appCtx: Context,
+        jobId: Int,
+        triggeredUris: List<android.net.Uri>
+    ) {
+        runCatching {
+            val locator = ServiceLocator.getInstance(appCtx)
+            val snap = locator.preferences.getSnapshot()
+            if (!snap.autoBackupEnabled) return
+
+            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
+            BackupSyncWorker.ensurePersistentSchedulesRegistered(
+                context = appCtx,
+                autoBackupEnabled = true,
+                policyMode = snap.networkPolicy,
+                triggerSource = "NATIVE_JOB_$jobId"
+            )
+            locator.mediaScanner.registerObserversIfNeeded()
+            locator.orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "NATIVE_JOB_$jobId")
+
+            val scannedCount = locator.mediaScanner.requestMediaScan(
+                source = com.example.backup.ScanTriggerSource.CONTENT_OBSERVER,
+                changedUris = triggeredUris,
+                recentWindowMs = 60 * 60_000L
+            )
+            val hasSafFolders = runCatching {
+                locator.dao.getEnabledMonitoredFolders().isNotEmpty()
+            }.getOrDefault(false)
+            val safCount = if (hasSafFolders) {
+                locator.mediaScanner.requestSafScan(
+                    explicitTreeUri = null,
+                    source = com.example.backup.ScanTriggerSource.WORK_MANAGER
+                )
+            } else {
+                0
+            }
+
+            if (snap.standby24x7Enabled &&
+                !BackupForegroundService.isServiceCurrentlyForeground &&
+                BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
+            ) {
+                BackupForegroundService.startStandbyWatchService(appCtx)
+            }
+
+            val netAllowed = locator.networkPolicyManager.evaluateUploadAllowed(
+                settings = snap,
+                fileSizeBytes = 0L,
+                isManualTrigger = false
+            ) is com.example.network.PolicyCheckResult.Allowed
+
+            if (netAllowed &&
+                locator.orchestrator.canAttemptAutoDispatchOrSelfHeal() &&
+                locator.orchestrator.hasEligibleTransferWork(isManualTrigger = false)
+            ) {
+                kotlinx.coroutines.withTimeoutOrNull(4 * 60_000L) {
+                    locator.orchestrator.processPendingQueue(
+                        isManualTrigger = false,
+                        waitIfAlreadyRunning = true
+                    )
+                }
+            }
+            if (locator.orchestrator.hasRunnablePendingItems(isManualTrigger = false)) {
+                BackupSyncWorker.enqueuePendingRecoveryWork(
+                    context = appCtx,
+                    triggerSource = "NATIVE_JOB_$jobId(scanned=${scannedCount + safCount})"
+                )
+            }
+            if (locator.mediaScanner.pendingWriteUris.isNotEmpty() ||
+                locator.preferences.getPersistedPendingMediaUris().isNotEmpty()
+            ) {
+                BackupSyncWorker.schedulePendingWriteFollowUpWork(
+                    context = appCtx,
+                    attempt = 0,
+                    triggerSource = "NATIVE_JOB_IS_PENDING_$jobId"
+                )
+            }
+            locator.logger.flushPendingLogsToTelegram()
+        }
+    }
+
     override fun onStopJob(params: JobParameters?): Boolean {
         val jobId = params?.jobId ?: -1
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
-            // Minta sistem menjadwalkan ulang job pemulihan native.
+            activeNativeJobs.remove(jobId)?.cancel()
+            scheduleNativeRecoveryJobs(applicationContext, autoBackupEnabled = true)
             return true
         }
         cancelAllLegacySystemJobs(applicationContext)
@@ -4938,6 +5369,18 @@ class BackupSyncWorker(
                             context = appCtx,
                             triggerSource = "MEDIA_EVENT_NEW_ITEMS(queued=$totalNewlyQueued)"
                         )
+                    } else if (runUploadsInline && !locator.orchestrator.hasActiveTransfersOrDownloads()) {
+                        runCatching {
+                            val wm = getWorkManagerSafe(appCtx)
+                            val existing = wm?.getWorkInfosForUniqueWork(WORK_PENDING_RECOVERY)?.get().orEmpty()
+                            val hasRedundantImmediateEnqueued = existing.any { info ->
+                                info.state == androidx.work.WorkInfo.State.ENQUEUED &&
+                                    TAG_PENDING_RECOVERY_DELAYED !in info.tags
+                            }
+                            if (hasRedundantImmediateEnqueued && existing.none { it.state == androidx.work.WorkInfo.State.RUNNING }) {
+                                wm?.cancelUniqueWork(WORK_PENDING_RECOVERY)?.result?.get(2, TimeUnit.SECONDS)
+                            }
+                        }
                     }
                     val isInBackgroundOrTest = Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
                         !BackupForegroundService.isAppProcessInForeground(appCtx)
@@ -5101,12 +5544,17 @@ class BackupSyncWorker(
                 withContext(NonCancellable) {
                     activeWorkerNames.remove(trackedWorkName)
                     val remWorkers = BackupForegroundService.activeServiceWorkersCounter.decrementAndGet().coerceAtLeast(0)
-                    if (!BackupForegroundService.isServiceCurrentlyForeground &&
-                        (!locator.isOrchestratorInitialized || !locator.orchestrator.hasActiveTransfersOrDownloads())
-                    ) {
-                        runCatching {
-                            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                            nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                    val noActiveTransfers = !locator.isOrchestratorInitialized || !locator.orchestrator.hasActiveTransfersOrDownloads()
+                    if (noActiveTransfers) {
+                        if (BackupForegroundService.isServiceCurrentlyForeground &&
+                            BackupForegroundService.shouldKeepStandbyServiceAlive(appCtx)
+                        ) {
+                            BackupForegroundService.enterStandbyMonitoringMode(appCtx)
+                        } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
+                            runCatching {
+                                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                                nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                            }
                         }
                     }
                     SystemDiagnosticTracker.recordActiveConcurrency(
@@ -5979,12 +6427,17 @@ class BackupSyncWorker(
                 withContext(NonCancellable) {
                     activeWorkerNames.remove(WORK_PENDING_RECOVERY)
                     val remWorkers = BackupForegroundService.activeServiceWorkersCounter.decrementAndGet().coerceAtLeast(0)
-                    if (!BackupForegroundService.isServiceCurrentlyForeground &&
-                        (!locator.isOrchestratorInitialized || !locator.orchestrator.hasActiveTransfersOrDownloads())
-                    ) {
-                        runCatching {
-                            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                            nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                    val noActiveTransfers = !locator.isOrchestratorInitialized || !locator.orchestrator.hasActiveTransfersOrDownloads()
+                    if (noActiveTransfers) {
+                        if (BackupForegroundService.isServiceCurrentlyForeground &&
+                            BackupForegroundService.shouldKeepStandbyServiceAlive(appCtx)
+                        ) {
+                            BackupForegroundService.enterStandbyMonitoringMode(appCtx)
+                        } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
+                            runCatching {
+                                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                                nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                            }
                         }
                     }
                     SystemDiagnosticTracker.recordActiveConcurrency(
@@ -7073,11 +7526,14 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         }
 
         if (action == ACTION_NOTIFICATION_DISMISSED) {
-            if (cachedSettings.autoBackupEnabled &&
-                locator.isOrchestratorInitialized &&
-                locator.orchestrator.hasActiveTransfersOrDownloads()
-            ) {
-                BackupForegroundService.ensureStandbyNotificationActive(appCtx, forceRepost = true)
+            if (cachedSettings.autoBackupEnabled) {
+                val hasActive = locator.isOrchestratorInitialized &&
+                    locator.orchestrator.hasActiveTransfersOrDownloads()
+                val standbyActive = cachedSettings.standby24x7Enabled &&
+                    BackupForegroundService.shouldKeepStandbyServiceAlive(appCtx)
+                if (hasActive || standbyActive) {
+                    BackupForegroundService.ensureStandbyNotificationActive(appCtx, forceRepost = true)
+                }
             }
             return
         }
@@ -7197,9 +7653,25 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     forceUpdate = false,
                     triggerSource = "BOOT_RECEIVER:$action"
                 )
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = settings.autoBackupEnabled
+                )
                 if (settings.autoBackupEnabled) {
+                    scheduleWatchdogAlarm(appCtx)
                     locator.mediaScanner.registerObserversIfNeeded()
                     locator.mediaScanner.startContinuousBackgroundWatch()
+                    val isDirectBootBroadcast = action == Intent.ACTION_BOOT_COMPLETED ||
+                        action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+                        action == "android.intent.action.QUICKBOOT_POWERON" ||
+                        action == "com.htc.intent.action.QUICKBOOT_POWERON"
+                    if (settings.standby24x7Enabled &&
+                        !isDirectBootBroadcast &&
+                        !BackupForegroundService.isServiceCurrentlyForeground &&
+                        BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
+                    ) {
+                        BackupForegroundService.startStandbyWatchService(appCtx)
+                    }
                     val recovered = locator.orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "BOOT_RECEIVER:$action")
                     val hasSafFolders = runCatching {
                         locator.dao.getEnabledMonitoredFolders().isNotEmpty()

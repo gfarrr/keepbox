@@ -176,6 +176,7 @@ data class MediaStoreVolumeCheckpoint(
 @Immutable
 data class BackupSettingsState(
     val autoBackupEnabled: Boolean = true,
+    val standby24x7Enabled: Boolean = true,
     val backupPhotos: Boolean = true,
     val backupVideos: Boolean = true,
     val backupDocuments: Boolean = true,
@@ -210,6 +211,7 @@ class AppPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled_v3")
+        val STANDBY_24X7_ENABLED = booleanPreferencesKey("standby_24x7_enabled_v1")
         val BACKUP_PHOTOS = booleanPreferencesKey("backup_photos_v3")
         val BACKUP_VIDEOS = booleanPreferencesKey("backup_videos_v3")
         val BACKUP_DOCUMENTS = booleanPreferencesKey("backup_documents_v3")
@@ -254,6 +256,7 @@ class AppPreferencesRepository(private val context: Context) {
 
         return BackupSettingsState(
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
+            standby24x7Enabled = prefs[Keys.STANDBY_24X7_ENABLED] ?: true,
             backupPhotos = prefs[Keys.BACKUP_PHOTOS] ?: true,
             backupVideos = prefs[Keys.BACKUP_VIDEOS] ?: true,
             backupDocuments = prefs[Keys.BACKUP_DOCUMENTS] ?: true,
@@ -312,6 +315,14 @@ class AppPreferencesRepository(private val context: Context) {
         latestCachedSnapshot = latestCachedSnapshot.copy(autoBackupEnabled = enabled)
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_BACKUP_ENABLED] = enabled
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setStandby24x7Enabled(enabled: Boolean) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(standby24x7Enabled = enabled)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STANDBY_24X7_ENABLED] = enabled
             latestCachedSnapshot = mapPreferences(prefs)
         }
     }

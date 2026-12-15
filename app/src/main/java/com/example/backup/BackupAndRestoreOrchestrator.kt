@@ -765,9 +765,15 @@ class BackupAndRestoreOrchestrator(
             val hasForegroundTransferContext = BackupForegroundService.isServiceCurrentlyForeground ||
                 com.example.worker.BackupSyncWorker.isAnyWorkerRunningInMemory()
             if (activeCount == 0 && (waitingCount == 0 || !hasForegroundTransferContext)) {
-                if (!hasActiveTransfersOrDownloads() && !hasForegroundTransferContext) {
-                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-                    nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                if (!hasActiveTransfersOrDownloads()) {
+                    if (BackupForegroundService.isServiceCurrentlyForeground &&
+                        BackupForegroundService.shouldKeepStandbyServiceAlive(context)
+                    ) {
+                        BackupForegroundService.enterStandbyMonitoringMode(context)
+                    } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
+                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                        nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                    }
                 }
                 if (!forceUpdate || activeCount == 0) {
                     return@runCatching
@@ -1797,7 +1803,9 @@ class BackupAndRestoreOrchestrator(
                 }
                 val inForeground = BackupForegroundService.isAppProcessInForeground(context)
                 val shouldAttemptFgs = isManualTrigger ||
-                    (inForeground && !BackupForegroundService.isWithinDataSyncTimeoutCooldown())
+                    BackupForegroundService.isServiceCurrentlyForeground ||
+                    ((inForeground || BackupForegroundService.canStartForegroundServiceFromBackground(context)) &&
+                        !BackupForegroundService.isWithinDataSyncTimeoutCooldown())
                 val started = if (!shouldAttemptFgs) {
                     false
                 } else {
@@ -1813,7 +1821,8 @@ class BackupAndRestoreOrchestrator(
                     BackupSyncWorker.enqueuePendingRecoveryWork(
                         context = context,
                         triggerSource = when {
-                            !inForeground -> "BACKGROUND_WORK_MANAGER_DELEGATE"
+                            !inForeground && !BackupForegroundService.canStartForegroundServiceFromBackground(context) ->
+                                "BACKGROUND_WORK_MANAGER_DELEGATE"
                             else -> "ORCHESTRATOR_FALLBACK"
                         }
                     )
@@ -2408,10 +2417,14 @@ class BackupAndRestoreOrchestrator(
                             context = context,
                             reason = "Seluruh antrean transfer selesai ($completedInBatchCount berhasil, $failedInBatchCount gagal/tertunda)"
                         )
-                    }
-                    if (!BackupForegroundService.isServiceCurrentlyForeground) {
-                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-                        nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                        if (BackupForegroundService.isServiceCurrentlyForeground &&
+                            BackupForegroundService.shouldKeepStandbyServiceAlive(context)
+                        ) {
+                            BackupForegroundService.enterStandbyMonitoringMode(context)
+                        } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
+                            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                            nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                        }
                     }
                 }
             } else if (activeItemJobs.isEmpty() && !hasActiveTransfersOrDownloads()) {
@@ -2419,7 +2432,11 @@ class BackupAndRestoreOrchestrator(
                     context = context,
                     reason = "Tidak ada transfer aktif yang tersisa"
                 )
-                if (!BackupForegroundService.isServiceCurrentlyForeground) {
+                if (BackupForegroundService.isServiceCurrentlyForeground &&
+                    BackupForegroundService.shouldKeepStandbyServiceAlive(context)
+                ) {
+                    BackupForegroundService.enterStandbyMonitoringMode(context)
+                } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
                     runCatching {
                         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
                         nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
@@ -4758,7 +4775,6 @@ class BackupAndRestoreOrchestrator(
             activeDownloadJobs.remove(effectiveItemId)
             restoreTempDir.deleteRecursively()
             clearActiveTransfer(effectiveItemId)
-            refreshAndroidTransferProgressNotification(forceUpdate = false)
             if (!hasActiveTransfersOrDownloads()) {
                 runCatching {
                     BackupForegroundService.notifyTransferQueueDrained(
@@ -4767,6 +4783,7 @@ class BackupAndRestoreOrchestrator(
                     )
                 }
             }
+            refreshAndroidTransferProgressNotification(forceUpdate = false)
         }
     }
 

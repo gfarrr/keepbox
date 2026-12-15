@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
@@ -67,12 +68,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.db.MonitoredFolderEntity
 import com.example.data.prefs.AutoClearCacheInterval
@@ -115,6 +118,9 @@ fun SettingsScreen(
     onSendTestLogToGroup: () -> Unit,
     onDisconnectBot: (Boolean) -> Unit,
     onToggleAutoBackup: (Boolean) -> Unit,
+    onToggleStandby24x7: (Boolean) -> Unit = {},
+    isBatteryOptimized: Boolean = false,
+    onRequestBatteryUnrestricted: () -> Unit = {},
     onToggleCategories: (Boolean?, Boolean?, Boolean?) -> Unit,
     onSelectNetworkPolicy: (NetworkPolicyMode) -> Unit,
     onSelectUploadSpeedMode: (UploadSpeedMode) -> Unit = {},
@@ -564,6 +570,25 @@ fun SettingsScreen(
                     checked = settings.autoBackupEnabled,
                     onCheckedChange = onToggleAutoBackup
                 )
+                SettingToggleRow(
+                    title = stringResource(R.string.standby_24x7_title),
+                    subtitle = stringResource(R.string.standby_24x7_subtitle),
+                    checked = settings.standby24x7Enabled,
+                    onCheckedChange = onToggleStandby24x7,
+                    toggleModifier = Modifier.testTag("toggle_standby_24x7")
+                )
+                if (isBatteryOptimized) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LiquidGlassButton(
+                        text = "Izinkan Baterai Tanpa Batas (24/7)",
+                        icon = Icons.Default.BatteryAlert,
+                        onClick = onRequestBatteryUnrestricted,
+                        modifier = Modifier.fillMaxWidth(),
+                        isPrimary = false,
+                        testTag = "btn_settings_battery_unrestricted"
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
                 SettingToggleRow(
                     title = "Foto & Gambar (JPG, PNG, WEBP, HEIC, RAW)",
                     subtitle = "Dikirim sebagai dokumen asli tanpa kompresi ulang.",
@@ -1221,7 +1246,8 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    toggleModifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassColors.current
     Row(
@@ -1248,6 +1274,7 @@ private fun SettingToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = toggleModifier,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = glass.onAccent,
                 checkedTrackColor = glass.accentCyan,
