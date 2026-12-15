@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.3 (Build 141)
+
+- **Mode Siaga 24/7:** Layanan latar belakang kini dapat menjaga pemantauan file baru tetap aktif secara berkelanjutan dengan notifikasi siaga, agar backup otomatis tidak berhenti saat aplikasi tidak dibuka.
+- **Optimasi Baterai:** Penanganan pengecualian optimasi baterai diperbaiki dan dilengkapi pengingat di aplikasi, sehingga sistem lebih jarang membekukan proses backup.
+
 ### v1.3.11-beta.2 (Build 140)
 
 - **Notifikasi Backup & Auto-Recovery Latar Belakang:** Memisahkan saluran notifikasi selesai (`IMPORTANCE_DEFAULT`) agar status "Transfer Selesai" tidak tersembunyi di laci senyap atau terhapus otomatis saat membuka aplikasi, serta membuat notifikasi Auto-Recovery dan catch-up latar belakang tetap tampil sampai ditindaklanjuti pengguna (bukan hilang senyap dalam 8 detik).
