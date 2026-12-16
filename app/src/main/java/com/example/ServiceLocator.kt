@@ -558,8 +558,10 @@ class ServiceLocator private constructor(context: Context) {
                         policyMode = snap.networkPolicy,
                         triggerSource = "ServiceLocator.onAppMovedToBackground"
                     )
-                    MediaTriggerJobService.cancelNativeRecoveryJobs(appContext)
-                    BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
+                    MediaTriggerJobService.scheduleNativeRecoveryJobs(appContext, autoBackupEnabled = true)
+                    if (!BootRecoveryReceiver.hasActiveWatchdogAlarm(appContext)) {
+                        BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
+                    }
                     mediaScanner.registerObserversIfNeeded()
                     mediaScanner.startContinuousBackgroundWatch()
                     if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
