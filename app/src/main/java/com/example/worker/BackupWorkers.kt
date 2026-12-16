@@ -2146,7 +2146,10 @@ class BackupForegroundService : Service() {
                 policyMode = snap.networkPolicy,
                 triggerSource = "STANDBY_24X7_SERVICE"
             )
-            MediaTriggerJobService.cancelNativeRecoveryJobs(applicationContext)
+            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                context = applicationContext,
+                autoBackupEnabled = snap.autoBackupEnabled
+            )
             locator.mediaScanner.registerObserversIfNeeded()
         } else if (locator.isOrchestratorInitialized) {
             locator.orchestrator.requestQueueRerun(isManualTrigger = isManualTrigger)
@@ -2460,6 +2463,7 @@ class BackupForegroundService : Service() {
         standbyMonitorJob = serviceScope.launch {
             val locator = ServiceLocator.getInstance(applicationContext)
             var lastIncrementalCheckAtMs = 0L
+            var lastScheduleEnsureAtMs = 0L
             while (isActive) {
                 delay(STANDBY_WATCH_INTERVAL_MS)
                 val snap = runCatching { locator.preferences.getSnapshot() }
@@ -2481,13 +2485,22 @@ class BackupForegroundService : Service() {
 
                 runCatching {
                     locator.mediaScanner.registerObserversIfNeeded()
-                    BackupSyncWorker.ensurePersistentSchedulesRegistered(
-                        context = applicationContext,
-                        autoBackupEnabled = true,
-                        policyMode = snap.networkPolicy,
-                        triggerSource = "STANDBY_24X7_LOOP"
-                    )
-                    MediaTriggerJobService.cancelNativeRecoveryJobs(applicationContext)
+                    // IPC jadwal (WorkManager .get() + allPendingJobs) cukup
+                    // 15 menit sekali; tiap 15 dtk hanya mengundang kill Vivo.
+                    val nowForSchedulesMs = System.currentTimeMillis()
+                    if (nowForSchedulesMs - lastScheduleEnsureAtMs >= 15 * 60_000L) {
+                        lastScheduleEnsureAtMs = nowForSchedulesMs
+                        BackupSyncWorker.ensurePersistentSchedulesRegistered(
+                            context = applicationContext,
+                            autoBackupEnabled = true,
+                            policyMode = snap.networkPolicy,
+                            triggerSource = "STANDBY_24X7_LOOP"
+                        )
+                        MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                            context = applicationContext,
+                            autoBackupEnabled = true
+                        )
+                    }
 
                     val activeTransfersNow = locator.isOrchestratorInitialized &&
                         (locator.orchestrator.hasActiveTransfersOrDownloads() ||
@@ -2499,7 +2512,7 @@ class BackupForegroundService : Service() {
                     val nowMs = System.currentTimeMillis()
                     val hasUrgentDirty = BackupSyncWorker.hasPendingDirtyEvents(applicationContext) ||
                         locator.mediaScanner.pendingWriteUris.isNotEmpty()
-                    if (hasUrgentDirty || (nowMs - lastIncrementalCheckAtMs) >= 30_000L) {
+                    if (hasUrgentDirty || (nowMs - lastIncrementalCheckAtMs) >= 5 * 60_000L) {
                         lastIncrementalCheckAtMs = nowMs
                         val newlyFound = locator.mediaScanner.requestMediaScan(
                             source = com.example.backup.ScanTriggerSource.WATCHDOG,
@@ -2743,7 +2756,10 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "TASK_REMOVED"
                 )
-                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = true
+                )
                 BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx, delayMs = 60_000L)
                 BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "TASK_REMOVED")
                 if (snap.standby24x7Enabled && canStartForegroundServiceFromBackground(appCtx)) {
@@ -2825,7 +2841,10 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "FGS_ON_DESTROY"
                 )
-                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = true
+                )
                 if (snap.standby24x7Enabled &&
                     lastStartStatus != ForegroundStartStatus.STOPPED_NORMALLY &&
                     lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT
@@ -3023,7 +3042,9 @@ class BackupForegroundService : Service() {
         }
 
         fun shouldKeepStandbyServiceAlive(context: Context): Boolean {
-            if (!isStandbyWatchSessionRequested) return false
+            // Preferensi adalah sumber kebenaran: flag sesi in-memory hilang
+            // saat proses dibunuh, dan mengandalkan flag itu membuat standby
+            // tidak pernah hidup lagi sampai pengguna membuka aplikasi.
             val locator = ServiceLocator.getInstance(context.applicationContext)
             val snap = locator.preferences.getOrHydrateCachedSnapshot()
             return snap.autoBackupEnabled && snap.standby24x7Enabled
@@ -3976,7 +3997,10 @@ class BackupForegroundService : Service() {
                 policyMode = snap.networkPolicy,
                 triggerSource = "STANDBY_WATCH_SERVICE"
             )
-            MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                context = appCtx,
+                autoBackupEnabled = snap.autoBackupEnabled
+            )
             if (snap.autoBackupEnabled) {
                 val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
                 if (isRobolectric) {
@@ -4207,10 +4231,50 @@ class MediaTriggerJobService : JobService() {
             emptyList()
         }
 
-        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
+        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD ||
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_OLD
+        ) {
+            // Job ID lama di rentang WorkManager: matikan dan pasang ID baru.
             cancelNativeRecoveryJobs(appCtx)
+            val snapOld = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = snapOld.autoBackupEnabled)
             params?.let { jobFinished(it, false) }
             return false
+        }
+
+        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
+            val snap = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+            if (!snap.autoBackupEnabled) {
+                cancelNativeRecoveryJobs(appCtx)
+                params?.let { jobFinished(it, false) }
+                return false
+            }
+            if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
+                }
+                params?.let { jobFinished(it, false) }
+                return false
+            }
+            activeNativeJobs[jobId]?.cancel()
+            lateinit var selfJob: Job
+            selfJob = jobScope.launch {
+                try {
+                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
+                } finally {
+                    activeNativeJobs.remove(jobId, selfJob)
+                    // jobFinished DULU: selama job masih berjalan ia ada di
+                    // allPendingJobs sehingga re-arm content-trigger jadi no-op
+                    // dan trigger mati setelah sekali jalan.
+                    runCatching { params?.let { jobFinished(it, false) } }
+                    runCatching {
+                        val latest = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+                        scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = latest.autoBackupEnabled)
+                    }
+                }
+            }
+            activeNativeJobs[jobId] = selfJob
+            return true
         }
 
         cancelAllLegacySystemJobs(appCtx)
@@ -4266,7 +4330,7 @@ class MediaTriggerJobService : JobService() {
             val snap = locator.preferences.getSnapshot()
             if (!snap.autoBackupEnabled) return
 
-            cancelNativeRecoveryJobs(appCtx)
+            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
             BackupSyncWorker.ensurePersistentSchedulesRegistered(
                 context = appCtx,
                 autoBackupEnabled = true,
@@ -4324,8 +4388,11 @@ class MediaTriggerJobService : JobService() {
                 )
             }
             if (locator.mediaScanner.pendingWriteUris.isNotEmpty() ||
-                locator.preferences.getPersistedPendingMediaUris().isNotEmpty()
+                locator.preferences.getPersistedPendingMediaUris().isNotEmpty() ||
+                (jobId == JOB_ID_NATIVE_CONTENT_TRIGGER && scannedCount + safCount == 0)
             ) {
+                // Scan kosong dari trigger bisa berarti baris IS_PENDING kamera
+                // belum terlihat; jadwalkan recheck berjenjang seperti jalur WM.
                 BackupSyncWorker.schedulePendingWriteFollowUpWork(
                     context = appCtx,
                     attempt = 0,
@@ -4333,15 +4400,28 @@ class MediaTriggerJobService : JobService() {
                 )
             }
             locator.logger.flushPendingLogsToTelegram()
+        }.onFailure { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
         }
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
         val jobId = params?.jobId ?: -1
+        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD ||
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_OLD
+        ) {
+            cancelNativeRecoveryJobs(applicationContext)
+            val snapOld = ServiceLocator.getInstance(applicationContext).preferences.getOrHydrateCachedSnapshot()
+            scheduleNativeRecoveryJobs(applicationContext, autoBackupEnabled = snapOld.autoBackupEnabled)
+            return false
+        }
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
             activeNativeJobs.remove(jobId)?.cancel()
-            cancelNativeRecoveryJobs(applicationContext)
-            return false
+            val snap = ServiceLocator.getInstance(applicationContext).preferences.getOrHydrateCachedSnapshot()
+            // Satu mekanisme saja: return true = sistem menjadwalkan ulang
+            // dengan backoff linear 10 dtk. Schedule eksplisit di sini no-op
+            // karena job yang berhenti masih ada di allPendingJobs.
+            return snap.autoBackupEnabled
         }
         cancelAllLegacySystemJobs(applicationContext)
         return false
@@ -4358,10 +4438,16 @@ class MediaTriggerJobService : JobService() {
         // bertahan melewati reboot; job content-trigger membangunkan proses
         // saat MediaStore berubah. Keduanya independen dari WorkManager,
         // yang jadwalnya terbukti bisa mati diam-diam di perangkat pengguna.
-        const val JOB_ID_NATIVE_PERSISTED_RECOVERY = 4211
-        const val JOB_ID_NATIVE_CONTENT_TRIGGER = 4212
+        // ID harus di atas rentang default WorkManager [0,10000]: ID lama
+        // 4211/4212 bisa tertimpa/ditimpa job WorkManager secara diam-diam.
+        const val JOB_ID_NATIVE_PERSISTED_RECOVERY = 14211
+        const val JOB_ID_NATIVE_CONTENT_TRIGGER = 14212
+        const val JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD = 4211
+        const val JOB_ID_NATIVE_CONTENT_TRIGGER_OLD = 4212
         const val NATIVE_RECOVERY_PERIOD_MS = 15 * 60_000L
         const val NATIVE_RECOVERY_FLEX_MS = 5 * 60_000L
+
+        private val nativeScheduleLock = Any()
 
         private val LEGACY_JOB_IDS = intArrayOf(
             JOB_ID_MEDIA_CONTENT_TRIGGER,
@@ -4436,8 +4522,21 @@ class MediaTriggerJobService : JobService() {
                 val appCtx = context.applicationContext
                 val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                     ?: return
-                scheduler.cancel(JOB_ID_NATIVE_PERSISTED_RECOVERY)
-                scheduler.cancel(JOB_ID_NATIVE_CONTENT_TRIGGER)
+                // Hanya batalkan job milik service ini: ID lama 4211/4212 berada
+                // di rentang WorkManager dan bisa jadi milik job WorkManager.
+                val nativeIds = setOf(
+                    JOB_ID_NATIVE_PERSISTED_RECOVERY,
+                    JOB_ID_NATIVE_CONTENT_TRIGGER,
+                    JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD,
+                    JOB_ID_NATIVE_CONTENT_TRIGGER_OLD
+                )
+                for (job in scheduler.allPendingJobs) {
+                    if (job.id in nativeIds &&
+                        job.service?.className == MediaTriggerJobService::class.java.name
+                    ) {
+                        scheduler.cancel(job.id)
+                    }
+                }
             }
         }
 
@@ -4447,6 +4546,7 @@ class MediaTriggerJobService : JobService() {
          * terdaftar tidak dijadwalkan ulang agar timer periodik tidak reset.
          */
         fun scheduleNativeRecoveryJobs(context: Context, autoBackupEnabled: Boolean) {
+            synchronized(nativeScheduleLock) {
             runCatching {
                 val appCtx = context.applicationContext
                 if (!autoBackupEnabled) {
@@ -4455,6 +4555,15 @@ class MediaTriggerJobService : JobService() {
                 }
                 val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                     ?: return@runCatching
+                // Migrasi: batalkan job native ID lama (rentang WorkManager).
+                for (job in scheduler.allPendingJobs) {
+                    if ((job.id == JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD ||
+                            job.id == JOB_ID_NATIVE_CONTENT_TRIGGER_OLD) &&
+                        job.service?.className == MediaTriggerJobService::class.java.name
+                    ) {
+                        scheduler.cancel(job.id)
+                    }
+                }
                 val pendingIds = scheduler.allPendingJobs.filter {
                     it.service?.className == MediaTriggerJobService::class.java.name
                 }.map { it.id }.toSet()
@@ -4463,6 +4572,7 @@ class MediaTriggerJobService : JobService() {
                     val periodic = JobInfo.Builder(JOB_ID_NATIVE_PERSISTED_RECOVERY, component)
                         .setPeriodic(NATIVE_RECOVERY_PERIOD_MS, NATIVE_RECOVERY_FLEX_MS)
                         .setPersisted(true)
+                        .setBackoffCriteria(10_000L, JobInfo.BACKOFF_POLICY_LINEAR)
                         .build()
                     scheduler.schedule(periodic)
                 }
@@ -4496,6 +4606,7 @@ class MediaTriggerJobService : JobService() {
                         )
                         .setTriggerContentUpdateDelay(1_000L)
                         .setTriggerContentMaxDelay(3_000L)
+                        .setBackoffCriteria(10_000L, JobInfo.BACKOFF_POLICY_LINEAR)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         builder.addTriggerContentUri(
                             JobInfo.TriggerContentUri(
@@ -4506,6 +4617,7 @@ class MediaTriggerJobService : JobService() {
                     }
                     scheduler.schedule(builder.build())
                 }
+            }
             }
         }
 
@@ -4852,7 +4964,7 @@ class BackupSyncWorker(
         const val WORK_PENDING_RECOVERY = "gfar_telegram_immediate_queue"
         const val TAG_IS_PENDING_FOLLOWUP_DELAYED = "gfar_telegram_is_pending_followup_delayed"
         const val TAG_PENDING_RECOVERY_DELAYED = "gfar_telegram_pending_recovery_delayed"
-        private const val KEY_BG_SCHEDULE_REPAIR_DONE = "bg_schedule_repair_v3_done"
+        private const val KEY_BG_SCHEDULE_REPAIR_DONE = "bg_schedule_repair_v4_done"
 
         // Alias kompatibilitas dengan kode yang sudah ada
         const val UNIQUE_MEDIA_TRIGGER_WORK = WORK_MEDIA_EVENT
@@ -5326,19 +5438,11 @@ class BackupSyncWorker(
                             context = appCtx,
                             triggerSource = "MEDIA_EVENT_NEW_ITEMS(queued=$totalNewlyQueued)"
                         )
-                    } else if (runUploadsInline && !locator.orchestrator.hasActiveTransfersOrDownloads()) {
-                        runCatching {
-                            val wm = getWorkManagerSafe(appCtx)
-                            val existing = wm?.getWorkInfosForUniqueWork(WORK_PENDING_RECOVERY)?.get().orEmpty()
-                            val hasRedundantImmediateEnqueued = existing.any { info ->
-                                info.state == androidx.work.WorkInfo.State.ENQUEUED &&
-                                    TAG_PENDING_RECOVERY_DELAYED !in info.tags
-                            }
-                            if (hasRedundantImmediateEnqueued && existing.none { it.state == androidx.work.WorkInfo.State.RUNNING }) {
-                                wm?.cancelUniqueWork(WORK_PENDING_RECOVERY)?.result?.get(2, TimeUnit.SECONDS)
-                            }
-                        }
                     }
+                    // Pending-recovery ENQUEUED yang menunggu constraint
+                    // jaringan TIDAK boleh dibatalkan di sini: hasRunnable
+                    // false persis saat item WAITING_NETWORK/RETRY_WAIT, dan
+                    // membatalkannya menghilangkan wakeup saat jaringan cocok.
                     val isInBackgroundOrTest = Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
                         !BackupForegroundService.isAppProcessInForeground(appCtx)
                     val remainingPendingCount = locator.dao.getPendingItemsForWorker().size
@@ -5626,18 +5730,17 @@ class BackupSyncWorker(
                 if (netAllowed && locator.orchestrator.canAttemptAutoDispatchOrSelfHeal()) {
                     val nowCheckMs = System.currentTimeMillis()
                     val staleCutoffMs = nowCheckMs - 25 * 60_000L
-                    val softMaxRetries = settings.uploadSpeedMode.maxRetryAttempts + 4
                     val pendingForHeal = locator.dao.getPendingItemsForWorker()
                     for (item in pendingForHeal) {
                         if ((item.status == com.example.data.db.JobStatus.FAILED_RETRYABLE.name ||
                                 item.status == com.example.data.db.JobStatus.FAILED.name) &&
-                            item.retryCount < softMaxRetries &&
                             item.updatedAt <= staleCutoffMs
                         ) {
                             locator.dao.upsertItem(
                                 item.copy(
                                     status = com.example.data.db.JobStatus.QUEUED.name,
                                     nextRetryAt = null,
+                                    retryCount = 0,
                                     lastError = "Dijadwalkan ulang otomatis oleh pemulihan berkala",
                                     errorPermanent = false,
                                     updatedAt = nowCheckMs
@@ -6177,18 +6280,17 @@ class BackupSyncWorker(
                 var healedStaleRetryable = 0
                 if (initialNetAllowed && locator.orchestrator.canAttemptAutoDispatchOrSelfHeal()) {
                     val staleCutoffMs = nowScanMs - 25 * 60_000L
-                    val softMaxRetries = settings.uploadSpeedMode.maxRetryAttempts + 4
                     val pendingForHeal = locator.dao.getPendingItemsForWorker()
                     for (item in pendingForHeal) {
                         if ((item.status == com.example.data.db.JobStatus.FAILED_RETRYABLE.name ||
                                 item.status == com.example.data.db.JobStatus.FAILED.name) &&
-                            item.retryCount < softMaxRetries &&
                             item.updatedAt <= staleCutoffMs
                         ) {
                             locator.dao.upsertItem(
                                 item.copy(
                                     status = com.example.data.db.JobStatus.QUEUED.name,
                                     nextRetryAt = null,
+                                    retryCount = 0,
                                     lastError = "Dijadwalkan ulang otomatis oleh pemulihan antrean",
                                     errorPermanent = false,
                                     updatedAt = nowScanMs
@@ -6443,11 +6545,11 @@ class BackupSyncWorker(
         }
 
         fun resolveNetworkTypeForPolicy(policyMode: NetworkPolicyMode): NetworkType {
-            return when (policyMode) {
-                NetworkPolicyMode.WIFI_ONLY -> NetworkType.UNMETERED
-                NetworkPolicyMode.CELLULAR_ONLY -> NetworkType.METERED
-                NetworkPolicyMode.WIFI_AND_CELLULAR -> NetworkType.CONNECTED
-            }
+            // Constraint WorkManager berbasis metered, kebijakan aplikasi
+            // berbasis transport (Wi-Fi/seluler) — keduanya tidak sama:
+            // hotspot Wi-Fi bisa metered, seluler bisa unmetered. Pakai
+            // CONNECTED dan biarkan kebijakan in-app yang memutuskan.
+            return NetworkType.CONNECTED
         }
 
         /**
@@ -6629,7 +6731,7 @@ class BackupSyncWorker(
                 if (!BootRecoveryReceiver.hasActiveWatchdogAlarm(appCtx)) {
                     BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx)
                 }
-                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
 
                 // Perbaikan satu kali untuk instalasi yang job JobScheduler-nya sudah
                 // terlanjur dibatalkan versi lama (tabrakan ID legacy vs WorkManager):
@@ -7531,7 +7633,9 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             constraintsSummary = "autoBackupEnabled=${cachedSettings.autoBackupEnabled}"
         )
 
-        val isCriticalBootOrUpdate = action != Intent.ACTION_USER_PRESENT &&
+        val isWatchdogCycle = action == ACTION_WATCHDOG_ALARM
+        val isCriticalBootOrUpdate = !isWatchdogCycle &&
+            action != Intent.ACTION_USER_PRESENT &&
             action != Intent.ACTION_POWER_CONNECTED
 
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
@@ -7545,7 +7649,10 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 forceUpdate = false,
                 triggerSource = "BOOT_RECEIVER:$action"
             )
-            MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                context = appCtx,
+                autoBackupEnabled = resolvedSettings.autoBackupEnabled
+            )
             if (resolvedSettings.autoBackupEnabled) {
                 locator.mediaScanner.registerObserversIfNeeded()
                 locator.mediaScanner.startContinuousBackgroundWatch()
@@ -7578,7 +7685,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         content = "Pemantau Auto Backup, pemindaian file baru & antrean dipulihkan aktif.",
                         pendingCount = pendingCount,
                         bypassCooldown = isCriticalBootOrUpdate,
-                        timeoutMs = 0L
+                        timeoutMs = if (isWatchdogCycle) 60_000L else 0L
                     )
                 }
             }
@@ -7605,17 +7712,22 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     forceUpdate = false,
                     triggerSource = "BOOT_RECEIVER:$action"
                 )
-                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
+                MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                    context = appCtx,
+                    autoBackupEnabled = settings.autoBackupEnabled
+                )
                 if (settings.autoBackupEnabled) {
-                    scheduleWatchdogAlarm(appCtx)
+                    if (!hasActiveWatchdogAlarm(appCtx)) {
+                        scheduleWatchdogAlarm(appCtx)
+                    }
                     locator.mediaScanner.registerObserversIfNeeded()
                     locator.mediaScanner.startContinuousBackgroundWatch()
-                    val isDirectBootBroadcast = action == Intent.ACTION_BOOT_COMPLETED ||
-                        action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
-                        action == "android.intent.action.QUICKBOOT_POWERON" ||
-                        action == "com.htc.intent.action.QUICKBOOT_POWERON"
+                    // BOOT_COMPLETED dikirim setelah user unlock; mengecualikannya
+                    // membuat standby tidak pernah menyala setelah restart.
+                    // Jalur terkunci sudah ditangani gate isUserUnlocked di atas.
+                    val isLockedBootBroadcast = action == Intent.ACTION_LOCKED_BOOT_COMPLETED
                     if (settings.standby24x7Enabled &&
-                        !isDirectBootBroadcast &&
+                        !isLockedBootBroadcast &&
                         !BackupForegroundService.isServiceCurrentlyForeground &&
                         BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
                     ) {
@@ -7656,7 +7768,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                             recoveredCount = recovered,
                             pendingCount = pendingCount,
                             bypassCooldown = isCriticalBootOrUpdate || recovered > 0,
-                            timeoutMs = 0L
+                            timeoutMs = if (isWatchdogCycle) 60_000L else 0L
                         )
                     }
                 }
@@ -7728,11 +7840,14 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 when {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms() ->
                         am.setWindow(AlarmManager.RTC_WAKEUP, triggerAtMs, WATCHDOG_WINDOW_MS, pi)
+                    Build.VERSION.SDK_INT in Build.VERSION_CODES.M..Build.VERSION_CODES.R ->
+                        // API <=30: exact tidak butuh izin khusus.
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ->
                         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                     else -> am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                 }
-                watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs).apply()
+                watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs).commit()
             }
         }
 
