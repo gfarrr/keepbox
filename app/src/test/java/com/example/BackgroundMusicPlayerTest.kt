@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -385,6 +386,7 @@ class BackgroundMusicPlayerTest {
             vmStore,
             androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app)
         )[MainBackupViewModel::class.java]
+        val catalogCollector = launch { viewModel.filteredCatalogItems.collect {} }
         try {
             // Tunggu catalog ter-emit dari DB
             withTimeout(4_000L) {
@@ -446,6 +448,7 @@ class BackgroundMusicPlayerTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertFalse(viewModel.backgroundMusicState.value.hasActiveSession)
         } finally {
+            catalogCollector.cancel()
             val vmJob = viewModel.viewModelScope.coroutineContext[Job]
             vmStore.clear()
             kotlinx.coroutines.withTimeoutOrNull(3_000L) {

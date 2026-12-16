@@ -50,6 +50,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1105,36 +1106,67 @@ class BackgroundAutoBackupRegressionTest {
             .get(5, TimeUnit.SECONDS)
         assertTrue(periodic.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
         assertTrue(mediaEvent.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
+
+        // Watchdog harus dianggap TIDAK aktif bila timestamp di SharedPreferences device-protected
+        // sudah lewat > 10 menit meski PendingIntent masih ada, atau setelah cancelWatchdogAlarm.
+        val dpPrefs = context.createDeviceProtectedStorageContext()
+            .getSharedPreferences("boot_recovery_watchdog_prefs", Context.MODE_PRIVATE)
+        dpPrefs.edit()
+            .putLong("watchdog_next_trigger_at_ms", System.currentTimeMillis() - (11 * 60_000L))
+            .commit()
+        assertFalse(
+            "Expired watchdog (>10 minutes past) must be treated as inactive even if PendingIntent exists",
+            BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
+        )
+        dpPrefs.edit()
+            .putLong("watchdog_next_trigger_at_ms", System.currentTimeMillis() - (5 * 60_000L))
+            .commit()
+        assertTrue(
+            "Watchdog within 10-minute grace window must still be treated as active",
+            BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
+        )
+        BootRecoveryReceiver.cancelWatchdogAlarm(context)
+        assertFalse(BootRecoveryReceiver.hasActiveWatchdogAlarm(context))
     }
 
     @Test
-    fun `test 20 - native recovery jobs registered and survive legacy cleanup`() {
+    fun `test 20 - persistent schedule registration cancels native recovery jobs while leaving legacy cleanup intact`() {
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
+        assertTrue(
+            "Pre-condition: native jobs scheduled before update",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
+
         BackupSyncWorker.ensurePersistentSchedulesRegistered(
             context = context,
             autoBackupEnabled = true,
             policyMode = NetworkPolicyMode.WIFI_AND_CELLULAR,
-            triggerSource = "RegressionTestNativeJobs"
+            triggerSource = "RegressionTestNativeJobsCancelled"
         )
-        assertTrue(
-            "Native persisted + content-trigger jobs must be registered",
+        assertFalse(
+            "Native persisted + content-trigger jobs must be cancelled",
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
         assertEquals(30 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
 
-        // Pembersihan legacy tidak boleh membatalkan job pemulihan native.
-        MediaTriggerJobService.cancelAllLegacySystemJobs(context)
-        assertTrue(
-            "Native recovery jobs must survive legacy cleanup",
-            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        // isLegacyJob dan cancelAllLegacySystemJobs tetap utuh dan tidak membatalkan WorkManager.
+        assertFalse(
+            MediaTriggerJobService.isLegacyJob(
+                MediaTriggerJobService.JOB_ID_PERSISTED_BOOT_HEARTBEAT,
+                "androidx.work.impl.background.systemjob.SystemJobService"
+            )
         )
-
-        // Menonaktifkan auto backup membatalkan job native.
-        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = false)
-        assertFalse(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        assertTrue(
+            MediaTriggerJobService.isLegacyJob(
+                MediaTriggerJobService.JOB_ID_MEDIA_CONTENT_TRIGGER,
+                MediaTriggerJobService::class.java.name
+            )
+        )
     }
 
     @Test
-    fun `test 21 - boot receiver unconditionally enqueues scan and pending recovery`() {
+    fun `test 21 - boot receiver unconditionally enqueues scan and pending recovery and cancels native recovery jobs`() {
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
         val wm = WorkManager.getInstance(context)
         BootRecoveryReceiver().onReceive(
             context,
@@ -1152,7 +1184,7 @@ class BackgroundAutoBackupRegressionTest {
             "Boot recovery must enqueue pending recovery without runnable gate",
             pending.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
         )
-        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        assertFalse(MediaTriggerJobService.hasNativeRecoveryJobs(context))
     }
 
     @Test
@@ -1279,38 +1311,64 @@ class BackgroundAutoBackupRegressionTest {
     }
 
     @Test
-    fun `test 25 - MediaTriggerJobService executes scan and backup inline and re-arms native recovery jobs`() {
-        runBlocking {
-        prefs.saveMediaStoreCheckpoint(
-            MediaStoreVolumeCheckpoint(
-                volumeName = "external_primary",
-                mediaStoreVersion = "v1",
-                lastGenerationAdded = 10L,
-                lastGenerationModified = 10L,
-                lastDateAddedSec = 1_700_000_000L,
-                lastDateModifiedSec = 1_700_000_000L,
-                lastMaxMediaId = 100L,
-                initialBaselineEstablished = true
-            )
-        )
-        Stage3FakeMediaStoreProvider.addMediaRow(
-            id = 9601L,
-            displayName = "native_job_shot_9601.jpg",
-            mimeType = "image/jpeg",
-            sizeBytes = 4096L,
-            dateAddedSec = 1_720_600_000L,
-            generationAdded = 96L,
-            isPending = 0,
-            createDiskFile = true
-        )
+    fun `test 25 - MediaTriggerJobService cancels native recovery jobs and PeriodicReconciliationWorker skips full SAF scan unless deepSweepDue or dirty`() = runBlocking<Unit> {
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
+        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
 
         val jobService = Robolectric.buildService(MediaTriggerJobService::class.java).create().get()
         jobService.runNativeJobForTesting(MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER)
+        assertFalse(
+            "MediaTriggerJobService must cancel native recovery jobs instead of re-arming them",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
 
-        val queued = db.backupDao().findAnyByUri("content://media/external/images/media/9601")
-        assertNotNull("MediaTriggerJobService must scan newly added photo inline", queued)
-        assertEquals(JobStatus.COMPLETED.name, queued?.status)
-        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
-        }
+        // Verifikasi PeriodicReconciliationWorker tidak scan semua SAF folder jika tidak deepSweepDue & tidak ada dirty tree
+        val now = System.currentTimeMillis()
+        prefs.recordReconciliationTime(now - 60_000L)
+        context.getSharedPreferences("backup_worker_deep_sweep_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("last_deep_sweep_at_ms", now - 60_000L)
+            .commit()
+        prefs.setPersistedDirtyMediaEvent(false)
+        prefs.updatePersistedDirtySafTrees(emptySet())
+
+        val safDirA = File(tempRootDir, "saf_dir_a").apply { mkdirs() }
+        val safDirB = File(tempRootDir, "saf_dir_b").apply { mkdirs() }
+        File(safDirA, "file_a.pdf").writeBytes(ByteArray(1024) { 1 })
+        File(safDirB, "file_b.pdf").writeBytes(ByteArray(1024) { 2 })
+        val uriA = Uri.fromFile(safDirA).toString()
+        val uriB = Uri.fromFile(safDirB).toString()
+        db.backupDao().insertMonitoredFolder(
+            MonitoredFolderEntity(treeUri = uriA, displayName = "SAF A", enabled = true, addedAt = now)
+        )
+        db.backupDao().insertMonitoredFolder(
+            MonitoredFolderEntity(treeUri = uriB, displayName = "SAF B", enabled = true, addedAt = now)
+        )
+
+        // 1) Tidak ada dirty tree dan deepSweepDue = false -> tidak boleh scan semua SAF
+        val noDirtyRes = BackupSyncWorker.executePeriodicReconciliationWorkerPass(
+            context = context,
+            workId = "periodic-no-dirty-saf",
+            runAttemptCount = 0,
+            triggerSource = "PERIODIC_30M",
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), noDirtyRes)
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
+
+        // 2) Hanya safDirA dirty -> scan safDirA saja, safDirB tidak di-scan
+        prefs.updatePersistedDirtySafTrees(setOf(uriA))
+        prefs.setPersistedDirtyMediaEvent(false)
+        val dirtyOnlyARes = BackupSyncWorker.executePeriodicReconciliationWorkerPass(
+            context = context,
+            workId = "periodic-dirty-a-saf",
+            runAttemptCount = 0,
+            triggerSource = "PERIODIC_30M",
+            runUploadsInline = false
+        )
+        assertEquals(ListenableWorker.Result.success(), dirtyOnlyARes)
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
     }
 }

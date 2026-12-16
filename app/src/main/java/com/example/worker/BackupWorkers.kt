@@ -2146,10 +2146,7 @@ class BackupForegroundService : Service() {
                 policyMode = snap.networkPolicy,
                 triggerSource = "STANDBY_24X7_SERVICE"
             )
-            MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                context = applicationContext,
-                autoBackupEnabled = snap.autoBackupEnabled
-            )
+            MediaTriggerJobService.cancelNativeRecoveryJobs(applicationContext)
             locator.mediaScanner.registerObserversIfNeeded()
         } else if (locator.isOrchestratorInitialized) {
             locator.orchestrator.requestQueueRerun(isManualTrigger = isManualTrigger)
@@ -2490,10 +2487,7 @@ class BackupForegroundService : Service() {
                         policyMode = snap.networkPolicy,
                         triggerSource = "STANDBY_24X7_LOOP"
                     )
-                    MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                        context = applicationContext,
-                        autoBackupEnabled = true
-                    )
+                    MediaTriggerJobService.cancelNativeRecoveryJobs(applicationContext)
 
                     val activeTransfersNow = locator.isOrchestratorInitialized &&
                         (locator.orchestrator.hasActiveTransfersOrDownloads() ||
@@ -2749,10 +2743,7 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "TASK_REMOVED"
                 )
-                MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                    context = appCtx,
-                    autoBackupEnabled = true
-                )
+                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
                 BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx, delayMs = 60_000L)
                 BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "TASK_REMOVED")
                 if (snap.standby24x7Enabled && canStartForegroundServiceFromBackground(appCtx)) {
@@ -2834,10 +2825,7 @@ class BackupForegroundService : Service() {
                     policyMode = snap.networkPolicy,
                     triggerSource = "FGS_ON_DESTROY"
                 )
-                MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                    context = appCtx,
-                    autoBackupEnabled = true
-                )
+                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
                 if (snap.standby24x7Enabled &&
                     lastStartStatus != ForegroundStartStatus.STOPPED_NORMALLY &&
                     lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT
@@ -3988,10 +3976,7 @@ class BackupForegroundService : Service() {
                 policyMode = snap.networkPolicy,
                 triggerSource = "STANDBY_WATCH_SERVICE"
             )
-            MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                context = appCtx,
-                autoBackupEnabled = snap.autoBackupEnabled
-            )
+            MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
             if (snap.autoBackupEnabled) {
                 val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
                 if (isRobolectric) {
@@ -4223,37 +4208,9 @@ class MediaTriggerJobService : JobService() {
         }
 
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
-            val snap = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
-            if (!snap.autoBackupEnabled) {
-                cancelNativeRecoveryJobs(appCtx)
-                jobFinished(params, false)
-                return false
-            }
-
-            if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
-                }
-                jobFinished(params, false)
-                return false
-            }
-
-            activeNativeJobs[jobId]?.cancel()
-            activeNativeJobs[jobId] = jobScope.launch {
-                try {
-                    executeNativeJobScanAndDispatch(appCtx, jobId, triggeredUris)
-                } finally {
-                    activeNativeJobs.remove(jobId)
-                    runCatching {
-                        val latest = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
-                        if (latest.autoBackupEnabled) {
-                            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
-                        }
-                    }
-                    runCatching { jobFinished(params, false) }
-                }
-            }
-            return true
+            cancelNativeRecoveryJobs(appCtx)
+            params?.let { jobFinished(it, false) }
+            return false
         }
 
         cancelAllLegacySystemJobs(appCtx)
@@ -4309,7 +4266,7 @@ class MediaTriggerJobService : JobService() {
             val snap = locator.preferences.getSnapshot()
             if (!snap.autoBackupEnabled) return
 
-            scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
+            cancelNativeRecoveryJobs(appCtx)
             BackupSyncWorker.ensurePersistentSchedulesRegistered(
                 context = appCtx,
                 autoBackupEnabled = true,
@@ -4383,8 +4340,8 @@ class MediaTriggerJobService : JobService() {
         val jobId = params?.jobId ?: -1
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
             activeNativeJobs.remove(jobId)?.cancel()
-            scheduleNativeRecoveryJobs(applicationContext, autoBackupEnabled = true)
-            return true
+            cancelNativeRecoveryJobs(applicationContext)
+            return false
         }
         cancelAllLegacySystemJobs(applicationContext)
         return false
@@ -5721,31 +5678,25 @@ class BackupSyncWorker(
                 val hasSafFolders = runCatching {
                     locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                 }.getOrDefault(false)
-                val safQueued = if (dirtySafTrees.isNotEmpty() || hasSafFolders) {
-                    if ("__ALL_ENABLED_SAF__" in dirtySafTrees || dirtySafTrees.isEmpty()) {
+                val safQueued = when {
+                    "__ALL_ENABLED_SAF__" in dirtySafTrees || (hasSafFolders && deepSweepDue) -> {
                         locator.mediaScanner.requestSafScan(
                             explicitTreeUri = null,
                             source = com.example.backup.ScanTriggerSource.WORK_MANAGER
                         )
-                    } else {
+                    }
+                    dirtySafTrees.isNotEmpty() -> {
                         var count = 0
                         for (rawTree in dirtySafTrees) {
-                            val parsed = runCatching { android.net.Uri.parse(rawTree) }.getOrNull()
+                            val parsed = runCatching { android.net.Uri.parse(rawTree) }.getOrNull() ?: continue
                             count += locator.mediaScanner.requestSafScan(
                                 explicitTreeUri = parsed,
                                 source = com.example.backup.ScanTriggerSource.WORK_MANAGER
                             )
                         }
-                        if (hasSafFolders && deepSweepDue) {
-                            count += locator.mediaScanner.requestSafScan(
-                                explicitTreeUri = null,
-                                source = com.example.backup.ScanTriggerSource.WORK_MANAGER
-                            )
-                        }
                         count
                     }
-                } else {
-                    0
+                    else -> 0
                 }
                 val reconcileQueued = if (deepSweepDue) {
                     deepSweepPrefs.edit().putLong("last_deep_sweep_at_ms", nowScanMs).apply()
@@ -6678,7 +6629,7 @@ class BackupSyncWorker(
                 if (!BootRecoveryReceiver.hasActiveWatchdogAlarm(appCtx)) {
                     BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx)
                 }
-                MediaTriggerJobService.scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
+                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
 
                 // Perbaikan satu kali untuk instalasi yang job JobScheduler-nya sudah
                 // terlanjur dibatalkan versi lama (tabrakan ID legacy vs WorkManager):
@@ -7594,6 +7545,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 forceUpdate = false,
                 triggerSource = "BOOT_RECEIVER:$action"
             )
+            MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
             if (resolvedSettings.autoBackupEnabled) {
                 locator.mediaScanner.registerObserversIfNeeded()
                 locator.mediaScanner.startContinuousBackgroundWatch()
@@ -7653,10 +7605,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     forceUpdate = false,
                     triggerSource = "BOOT_RECEIVER:$action"
                 )
-                MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                    context = appCtx,
-                    autoBackupEnabled = settings.autoBackupEnabled
-                )
+                MediaTriggerJobService.cancelNativeRecoveryJobs(appCtx)
                 if (settings.autoBackupEnabled) {
                     scheduleWatchdogAlarm(appCtx)
                     locator.mediaScanner.registerObserversIfNeeded()
@@ -7735,6 +7684,19 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         /** Interval watchdog pemulihan independen (bukan heartbeat menit-an). */
         const val WATCHDOG_INTERVAL_MS = 30 * 60_000L
         private const val WATCHDOG_WINDOW_MS = 10 * 60_000L
+        private const val WATCHDOG_PREFS_NAME = "boot_recovery_watchdog_prefs"
+        private const val KEY_WATCHDOG_NEXT_TRIGGER_AT_MS = "watchdog_next_trigger_at_ms"
+        private const val WATCHDOG_EXPIRED_GRACE_MS = 10 * 60_000L
+
+        private fun watchdogPrefs(context: Context): android.content.SharedPreferences {
+            val appCtx = context.applicationContext
+            val storageCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                appCtx.createDeviceProtectedStorageContext()
+            } else {
+                appCtx
+            }
+            return storageCtx.getSharedPreferences(WATCHDOG_PREFS_NAME, Context.MODE_PRIVATE)
+        }
 
         private fun watchdogPendingIntent(context: Context, flags: Int): PendingIntent? {
             val intent = Intent(context, BootRecoveryReceiver::class.java).apply {
@@ -7770,12 +7732,14 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                     else -> am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                 }
+                watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs).apply()
             }
         }
 
         fun cancelWatchdogAlarm(context: Context) {
             runCatching {
                 val appCtx = context.applicationContext
+                watchdogPrefs(appCtx).edit().remove(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS).apply()
                 val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
@@ -7798,7 +7762,10 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 } else {
                     PendingIntent.FLAG_NO_CREATE
                 }
-                watchdogPendingIntent(appCtx, flags) != null
+                if (watchdogPendingIntent(appCtx, flags) == null) return false
+                val nextTriggerAtMs = watchdogPrefs(appCtx).getLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, 0L)
+                if (nextTriggerAtMs <= 0L) return false
+                System.currentTimeMillis() <= nextTriggerAtMs + WATCHDOG_EXPIRED_GRACE_MS
             }.getOrDefault(false)
         }
 

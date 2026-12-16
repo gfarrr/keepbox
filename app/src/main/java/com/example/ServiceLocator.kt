@@ -479,7 +479,7 @@ class ServiceLocator private constructor(context: Context) {
                         val hasPendingRunnable = recoveredCount > 0 ||
                             orchestrator.hasRunnablePendingItems(isManualTrigger = false)
                         val staleReconcile = settings.lastReconciliationAt <= 0L ||
-                            (System.currentTimeMillis() - settings.lastReconciliationAt) >= 2 * 60_000L
+                            (System.currentTimeMillis() - settings.lastReconciliationAt) >= 15 * 60_000L
                         val newlyDetectedExits = runCatching {
                             SystemDiagnosticTracker.inspectAndRecordProcessExits(appContext)
                         }.getOrDefault(emptyList())
@@ -558,10 +558,7 @@ class ServiceLocator private constructor(context: Context) {
                         policyMode = snap.networkPolicy,
                         triggerSource = "ServiceLocator.onAppMovedToBackground"
                     )
-                    MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                        context = appContext,
-                        autoBackupEnabled = true
-                    )
+                    MediaTriggerJobService.cancelNativeRecoveryJobs(appContext)
                     BootRecoveryReceiver.scheduleWatchdogAlarm(appContext)
                     mediaScanner.registerObserversIfNeeded()
                     mediaScanner.startContinuousBackgroundWatch()

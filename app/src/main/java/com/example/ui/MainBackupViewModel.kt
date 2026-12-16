@@ -203,13 +203,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val monitoredFolders: StateFlow<List<MonitoredFolderEntity>> = observeDaoOnIo { it.observeMonitoredFolders() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentLogs: StateFlow<List<ActivityLogEntity>> = observeDaoOnIo { it.observeRecentLogs() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allItems: StateFlow<List<BackupItemEntity>> = observeDaoOnIo { it.observeAllItems() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activityTransferItems: StateFlow<List<BackupItemEntity>> = combine(
         allItems,
@@ -225,7 +225,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Semua file media/dokumen di perangkat lokal (walau belum di-backup)
     private val _deviceMediaCandidates = MutableStateFlow<List<com.example.backup.MediaCandidateSummary>>(emptyList())
@@ -316,7 +316,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @Volatile
     private var backupBotFormTouchedByUser = false
@@ -429,7 +429,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val galleryScanMutex = kotlinx.coroutines.sync.Mutex()
 
     val systemDiagnostics: StateFlow<List<com.example.data.db.SystemDiagnosticEntity>> = observeDaoOnIo { it.observeRecentDiagnostics() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val systemMonitoringStatus: StateFlow<com.example.data.db.SystemMonitoringStatus> = combine(
         settingsState,
@@ -572,8 +572,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 .collect {
                     try {
                         val s = locator.preferences.getSnapshot()
-                        _mediaPermissionState.value = evaluateDetailedMediaPermissions()
-                        _hasMediaPermissions.value = checkMediaPermissionsGranted(s)
+                        val hasSaf = runCatching { locator.dao.countEnabledMonitoredFolders() > 0 }.getOrDefault(false)
+                        val perms = evaluateDetailedMediaPermissions(hasSafFoldersOverride = hasSaf)
+                        _mediaPermissionState.value = perms
+                        _hasMediaPermissions.value = computeMediaPermissionsGranted(perms, s)
                         _hasNotificationPermission.value = evaluateNotificationPermissionGranted()
                         if (s.autoBackupEnabled) {
                             locator.mediaScanner.startContinuousBackgroundWatch()
@@ -601,9 +603,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun onAppResumedFromBackground() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             localSyncMutex.withLock {
-                val dbItems = allItems.value.ifEmpty {
-                    runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
-                }
+                val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
                 if (dbItems.isNotEmpty()) {
                     val deletedLocalOnlyUris = runCatching {
                         locator.preferences.getSnapshot().deletedLocalOnlyUris
@@ -1458,7 +1458,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         if ((now - lastLightweightSystemRefreshAtMs) < minIntervalMs) return
         lastLightweightSystemRefreshAtMs = now
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val perms = evaluateDetailedMediaPermissions()
+            val hasSaf = runCatching { locator.dao.countEnabledMonitoredFolders() > 0 }.getOrDefault(false)
+            val perms = evaluateDetailedMediaPermissions(hasSafFoldersOverride = hasSaf)
             _backupBotStatus.value = computeBotSummary(isBackupBot = true, allowBlockingIo = true)
             _loggingBotStatus.value = computeBotSummary(isBackupBot = false, allowBlockingIo = true)
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
@@ -1472,7 +1473,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshSystemAndBotState(rescanGallery: Boolean = true) {
         lastLightweightSystemRefreshAtMs = System.currentTimeMillis()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val perms = evaluateDetailedMediaPermissions()
+            val hasSaf = runCatching { locator.dao.countEnabledMonitoredFolders() > 0 }.getOrDefault(false)
+            val perms = evaluateDetailedMediaPermissions(hasSafFoldersOverride = hasSaf)
             _backupBotStatus.value = computeBotSummary(isBackupBot = true, allowBlockingIo = true)
             _loggingBotStatus.value = computeBotSummary(isBackupBot = false, allowBlockingIo = true)
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
@@ -1825,8 +1827,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun evaluateDetailedMediaPermissions(): MediaPermissionState {
-        val hasSaf = monitoredFolders.value.isNotEmpty()
+    fun evaluateDetailedMediaPermissions(hasSafFoldersOverride: Boolean? = null): MediaPermissionState {
+        val hasSaf = hasSafFoldersOverride ?: monitoredFolders.value.isNotEmpty()
         return if (locator.isMediaScannerInitialized) {
             locator.mediaScanner.evaluateMediaPermissions(hasSafFolders = hasSaf)
         } else {
@@ -1944,27 +1946,6 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             descriptor.formatFamily == com.example.backup.UniversalFormatFamily.AUDIO
     }
 
-    private fun buildAudioPlaylistForItem(targetItem: BackupItemEntity): List<BackupItemEntity> {
-        val visibleAudio = filteredCatalogItems.value.filter(::isAudioBackupItem)
-        if (visibleAudio.any { it.id == targetItem.id }) {
-            return visibleAudio
-        }
-        val allAudio = mergeFilterAndSortCollectionItems(
-            dbItems = allItems.value,
-            deviceCandidates = _deviceMediaCandidates.value,
-            tab = CollectionTab.MUSIC,
-            query = "",
-            sort = _sortOption.value,
-            deletedHiddenUris = settingsState.value.deletedHiddenUris,
-            deletedLocalOnlyUris = settingsState.value.deletedLocalOnlyUris
-        ).filter(::isAudioBackupItem)
-        return if (allAudio.any { it.id == targetItem.id }) {
-            allAudio
-        } else {
-            listOf(targetItem) + allAudio.filterNot { it.id == targetItem.id }
-        }
-    }
-
     fun reopenActiveMusicPlayer() {
         if (locator.musicEngine.musicState.value.hasActiveSession) {
             activePreviewJob?.cancel()
@@ -2033,9 +2014,32 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             if (previousNonAudioId != null && previousNonAudioId != item.id) {
                 locator.orchestrator.cancelPreviewPreparation(previousNonAudioId)
             }
-            val playlist = buildAudioPlaylistForItem(item)
-            locator.musicEngine.playTrack(item = item, queue = playlist)
-            _isMusicPlayerDialogVisible.value = true
+            activePreviewJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val visibleAudio = filteredCatalogItems.value.filter(::isAudioBackupItem)
+                val playlist = if (visibleAudio.any { it.id == item.id }) {
+                    visibleAudio
+                } else {
+                    val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
+                    val settings = runCatching { locator.preferences.getSnapshot() }.getOrDefault(settingsState.value)
+                    val allAudio = mergeFilterAndSortCollectionItems(
+                        dbItems = dbItems,
+                        deviceCandidates = _deviceMediaCandidates.value,
+                        tab = CollectionTab.MUSIC,
+                        query = "",
+                        sort = _sortOption.value,
+                        deletedHiddenUris = settings.deletedHiddenUris,
+                        deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+                    ).filter(::isAudioBackupItem)
+                    if (allAudio.any { it.id == item.id }) {
+                        allAudio
+                    } else {
+                        listOf(item) + allAudio.filterNot { it.id == item.id }
+                    }
+                }
+                if (!isActive) return@launch
+                locator.musicEngine.playTrack(item = item, queue = playlist)
+                _isMusicPlayerDialogVisible.value = true
+            }
             return
         }
 
@@ -2369,13 +2373,19 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun requestBatchDeleteSelectedItems() {
         val selectedIds = _selectedCollectionItemIds.value
         if (selectedIds.isEmpty()) return
-        val targets = filteredCatalogItems.value.filter { it.id in selectedIds }
-            .ifEmpty { allItems.value.filter { it.id in selectedIds } }
-        if (targets.isEmpty()) {
-            clearCollectionSelection()
+        val targetsFromCatalog = filteredCatalogItems.value.filter { it.id in selectedIds }
+        if (targetsFromCatalog.isNotEmpty()) {
+            _itemsPendingBatchDelete.value = targetsFromCatalog
             return
         }
-        _itemsPendingBatchDelete.value = targets
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val targets = locator.dao.getAllItemsSnapshot().filter { it.id in selectedIds }
+            if (targets.isEmpty()) {
+                clearCollectionSelection()
+                return@launch
+            }
+            _itemsPendingBatchDelete.value = targets
+        }
     }
 
     fun dismissBatchDeleteDialog() {
@@ -2624,8 +2634,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
 
+            val dbItems = locator.dao.getAllItemsSnapshot()
             if (onlyFailed) {
-                val remainingFailedKeys = activityTransferItems.value
+                val settingsSnap = locator.preferences.getSnapshot()
+                val remainingFailedKeys = filterItemsForTransferActivity(
+                    items = dbItems,
+                    activeTransferIds = activeIds,
+                    clearedBeforeMillis = settingsSnap.activityHistoryClearedAtMillis,
+                    dismissedItemKeys = settingsSnap.dismissedActivityItemKeys
+                )
                     .filter {
                         it.id !in activeIds &&
                             it.id !in deadIds &&
@@ -2637,7 +2654,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 postMessage("Daftar transfer gagal dibersihkan.")
             } else {
-                val maxTerminalTs = allItems.value
+                val maxTerminalTs = dbItems
                     .filter { isTerminalOrHistoryActivityItem(it) }
                     .maxOfOrNull { maxOf(it.updatedAt, it.backedUpAt ?: 0L) } ?: 0L
                 locator.preferences.recordActivityHistoryCleared(
@@ -2830,7 +2847,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.logger.flushPendingLogsToTelegram()
             } else {
                 com.example.worker.BackupForegroundService.setStandbyWatchSessionRequested(appContext, false)
-                com.example.worker.MediaTriggerJobService.scheduleNativeRecoveryJobs(appContext, autoBackupEnabled = false)
+                com.example.worker.MediaTriggerJobService.cancelNativeRecoveryJobs(appContext)
                 com.example.worker.MediaTriggerJobService.cancelAllLegacySystemJobs(appContext)
                 com.example.worker.BootRecoveryReceiver.cancelKeepAliveAlarm(appContext)
                 com.example.worker.BootRecoveryReceiver.cancelWatchdogAlarm(appContext)
