@@ -38,6 +38,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.ServiceLocator
 import com.example.data.prefs.NetworkPolicyMode
+import com.example.logging.BackgroundEventLog
 import com.example.security.SecureTokenStore
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -51,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Mode ikon notifikasi sesuai aktivitas nyata:
@@ -1408,6 +1410,23 @@ object SystemDiagnosticTracker {
 
         val isNoisyEventType = eventType in noisyEventsExcludedFromTelegramLog
         val safeDetails = maskSafUrisAndSecrets(details)
+        // Log file persisten: event normal selama ini hanya in-memory dan
+        // hilang bersama proses, sehingga kematian proses tak terlacak.
+        if (context != null && BackgroundEventLog.shouldLogEvent(eventType)) {
+            val upper = eventType.uppercase()
+            val syncWrite = upper.startsWith("BOOT") || upper.startsWith("WATCHDOG") ||
+                upper.startsWith("NATIVE") || upper.startsWith("SERVICE") ||
+                upper.startsWith("PROCESS") || upper.startsWith("STANDBY") ||
+                upper.contains("FAIL") || upper.contains("ERROR")
+            if (syncWrite) {
+                BackgroundEventLog.append(context, eventType, componentName, status, safeDetails)
+            } else {
+                val ctx = context.applicationContext
+                diagnosticScope.launch {
+                    BackgroundEventLog.append(ctx, eventType, componentName, status, safeDetails)
+                }
+            }
+        }
 
         if (eventType == "SERVICE_START_FAILED" ||
             eventType == "WORK_FAILED" ||
@@ -2464,49 +2483,108 @@ class BackupForegroundService : Service() {
             val locator = ServiceLocator.getInstance(applicationContext)
             var lastIncrementalCheckAtMs = 0L
             var lastScheduleEnsureAtMs = 0L
+            var tick = 0L
             while (isActive) {
                 delay(STANDBY_WATCH_INTERVAL_MS)
-                val snap = runCatching { locator.preferences.getSnapshot() }
-                    .getOrElse { locator.preferences.getOrHydrateCachedSnapshot() }
-                if (!snap.autoBackupEnabled || !snap.standby24x7Enabled) {
-                    setStandbyWatchSessionRequested(applicationContext, false)
-                    val stillBusy = queueExecutionJob?.isActive == true ||
-                        (locator.isOrchestratorInitialized && locator.orchestrator.hasActiveTransfersOrDownloads())
-                    if (!stillBusy) {
-                        stopServiceWhenIdleInternal(
-                            startIdToStop = synchronized(startStopLock) { currentStartId },
-                            trigger = "STANDBY_MONITOR_DISABLED",
-                            stopReason = "STANDBY_OR_AUTO_DISABLED",
-                            dbStatus = "IDLE"
+                tick++
+                // Seluruh tick dibungkus: exception snapshot/scan tidak boleh
+                // membunuh loop permanen (single point of failure beta.5).
+                runCatching {
+                    val snap = runCatching { locator.preferences.getSnapshot() }
+                        .getOrElse { locator.preferences.getOrHydrateCachedSnapshot() }
+                    if (!snap.autoBackupEnabled || !snap.standby24x7Enabled) {
+                        setStandbyWatchSessionRequested(applicationContext, false)
+                        val stillBusy = queueExecutionJob?.isActive == true ||
+                            (locator.isOrchestratorInitialized && locator.orchestrator.hasActiveTransfersOrDownloads())
+                        if (!stillBusy) {
+                            stopServiceWhenIdleInternal(
+                                startIdToStop = synchronized(startStopLock) { currentStartId },
+                                trigger = "STANDBY_MONITOR_DISABLED",
+                                stopReason = "STANDBY_OR_AUTO_DISABLED",
+                                dbStatus = "IDLE"
+                            )
+                        }
+                        return@runCatching
+                    }
+
+                    // REPOST-FIRST: notifikasi siaga dipulihkan sebelum langkah
+                    // lain yang bisa exception/menggantung.
+                    runCatching {
+                        val activeTransfersNow = locator.isOrchestratorInitialized &&
+                            (locator.orchestrator.hasActiveTransfersOrDownloads() ||
+                                locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty())
+                        if (!activeTransfersNow &&
+                            !isStandbyNotificationActiveInSystem(applicationContext)
+                        ) {
+                            enterStandbyMonitoringMode(applicationContext)
+                            SystemDiagnosticTracker.record(
+                                applicationContext,
+                                eventType = "STANDBY_NOTIFICATION_REPOSTED",
+                                componentName = "BackupForegroundService",
+                                status = "REPOSTED",
+                                details = "Notifikasi siaga hilang dan diposting ulang oleh loop standby (tick=$tick)"
+                            )
+                        }
+                    }.onFailure { err ->
+                        SystemDiagnosticTracker.record(
+                            applicationContext,
+                            eventType = "STANDBY_LOOP_STEP_FAILED",
+                            componentName = "BackupForegroundService",
+                            status = "REPOST_FAILED",
+                            details = err.message ?: "repost gagal",
+                            exceptionClass = err.javaClass.simpleName
                         )
                     }
-                    break
-                }
 
-                runCatching {
-                    locator.mediaScanner.registerObserversIfNeeded()
-                    // IPC jadwal (WorkManager .get() + allPendingJobs) cukup
-                    // 15 menit sekali; tiap 15 dtk hanya mengundang kill Vivo.
+                    if (tick % 20L == 0L) {
+                        BackgroundEventLog.append(
+                            applicationContext,
+                            "STANDBY_HEARTBEAT",
+                            "BackupForegroundService",
+                            "ALIVE",
+                            "tick=$tick notifActive=" +
+                                isStandbyNotificationActiveInSystem(applicationContext)
+                        )
+                    }
+
+                    runCatching { locator.mediaScanner.registerObserversIfNeeded() }
+                        .onFailure { err ->
+                            SystemDiagnosticTracker.record(
+                                applicationContext,
+                                eventType = "STANDBY_LOOP_STEP_FAILED",
+                                componentName = "BackupForegroundService",
+                                status = "OBSERVER_FAILED",
+                                details = err.message ?: "registerObservers gagal",
+                                exceptionClass = err.javaClass.simpleName
+                            )
+                        }
+
+                    // IPC jadwal cukup 15 menit sekali; tiap 15 dtk hanya
+                    // mengundang kill Vivo.
                     val nowForSchedulesMs = System.currentTimeMillis()
                     if (nowForSchedulesMs - lastScheduleEnsureAtMs >= 15 * 60_000L) {
                         lastScheduleEnsureAtMs = nowForSchedulesMs
-                        BackupSyncWorker.ensurePersistentSchedulesRegistered(
-                            context = applicationContext,
-                            autoBackupEnabled = true,
-                            policyMode = snap.networkPolicy,
-                            triggerSource = "STANDBY_24X7_LOOP"
-                        )
-                        MediaTriggerJobService.scheduleNativeRecoveryJobs(
-                            context = applicationContext,
-                            autoBackupEnabled = true
-                        )
-                    }
-
-                    val activeTransfersNow = locator.isOrchestratorInitialized &&
-                        (locator.orchestrator.hasActiveTransfersOrDownloads() ||
-                            locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty())
-                    if (!activeTransfersNow && !isStandbyNotificationActiveInSystem(applicationContext)) {
-                        enterStandbyMonitoringMode(applicationContext)
+                        runCatching {
+                            BackupSyncWorker.ensurePersistentSchedulesRegistered(
+                                context = applicationContext,
+                                autoBackupEnabled = true,
+                                policyMode = snap.networkPolicy,
+                                triggerSource = "STANDBY_24X7_LOOP"
+                            )
+                            MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                                context = applicationContext,
+                                autoBackupEnabled = true
+                            )
+                        }.onFailure { err ->
+                            SystemDiagnosticTracker.record(
+                                applicationContext,
+                                eventType = "STANDBY_LOOP_STEP_FAILED",
+                                componentName = "BackupForegroundService",
+                                status = "SCHEDULE_FAILED",
+                                details = err.message ?: "ensure schedules gagal",
+                                exceptionClass = err.javaClass.simpleName
+                            )
+                        }
                     }
 
                     val nowMs = System.currentTimeMillis()
@@ -2514,18 +2592,27 @@ class BackupForegroundService : Service() {
                         locator.mediaScanner.pendingWriteUris.isNotEmpty()
                     if (hasUrgentDirty || (nowMs - lastIncrementalCheckAtMs) >= 5 * 60_000L) {
                         lastIncrementalCheckAtMs = nowMs
-                        val newlyFound = locator.mediaScanner.requestMediaScan(
-                            source = com.example.backup.ScanTriggerSource.WATCHDOG,
-                            recentWindowMs = 30 * 60_000L
-                        )
+                        // Scan/flush diberi timeout agar tidak menggantung tick.
+                        val newlyFound = withTimeoutOrNull(90_000L) {
+                            runCatching {
+                                locator.mediaScanner.requestMediaScan(
+                                    source = com.example.backup.ScanTriggerSource.WATCHDOG,
+                                    recentWindowMs = 30 * 60_000L
+                                )
+                            }.getOrDefault(0)
+                        } ?: 0
                         val hasSafFolders = runCatching {
                             locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                         }.getOrDefault(false)
                         if (hasSafFolders) {
-                            locator.mediaScanner.requestSafScan(
-                                explicitTreeUri = null,
-                                source = com.example.backup.ScanTriggerSource.WATCHDOG
-                            )
+                            withTimeoutOrNull(90_000L) {
+                                runCatching {
+                                    locator.mediaScanner.requestSafScan(
+                                        explicitTreeUri = null,
+                                        source = com.example.backup.ScanTriggerSource.WATCHDOG
+                                    )
+                                }
+                            }
                         }
                         if (newlyFound > 0 || locator.orchestrator.hasEligibleTransferWork(isManualTrigger = false)) {
                             ensureQueueExecutionRunning(
@@ -2537,7 +2624,25 @@ class BackupForegroundService : Service() {
                             )
                         }
                     }
-                    locator.logger.flushPendingLogsToTelegram()
+                    withTimeoutOrNull(30_000L) {
+                        runCatching { locator.logger.flushPendingLogsToTelegram() }
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    SystemDiagnosticTracker.record(
+                        applicationContext,
+                        eventType = "STANDBY_LOOP_STEP_FAILED",
+                        componentName = "BackupForegroundService",
+                        status = "TICK_FAILED",
+                        details = err.message ?: "tick standby gagal",
+                        exceptionClass = err.javaClass.simpleName
+                    )
+                }
+                // Keluar loop hanya bila standby/auto memang dimatikan.
+                val latest = runCatching { locator.preferences.getOrHydrateCachedSnapshot() }
+                    .getOrNull()
+                if (latest != null && (!latest.autoBackupEnabled || !latest.standby24x7Enabled)) {
+                    break
                 }
             }
         }
@@ -2845,10 +2950,9 @@ class BackupForegroundService : Service() {
                     context = appCtx,
                     autoBackupEnabled = true
                 )
-                if (snap.standby24x7Enabled &&
-                    lastStartStatus != ForegroundStartStatus.STOPPED_NORMALLY &&
-                    lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT
-                ) {
+                if (snap.standby24x7Enabled) {
+                    // Selalu pasang watchdog 60 dtk saat standby ON, termasuk
+                    // self-stop bersih yang sebelumnya menekan pemulihan.
                     BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx, delayMs = 60_000L)
                 }
             }
@@ -2972,8 +3076,7 @@ class BackupForegroundService : Service() {
         runCatching {
             if (removeNotification) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(NOTIFICATION_ID)
+                cancelStandbyNotificationIfStandbyOff(applicationContext)
             } else {
                 stopForeground(STOP_FOREGROUND_DETACH)
             }
@@ -2998,6 +3101,9 @@ class BackupForegroundService : Service() {
         const val COMPLETION_CHANNEL_ID = "gfar_telegram_backup_completion_channel_v2"
         const val RECOVERY_CHANNEL_ID = "gfar_telegram_auto_recovery_channel"
         const val NOTIFICATION_ID = 4109
+        // ID terpisah untuk WorkManager SystemForegroundService: memakai 4109
+        // membuat worker selesai mencabut notifikasi siaga FGS (tabrakan ID).
+        const val WORKER_NOTIFICATION_ID = 4116
         const val COMPLETION_NOTIFICATION_ID = 4110
         const val RECOVERY_NOTIFICATION_ID = 4112
         const val TRANSIENT_RECOVERY_TIMEOUT_MS = 8_000L
@@ -3048,6 +3154,25 @@ class BackupForegroundService : Service() {
             val locator = ServiceLocator.getInstance(context.applicationContext)
             val snap = locator.preferences.getOrHydrateCachedSnapshot()
             return snap.autoBackupEnabled && snap.standby24x7Enabled
+        }
+
+        /**
+         * Satu-satunya jalur membatalkan notifikasi siaga/transfer (4109).
+         * Selama Mode Siaga ON notifikasi TIDAK pernah dibatalkan; sebagai
+         * gantinya mode siaga diposting ulang. Flag in-memory
+         * [isServiceCurrentlyForeground] mudah false palsu setelah proses
+         * dibunuh, jadi gerbangnya preferensi terhidrasi.
+         */
+        fun cancelStandbyNotificationIfStandbyOff(context: Context) {
+            val appCtx = context.applicationContext
+            if (shouldKeepStandbyServiceAlive(appCtx)) {
+                enterStandbyMonitoringMode(appCtx)
+                return
+            }
+            runCatching {
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            }
         }
 
         fun canStartForegroundServiceFromBackground(context: Context): Boolean {
@@ -3676,7 +3801,7 @@ class BackupForegroundService : Service() {
             runCatching {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 if (!isServiceCurrentlyForeground) {
-                    nm.cancel(NOTIFICATION_ID)
+                    cancelStandbyNotificationIfStandbyOff(context)
                 }
                 if (!nm.areNotificationsEnabled()) return
                 val notification = buildUploadNotification(
@@ -3790,6 +3915,8 @@ class BackupForegroundService : Service() {
                 if (forceRepost || !isStandbyNotificationActiveInSystem(appCtx)) {
                     enterStandbyMonitoringMode(appCtx)
                 }
+                // Loop bisa mati diam-diam sementara service/notifikasi ada.
+                activeServiceInstance?.ensureStandbyMonitorLoopRunning()
                 return true
             }
             return isStandbyNotificationActiveInSystem(appCtx)
@@ -4117,15 +4244,36 @@ class BackupForegroundService : Service() {
             ) {
                 stopQueueTransferService(appCtx, reason = reason)
             } else {
-                runCatching {
-                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    nm?.cancel(NOTIFICATION_ID)
-                }
+                cancelStandbyNotificationIfStandbyOff(appCtx)
             }
         }
 
         fun stopQueueTransferService(context: Context, reason: String = "Antrean transfer selesai atau dihentikan pengguna") {
             val appCtx = context.applicationContext
+            // Verifikasi snapshot terhidrasi sebelum stop destruktif: snapshot
+            // basi/default tidak boleh mematikan standby yang sebenarnya ON.
+            val hydrated = runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    ServiceLocator.getInstance(appCtx).preferences.getSnapshot()
+                }
+            }.getOrElse {
+                ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+            }
+            val explicitDisable = reason.contains("OFF", ignoreCase = true) ||
+                reason.contains("DISABLED", ignoreCase = true) ||
+                reason.contains("dimatikan", ignoreCase = true)
+            if (!explicitDisable && hydrated.autoBackupEnabled && hydrated.standby24x7Enabled) {
+                enterStandbyMonitoringMode(appCtx)
+                activeServiceInstance?.ensureStandbyMonitorLoopRunning()
+                SystemDiagnosticTracker.record(
+                    appCtx,
+                    eventType = "STANDBY_STOP_PREVENTED",
+                    componentName = "BackupForegroundService",
+                    status = "KEPT_ALIVE",
+                    details = "stopQueueTransferService ditahan karena standby ON (reason=$reason)"
+                )
+                return
+            }
             val startIdSnap: Int
             val durationMs = currentServiceDurationMs()
             synchronized(startStopLock) {
@@ -4178,8 +4326,7 @@ class BackupForegroundService : Service() {
                 liveService?.standbyMonitorJob?.cancel()
                 liveService?.stopForegroundCompat(removeNotification = true)
                 appCtx.stopService(Intent(appCtx, BackupForegroundService::class.java))
-                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(NOTIFICATION_ID)
+                cancelStandbyNotificationIfStandbyOff(appCtx)
             }
             synchronized(startStopLock) {
                 transitionLifecycleState(ServiceLifecycleState.STOPPED)
@@ -4242,7 +4389,27 @@ class MediaTriggerJobService : JobService() {
             return false
         }
 
-        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
+        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER ||
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B
+        ) {
+            BackgroundEventLog.append(
+                appCtx, "NATIVE_JOB_START", "MediaTriggerJobService", "STARTED",
+                "jobId=$jobId triggeredUris=${triggeredUris.size}"
+            )
+            // Arm pasangan ping-pong SEGERA, sebelum scan panjang: bila proses
+            // dibunuh di tengah scan, trigger berikutnya sudah terdaftar.
+            if (jobId == JOB_ID_NATIVE_CONTENT_TRIGGER ||
+                jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B
+            ) {
+                scheduleNativeContentTrigger(
+                    appCtx,
+                    if (jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
+                        JOB_ID_NATIVE_CONTENT_TRIGGER_B
+                    } else {
+                        JOB_ID_NATIVE_CONTENT_TRIGGER
+                    }
+                )
+            }
             val snap = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
             if (!snap.autoBackupEnabled) {
                 cancelNativeRecoveryJobs(appCtx)
@@ -4399,9 +4566,27 @@ class MediaTriggerJobService : JobService() {
                     triggerSource = "NATIVE_JOB_IS_PENDING_$jobId"
                 )
             }
+            val queuedTotal = scannedCount + safCount
+            if (queuedTotal > 0) {
+                BackupForegroundService.postTransientAutoRecoveryNotification(
+                    context = appCtx,
+                    triggerSource = "NATIVE_JOB_$jobId",
+                    content = "Pemulihan latar belakang menemukan $queuedTotal file baru dan memasukkannya ke antrean backup.",
+                    pendingCount = queuedTotal,
+                    timeoutMs = 60_000L
+                )
+            }
+            BackgroundEventLog.append(
+                appCtx, "NATIVE_JOB_DONE", "MediaTriggerJobService", "SUCCESS",
+                "jobId=$jobId scanned=$scannedCount saf=$safCount"
+            )
             locator.logger.flushPendingLogsToTelegram()
         }.onFailure { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
+            BackgroundEventLog.append(
+                appCtx, "NATIVE_JOB_FAILED", "MediaTriggerJobService", "FAILED",
+                "jobId=$jobId error=${error.javaClass.simpleName}: ${error.message}"
+            )
         }
     }
 
@@ -4415,7 +4600,13 @@ class MediaTriggerJobService : JobService() {
             scheduleNativeRecoveryJobs(applicationContext, autoBackupEnabled = snapOld.autoBackupEnabled)
             return false
         }
-        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER) {
+        if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER ||
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B
+        ) {
+            BackgroundEventLog.append(
+                applicationContext, "NATIVE_JOB_STOP", "MediaTriggerJobService", "STOPPED",
+                "jobId=$jobId"
+            )
             activeNativeJobs.remove(jobId)?.cancel()
             val snap = ServiceLocator.getInstance(applicationContext).preferences.getOrHydrateCachedSnapshot()
             // Satu mekanisme saja: return true = sistem menjadwalkan ulang
@@ -4442,6 +4633,9 @@ class MediaTriggerJobService : JobService() {
         // 4211/4212 bisa tertimpa/ditimpa job WorkManager secara diam-diam.
         const val JOB_ID_NATIVE_PERSISTED_RECOVERY = 14211
         const val JOB_ID_NATIVE_CONTENT_TRIGGER = 14212
+        // Ping-pong: trigger yang sedang jalan meng-arm ID pasangannya di awal
+        // onStartJob, jadi re-arm tidak no-op dan trigger tak mati sekali jalan.
+        const val JOB_ID_NATIVE_CONTENT_TRIGGER_B = 14213
         const val JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD = 4211
         const val JOB_ID_NATIVE_CONTENT_TRIGGER_OLD = 4212
         const val NATIVE_RECOVERY_PERIOD_MS = 15 * 60_000L
@@ -4513,7 +4707,8 @@ class MediaTriggerJobService : JobService() {
                     it.service?.className == MediaTriggerJobService::class.java.name
                 }.map { it.id }.toSet()
                 JOB_ID_NATIVE_PERSISTED_RECOVERY in pending &&
-                    JOB_ID_NATIVE_CONTENT_TRIGGER in pending
+                    (JOB_ID_NATIVE_CONTENT_TRIGGER in pending ||
+                        JOB_ID_NATIVE_CONTENT_TRIGGER_B in pending)
             }.getOrDefault(false)
         }
 
@@ -4527,6 +4722,7 @@ class MediaTriggerJobService : JobService() {
                 val nativeIds = setOf(
                     JOB_ID_NATIVE_PERSISTED_RECOVERY,
                     JOB_ID_NATIVE_CONTENT_TRIGGER,
+                    JOB_ID_NATIVE_CONTENT_TRIGGER_B,
                     JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD,
                     JOB_ID_NATIVE_CONTENT_TRIGGER_OLD
                 )
@@ -4577,47 +4773,113 @@ class MediaTriggerJobService : JobService() {
                     scheduler.schedule(periodic)
                 }
                 if (JOB_ID_NATIVE_CONTENT_TRIGGER !in pendingIds &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    JOB_ID_NATIVE_CONTENT_TRIGGER_B !in pendingIds
                 ) {
-                    val builder = JobInfo.Builder(JOB_ID_NATIVE_CONTENT_TRIGGER, component)
-                        .addTriggerContentUri(
-                            JobInfo.TriggerContentUri(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
-                            )
-                        )
-                        .addTriggerContentUri(
-                            JobInfo.TriggerContentUri(
-                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
-                            )
-                        )
-                        .addTriggerContentUri(
-                            JobInfo.TriggerContentUri(
-                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
-                            )
-                        )
-                        .addTriggerContentUri(
-                            JobInfo.TriggerContentUri(
-                                MediaStore.Files.getContentUri("external"),
-                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
-                            )
-                        )
-                        .setTriggerContentUpdateDelay(1_000L)
-                        .setTriggerContentMaxDelay(3_000L)
-                        .setBackoffCriteria(10_000L, JobInfo.BACKOFF_POLICY_LINEAR)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        builder.addTriggerContentUri(
-                            JobInfo.TriggerContentUri(
-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
-                            )
-                        )
-                    }
-                    scheduler.schedule(builder.build())
+                    scheduleNativeContentTrigger(appCtx, JOB_ID_NATIVE_CONTENT_TRIGGER)
                 }
             }
+            }
+        }
+
+        private const val SAF_TREE_PREFS = "native_saf_trigger_prefs"
+        private const val KEY_SAF_TREE_URIS = "saf_tree_uris"
+
+        /** Ingat tree URI SAF agar trigger native bisa dipasang saat proses dingin. */
+        fun rememberSafTreeUris(context: Context, treeUris: List<String>) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(SAF_TREE_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet(KEY_SAF_TREE_URIS, treeUris.toSet())
+                    .apply()
+            }
+        }
+
+        private fun rememberedSafTreeUris(context: Context): List<android.net.Uri> =
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(SAF_TREE_PREFS, Context.MODE_PRIVATE)
+                    .getStringSet(KEY_SAF_TREE_URIS, emptySet())
+                    .orEmpty()
+                    .mapNotNull { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+            }.getOrDefault(emptyList())
+
+        /**
+         * Pasang satu content-trigger native (MediaStore + tree/children SAF).
+         * SAF tidak punya event saat proses mati selain trigger ini.
+         */
+        fun scheduleNativeContentTrigger(context: Context, jobId: Int) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+            runCatching {
+                val appCtx = context.applicationContext
+                val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE)
+                    as? JobScheduler ?: return
+                val component = ComponentName(appCtx, MediaTriggerJobService::class.java)
+                val builder = JobInfo.Builder(jobId, component)
+                    .addTriggerContentUri(
+                        JobInfo.TriggerContentUri(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                        )
+                    )
+                    .addTriggerContentUri(
+                        JobInfo.TriggerContentUri(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                        )
+                    )
+                    .addTriggerContentUri(
+                        JobInfo.TriggerContentUri(
+                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                            JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                        )
+                    )
+                    .addTriggerContentUri(
+                        JobInfo.TriggerContentUri(
+                            MediaStore.Files.getContentUri("external"),
+                            JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                        )
+                    )
+                    .setTriggerContentUpdateDelay(1_000L)
+                    .setTriggerContentMaxDelay(3_000L)
+                    .setBackoffCriteria(10_000L, JobInfo.BACKOFF_POLICY_LINEAR)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.addTriggerContentUri(
+                        JobInfo.TriggerContentUri(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                        )
+                    )
+                }
+                for (treeUri in rememberedSafTreeUris(appCtx)) {
+                    runCatching {
+                        builder.addTriggerContentUri(
+                            JobInfo.TriggerContentUri(
+                                treeUri,
+                                JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                            )
+                        )
+                        val rootDocId = runCatching {
+                            android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                        }.getOrNull()
+                        if (!rootDocId.isNullOrBlank()) {
+                            val childrenUri = android.provider.DocumentsContract
+                                .buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+                            builder.addTriggerContentUri(
+                                JobInfo.TriggerContentUri(
+                                    childrenUri,
+                                    JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
+                                )
+                            )
+                        }
+                    }
+                }
+                val result = scheduler.schedule(builder.build())
+                BackgroundEventLog.append(
+                    appCtx, "NATIVE_TRIGGER_ARMED", "MediaTriggerJobService",
+                    if (result == JobScheduler.RESULT_SUCCESS) "SUCCESS" else "FAILED",
+                    "jobId=$jobId result=$result safTrees=${rememberedSafTreeUris(appCtx).size}"
+                )
             }
         }
 
@@ -4750,12 +5012,12 @@ class MediaContentTriggerWorker(
         val notification = buildForegroundNotification(applicationContext)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(
-                BackupForegroundService.NOTIFICATION_ID,
+                BackupForegroundService.WORKER_NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
-            ForegroundInfo(BackupForegroundService.NOTIFICATION_ID, notification)
+            ForegroundInfo(BackupForegroundService.WORKER_NOTIFICATION_ID, notification)
         }
     }
 
@@ -4849,12 +5111,12 @@ class SafReconciliationWorker(
         )
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(
-                BackupForegroundService.NOTIFICATION_ID,
+                BackupForegroundService.WORKER_NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
-            ForegroundInfo(BackupForegroundService.NOTIFICATION_ID, notification)
+            ForegroundInfo(BackupForegroundService.WORKER_NOTIFICATION_ID, notification)
         }
     }
 
@@ -4888,12 +5150,12 @@ class BackupSyncWorker(
         val notification = buildForegroundNotification(applicationContext)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(
-                BackupForegroundService.NOTIFICATION_ID,
+                BackupForegroundService.WORKER_NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
-            ForegroundInfo(BackupForegroundService.NOTIFICATION_ID, notification)
+            ForegroundInfo(BackupForegroundService.WORKER_NOTIFICATION_ID, notification)
         }
     }
 
@@ -4964,7 +5226,6 @@ class BackupSyncWorker(
         const val WORK_PENDING_RECOVERY = "gfar_telegram_immediate_queue"
         const val TAG_IS_PENDING_FOLLOWUP_DELAYED = "gfar_telegram_is_pending_followup_delayed"
         const val TAG_PENDING_RECOVERY_DELAYED = "gfar_telegram_pending_recovery_delayed"
-        private const val KEY_BG_SCHEDULE_REPAIR_DONE = "bg_schedule_repair_v4_done"
 
         // Alias kompatibilitas dengan kode yang sudah ada
         const val UNIQUE_MEDIA_TRIGGER_WORK = WORK_MEDIA_EVENT
@@ -5612,10 +5873,7 @@ class BackupSyncWorker(
                         ) {
                             BackupForegroundService.enterStandbyMonitoringMode(appCtx)
                         } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
-                            runCatching {
-                                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                                nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
-                            }
+                            BackupForegroundService.cancelStandbyNotificationIfStandbyOff(appCtx)
                         }
                     }
                     SystemDiagnosticTracker.recordActiveConcurrency(
@@ -5782,7 +6040,9 @@ class BackupSyncWorker(
                     locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                 }.getOrDefault(false)
                 val safQueued = when {
-                    "__ALL_ENABLED_SAF__" in dirtySafTrees || (hasSafFolders && deepSweepDue) -> {
+                    // SAF tidak punya event saat proses mati: scan tiap
+                    // periodik bila folder SAF ada, bukan hanya deep-sweep.
+                    "__ALL_ENABLED_SAF__" in dirtySafTrees || hasSafFolders -> {
                         locator.mediaScanner.requestSafScan(
                             explicitTreeUri = null,
                             source = com.example.backup.ScanTriggerSource.WORK_MANAGER
@@ -6107,6 +6367,15 @@ class BackupSyncWorker(
                     }
                 }
 
+                if (totalSafQueued > 0) {
+                    BackupForegroundService.postTransientAutoRecoveryNotification(
+                        context = appCtx,
+                        triggerSource = "SAF_RECONCILIATION",
+                        content = "Folder terpantau menemukan $totalSafQueued file baru dan memasukkannya ke antrean backup.",
+                        pendingCount = totalSafQueued,
+                        timeoutMs = 60_000L
+                    )
+                }
                 val durationMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
                 SystemDiagnosticTracker.recordSchedulerEvent(
                     context = appCtx,
@@ -6487,10 +6756,7 @@ class BackupSyncWorker(
                         ) {
                             BackupForegroundService.enterStandbyMonitoringMode(appCtx)
                         } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
-                            runCatching {
-                                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                                nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
-                            }
+                            BackupForegroundService.cancelStandbyNotificationIfStandbyOff(appCtx)
                         }
                     }
                     SystemDiagnosticTracker.recordActiveConcurrency(
@@ -6741,7 +7007,15 @@ class BackupSyncWorker(
                     "backup_worker_deep_sweep_prefs",
                     Context.MODE_PRIVATE
                 )
-                if (!repairPrefs.getBoolean(KEY_BG_SCHEDULE_REPAIR_DONE, false)) {
+                // Repair di-version-kan per versionCode: tiap rilis memaksa
+                // UPDATE periodik + REPLACE trigger sekali, karena job OS bisa
+                // hilang diam-diam sementara DB WorkManager bilang ENQUEUED.
+                val versionCode = runCatching {
+                    @Suppress("DEPRECATION")
+                    appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionCode
+                }.getOrDefault(144)
+                val repairKey = "bg_schedule_repair_done_v$versionCode"
+                if (!repairPrefs.getBoolean(repairKey, false)) {
                     workManager.enqueueUniquePeriodicWork(
                         WORK_PERIODIC_RECONCILIATION,
                         ExistingPeriodicWorkPolicy.UPDATE,
@@ -6755,7 +7029,7 @@ class BackupSyncWorker(
                         forceReplace = true,
                         triggerSource = "BG_SCHEDULE_REPAIR"
                     )
-                    repairPrefs.edit().putBoolean(KEY_BG_SCHEDULE_REPAIR_DONE, true).apply()
+                    repairPrefs.edit().putBoolean(repairKey, true).apply()
                     SystemDiagnosticTracker.record(
                         appCtx,
                         eventType = "WORK_SCHEDULED",
@@ -7538,6 +7812,11 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         if (action !in supportedActions) return
 
         val appCtx = context.applicationContext
+        BackgroundEventLog.append(
+            appCtx,
+            if (action == ACTION_WATCHDOG_ALARM) "WATCHDOG_FIRED" else "BOOT_RECEIVED",
+            "BootRecoveryReceiver", "RECEIVED", "action=$action"
+        )
         if (action == ACTION_WATCHDOG_ALARM) {
             // Pasang ulang watchdog lebih dulu agar jalur pemulihan tidak pernah
             // putus, bahkan bila langkah pemulihan di bawah gagal/terkunci.
@@ -7549,6 +7828,10 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             // Jangan lewati pemulihan secara permanen hanya karena storage belum
             // terdekripsi: watchdog akan mencoba lagi setelah perangkat terbuka.
             scheduleWatchdogAlarm(appCtx, delayMs = 2 * 60_000L)
+            BackgroundEventLog.append(
+                appCtx, "BOOT_LOCKED_DEFERRED", "BootRecoveryReceiver", "DEFERRED",
+                "action=$action userLocked=true"
+            )
             BackupForegroundService.recordDiagnostic(
                 status = ForegroundStartStatus.DELEGATED_TO_WORKMANAGER,
                 action = action,
@@ -7772,6 +8055,16 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         )
                     }
                 }
+                BackgroundEventLog.append(
+                    appCtx, "BOOT_RECOVERY_DONE", "BootRecoveryReceiver", "SUCCESS",
+                    "action=$action auto=${settings.autoBackupEnabled} standby=${settings.standby24x7Enabled}"
+                )
+            } catch (err: Throwable) {
+                if (err is CancellationException) throw err
+                BackgroundEventLog.append(
+                    appCtx, "BOOT_RECOVERY_FAILED", "BootRecoveryReceiver", "FAILED",
+                    "action=$action error=${err.javaClass.simpleName}: ${err.message}"
+                )
             } finally {
                 runCatching { pendingResult?.finish() }
             }
@@ -7794,7 +8087,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         private const val WATCHDOG_REQUEST_CODE = 4214
 
         /** Interval watchdog pemulihan independen (bukan heartbeat menit-an). */
-        const val WATCHDOG_INTERVAL_MS = 30 * 60_000L
+        const val WATCHDOG_INTERVAL_MS = 15 * 60_000L
         private const val WATCHDOG_WINDOW_MS = 10 * 60_000L
         private const val WATCHDOG_PREFS_NAME = "boot_recovery_watchdog_prefs"
         private const val KEY_WATCHDOG_NEXT_TRIGGER_AT_MS = "watchdog_next_trigger_at_ms"
@@ -7823,7 +8116,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
          * dan dari WorkManager: bila proses dibunuh OS/Vivo, watchdog membangunkan
          * receiver untuk mendaftarkan ulang jadwal WorkManager, observer media,
          * dan memindai file yang terlewat, tanpa pengguna membuka aplikasi.
-         * Interval 30 menit sejajar rekonsiliasi periodik; di Android 12+ tanpa izin
+         * Interval 15 menit sejajar job native periodik; di Android 12+ tanpa izin
          * exact alarm digunakan jendela inexact.
          */
         fun scheduleWatchdogAlarm(context: Context, delayMs: Long = WATCHDOG_INTERVAL_MS) {
@@ -7848,6 +8141,10 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     else -> am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                 }
                 watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs).commit()
+                BackgroundEventLog.append(
+                    appCtx, "WATCHDOG_ARMED", "BootRecoveryReceiver", "ARMED",
+                    "nextAt=$triggerAtMs delayMs=${delayMs.coerceAtLeast(60_000L)}"
+                )
             }
         }
 
@@ -7866,6 +8163,9 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     am.cancel(pi)
                     pi.cancel()
                 }
+                BackgroundEventLog.append(
+                    appCtx, "WATCHDOG_CANCELLED", "BootRecoveryReceiver", "CANCELLED", ""
+                )
             }
         }
 
