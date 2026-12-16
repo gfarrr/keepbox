@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.4 (Build 142)
+
+- **Recovery Latar Belakang:** Penanganan pemulihan native diperbarui agar jadwal recovery tidak bertabrakan dan backup otomatis tetap berjalan tanpa membuka aplikasi.
+- **Efisiensi Sumber Daya:** Aliran data antarmuka dioptimalkan agar aplikasi lebih ringan saat berjalan di latar belakang.
+
 ### v1.3.11-beta.3 (Build 141)
 
 - **Mode Siaga 24/7:** Layanan latar belakang kini dapat menjaga pemantauan file baru tetap aktif secara berkelanjutan dengan notifikasi siaga, agar backup otomatis tidak berhenti saat aplikasi tidak dibuka.
