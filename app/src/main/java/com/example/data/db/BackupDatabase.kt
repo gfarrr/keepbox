@@ -55,11 +55,13 @@ interface BackupDao {
     @Query("SELECT sha256, sizeBytes FROM backup_items WHERE sha256 != '' AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING')")
     suspend fun getCompletedHashSizeSummaries(): List<BackupCompletedHashSummary>
 
-    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items")
+    // COMPLETED-like rows first so summary-map merge never lets a stale
+    // NOT_BACKED_UP row mask a completed backup for the same URI (beta.8).
+    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items ORDER BY CASE WHEN status IN ('COMPLETED','RESTORED','RESTORING','DOWNLOADING','ASSEMBLING') THEN 0 WHEN status IN ('QUEUED','WAITING','UPLOADING','VERIFYING','PARTIAL','PAUSED','WAITING_NETWORK','RETRY_WAIT') THEN 1 ELSE 2 END, updatedAt DESC")
     suspend fun getLightweightUriSummaries(): List<BackupUriStatusSummary>
 
     /** Jalur cepat beta.7: ringkasan hanya untuk URI yang berubah (index sourceUri). */
-    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items WHERE sourceUri IN (:sourceUris)")
+    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items WHERE sourceUri IN (:sourceUris) ORDER BY CASE WHEN status IN ('COMPLETED','RESTORED','RESTORING','DOWNLOADING','ASSEMBLING') THEN 0 WHEN status IN ('QUEUED','WAITING','UPLOADING','VERIFYING','PARTIAL','PAUSED','WAITING_NETWORK','RETRY_WAIT') THEN 1 ELSE 2 END, updatedAt DESC")
     suspend fun getUriSummariesBySourceUris(sourceUris: List<String>): List<BackupUriStatusSummary>
 
     @Query(
@@ -100,6 +102,14 @@ interface BackupDao {
 
     @Query("SELECT * FROM backup_items WHERE LOWER(displayName) = LOWER(:displayName) AND sizeBytes = :sizeBytes AND sizeBytes > 0 AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING') LIMIT 1")
     suspend fun findCompletedByNameAndSize(displayName: String, sizeBytes: Long): BackupItemEntity?
+
+    /** Beta.8: hash-only dedup — identical content already completed under any name/size metadata. */
+    @Query("SELECT * FROM backup_items WHERE sha256 = :sha256 AND sha256 != '' AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING') ORDER BY backedUpAt DESC, updatedAt DESC LIMIT 1")
+    suspend fun findCompletedByHashOnly(sha256: String): BackupItemEntity?
+
+    /** Beta.8: name-only completed match, used to trigger real-size/hash resolution when MediaStore size is stale. */
+    @Query("SELECT * FROM backup_items WHERE LOWER(displayName) = LOWER(:displayName) AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING') ORDER BY backedUpAt DESC, updatedAt DESC LIMIT 1")
+    suspend fun findCompletedByNameOnly(displayName: String): BackupItemEntity?
 
     @Query("SELECT * FROM backup_items WHERE LOWER(displayName) = LOWER(:displayName) AND sizeBytes = :sizeBytes AND sizeBytes > 0 AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING') ORDER BY backedUpAt DESC, updatedAt DESC")
     suspend fun findCompletedItemsByNameAndSize(displayName: String, sizeBytes: Long): List<BackupItemEntity>
