@@ -1471,4 +1471,57 @@ class BackgroundAutoBackupRegressionTest {
         assertTrue(log.logSizeBytes(context) > 0L)
         log.clear(context)
     }
+
+    @Test
+    fun `test 30 - targeted fast path enqueues item uri without delta and dedups repeat trigger`() = runBlocking {
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9601L,
+            displayName = "fast_path_9601.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 8192L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            generationAdded = 960L,
+            isPending = 0,
+            createDiskFile = true
+        )
+        val uri = Uri.parse("content://media/external/images/media/9601")
+        val queued = scanner.requestMediaScan(
+            source = ScanTriggerSource.CONTENT_OBSERVER,
+            changedUris = listOf(uri)
+        )
+        assertEquals(1, queued)
+        val item = db.backupDao().findAnyByUri(uri.toString())
+        assertNotNull(item)
+        // Jalur cepat tidak memajukan checkpoint delta.
+        val checkpoint = prefs.getMediaStoreCheckpoint("external_primary")
+        assertEquals(0L, checkpoint.lastMaxMediaId)
+        // Pemicu yang sama dalam jendela dedup tidak enqueue ulang.
+        val queuedAgain = scanner.requestMediaScan(
+            source = ScanTriggerSource.WORK_MANAGER,
+            changedUris = listOf(uri)
+        )
+        assertEquals(0, queuedAgain)
+        assertEquals(
+            1,
+            db.backupDao().getUriSummariesBySourceUris(listOf(uri.toString())).size
+        )
+    }
+
+    @Test
+    fun `test 31 - koleksi targeted refresh returns recent candidates without full scan`() = runBlocking {
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9602L,
+            displayName = "koleksi_recent_9602.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            generationAdded = 961L,
+            isPending = 0,
+            createDiskFile = true
+        )
+        val recent = scanner.queryRecentCollectionCandidates(limitPerCategory = 10)
+        assertTrue(
+            recent.any { it.uri.toString() == "content://media/external/images/media/9602" }
+        )
+    }
 }
