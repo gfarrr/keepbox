@@ -58,6 +58,10 @@ interface BackupDao {
     @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items")
     suspend fun getLightweightUriSummaries(): List<BackupUriStatusSummary>
 
+    /** Jalur cepat beta.7: ringkasan hanya untuk URI yang berubah (index sourceUri). */
+    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items WHERE sourceUri IN (:sourceUris)")
+    suspend fun getUriSummariesBySourceUris(sourceUris: List<String>): List<BackupUriStatusSummary>
+
     @Query(
         """
         SELECT sourceUri FROM backup_items
