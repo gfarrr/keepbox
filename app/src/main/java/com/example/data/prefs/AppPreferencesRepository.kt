@@ -202,8 +202,42 @@ data class BackupSettingsState(
 
 class AppPreferencesRepository(private val context: Context) {
 
+    // Cermin sinkron device-protected untuk dua saklar lifecycle: snapshot
+    // DataStore belum terhidrasi pada proses dingin (boot/START_STICKY) dan
+    // default-nya true, sehingga user yang mematikan auto/standby bisa
+    // "dihidupkan lagi" oleh jalur main-thread.
+    private val lifecycleMirror: android.content.SharedPreferences by lazy {
+        val appCtx = context.applicationContext
+        val storageCtx = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            appCtx.createDeviceProtectedStorageContext()
+        } else {
+            appCtx
+        }
+        storageCtx.getSharedPreferences("lifecycle_flags_mirror", Context.MODE_PRIVATE)
+    }
+
+    private fun readLifecycleMirror(): BackupSettingsState {
+        val prefs = runCatching { lifecycleMirror }.getOrNull() ?: return BackupSettingsState()
+        if (!prefs.contains("auto_backup_enabled") && !prefs.contains("standby_24x7_enabled")) {
+            return BackupSettingsState()
+        }
+        return BackupSettingsState(
+            autoBackupEnabled = prefs.getBoolean("auto_backup_enabled", true),
+            standby24x7Enabled = prefs.getBoolean("standby_24x7_enabled", true)
+        )
+    }
+
+    private fun writeLifecycleMirror(state: BackupSettingsState) {
+        runCatching {
+            lifecycleMirror.edit()
+                .putBoolean("auto_backup_enabled", state.autoBackupEnabled)
+                .putBoolean("standby_24x7_enabled", state.standby24x7Enabled)
+                .commit()
+        }
+    }
+
     @Volatile
-    private var latestCachedSnapshot: BackupSettingsState = BackupSettingsState()
+    private var latestCachedSnapshot: BackupSettingsState = readLifecycleMirror()
 
     private val hasHydratedSnapshot = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -286,6 +320,7 @@ class AppPreferencesRepository(private val context: Context) {
             mapPreferences(prefs).also {
                 latestCachedSnapshot = it
                 hasHydratedSnapshot.set(true)
+                writeLifecycleMirror(it)
             }
         }
         .distinctUntilChanged()
@@ -313,6 +348,7 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setAutoBackupEnabled(enabled: Boolean) {
         latestCachedSnapshot = latestCachedSnapshot.copy(autoBackupEnabled = enabled)
+        writeLifecycleMirror(latestCachedSnapshot)
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_BACKUP_ENABLED] = enabled
             latestCachedSnapshot = mapPreferences(prefs)
@@ -321,6 +357,7 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setStandby24x7Enabled(enabled: Boolean) {
         latestCachedSnapshot = latestCachedSnapshot.copy(standby24x7Enabled = enabled)
+        writeLifecycleMirror(latestCachedSnapshot)
         context.dataStore.edit { prefs ->
             prefs[Keys.STANDBY_24X7_ENABLED] = enabled
             latestCachedSnapshot = mapPreferences(prefs)
