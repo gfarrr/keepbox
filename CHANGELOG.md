@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.8 (Build 146)
+
+- **Dedup File Lama:** File lama yang sudah terbackup tidak lagi terkirim berulang; pengecekan isi file kini selalu berjalan untuk file kecil dan dedup mengenali konten identik dari hash-nya.
+- **Status Backup:** Status selesai kini menetap permanen setelah file terkirim ke Telegram, sehingga aplikasi tidak lagi membaca file yang sama sebagai belum terbackup.
+- **Scan Delta:** Checkpoint pemindaian kini maju per kategori, sehingga satu kategori besar tidak lagi menahan pemindaian kategori lain dan file lama tidak dipindai ulang terus-menerus.
+
 ### v1.3.11-beta.7 (Build 145)
 
 - **Deteksi Foto Cepat:** Foto dan screenshot baru kini langsung masuk antrean melalui jalur targeted per file, tanpa scan penuh, sehingga backup mulai jauh lebih cepat dan beban latar belakang berkurang.
