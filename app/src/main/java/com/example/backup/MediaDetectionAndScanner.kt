@@ -3096,16 +3096,10 @@ class MediaDetectionAndScanner(
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATE_MODIFIED
         )
-        // DATA/DATE_TAKEN hanya untuk scan koleksi/manual; delta checkpoint
-        // tidak membutuhkannya dan provider lebih ringan tanpa kolom itu.
-        if (checkpoint == null) {
-            projection.add(MediaStore.MediaColumns.DATA)
-        }
+        projection.add(MediaStore.MediaColumns.DATA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.IS_PENDING)
-            if (checkpoint == null) {
-                projection.add(MediaStore.MediaColumns.DATE_TAKEN)
-            }
+            projection.add(MediaStore.MediaColumns.DATE_TAKEN)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.MediaColumns.IS_TRASHED)
@@ -3305,12 +3299,18 @@ class MediaDetectionAndScanner(
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.DATA
+            MediaStore.MediaColumns.DATE_MODIFIED
         )
+        // DATA/DATE_TAKEN hanya untuk scan koleksi/manual; delta checkpoint
+        // tidak membutuhkannya dan provider lebih ringan tanpa kolom itu.
+        if (checkpoint == null) {
+            projection.add(MediaStore.MediaColumns.DATA)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.IS_PENDING)
-            projection.add(MediaStore.MediaColumns.DATE_TAKEN)
+            if (checkpoint == null) {
+                projection.add(MediaStore.MediaColumns.DATE_TAKEN)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.MediaColumns.IS_TRASHED)
