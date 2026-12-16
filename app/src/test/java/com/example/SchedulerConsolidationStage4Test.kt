@@ -426,8 +426,9 @@ class SchedulerConsolidationStage4Test {
             NetworkType.CONNECTED,
             BackupSyncWorker.resolveRequiredNetworkType(NetworkPolicyMode.WIFI_AND_CELLULAR)
         )
+        // Metered != transport: semua mode CONNECTED, kebijakan in-app memutuskan.
         assertEquals(
-            NetworkType.UNMETERED,
+            NetworkType.CONNECTED,
             BackupSyncWorker.resolveRequiredNetworkType(NetworkPolicyMode.WIFI_ONLY)
         )
 
@@ -468,8 +469,8 @@ class SchedulerConsolidationStage4Test {
         val uploadWorkInfo = wm.getWorkInfosForUniqueWork(BackupSyncWorker.WORK_PENDING_RECOVERY)
             .get(5, TimeUnit.SECONDS).first()
         assertEquals(
-            "Upload worker must require UNMETERED network when policy is WIFI_ONLY",
-            NetworkType.UNMETERED,
+            "Upload worker requires CONNECTED; in-app transport policy decides Wi-Fi/cellular",
+            NetworkType.CONNECTED,
             uploadWorkInfo.constraints.requiredNetworkType
         )
 

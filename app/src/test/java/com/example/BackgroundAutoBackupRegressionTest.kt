@@ -1087,7 +1087,7 @@ class BackgroundAutoBackupRegressionTest {
         )
         assertTrue(
             "One-time background schedule repair must be marked done",
-            repairPrefs.getBoolean("bg_schedule_repair_v3_done", false)
+            repairPrefs.getBoolean("bg_schedule_repair_v4_done", false)
         )
 
         // Watchdog terpicu (mis. setelah proses dibunuh OS): harus memasang ulang
@@ -1130,7 +1130,7 @@ class BackgroundAutoBackupRegressionTest {
     }
 
     @Test
-    fun `test 20 - persistent schedule registration cancels native recovery jobs while leaving legacy cleanup intact`() {
+    fun `test 20 - persistent schedule registration arms native recovery jobs while leaving legacy cleanup intact`() {
         MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
         assertTrue(
             "Pre-condition: native jobs scheduled before update",
@@ -1143,8 +1143,8 @@ class BackgroundAutoBackupRegressionTest {
             policyMode = NetworkPolicyMode.WIFI_AND_CELLULAR,
             triggerSource = "RegressionTestNativeJobsCancelled"
         )
-        assertFalse(
-            "Native persisted + content-trigger jobs must be cancelled",
+        assertTrue(
+            "Native persisted + content-trigger jobs must stay armed as independent revival path",
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
         assertEquals(30 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
@@ -1165,7 +1165,7 @@ class BackgroundAutoBackupRegressionTest {
     }
 
     @Test
-    fun `test 21 - boot receiver unconditionally enqueues scan and pending recovery and cancels native recovery jobs`() {
+    fun `test 21 - boot receiver unconditionally enqueues scan and pending recovery and arms native recovery jobs`() {
         MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
         val wm = WorkManager.getInstance(context)
         BootRecoveryReceiver().onReceive(
@@ -1184,7 +1184,10 @@ class BackgroundAutoBackupRegressionTest {
             "Boot recovery must enqueue pending recovery without runnable gate",
             pending.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
         )
-        assertFalse(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        assertTrue(
+            "Boot recovery must keep native recovery jobs armed",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
     }
 
     @Test
@@ -1311,14 +1314,14 @@ class BackgroundAutoBackupRegressionTest {
     }
 
     @Test
-    fun `test 25 - MediaTriggerJobService cancels native recovery jobs and PeriodicReconciliationWorker skips full SAF scan unless deepSweepDue or dirty`() = runBlocking<Unit> {
+    fun `test 25 - MediaTriggerJobService re-arms native recovery jobs and PeriodicReconciliationWorker skips full SAF scan unless deepSweepDue or dirty`() = runBlocking<Unit> {
         MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
         assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
 
         val jobService = Robolectric.buildService(MediaTriggerJobService::class.java).create().get()
         jobService.runNativeJobForTesting(MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER)
-        assertFalse(
-            "MediaTriggerJobService must cancel native recovery jobs instead of re-arming them",
+        assertTrue(
+            "MediaTriggerJobService must re-arm native recovery jobs after running",
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
 
@@ -1370,5 +1373,30 @@ class BackgroundAutoBackupRegressionTest {
         assertEquals(ListenableWorker.Result.success(), dirtyOnlyARes)
         assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
         assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
+    }
+
+    @Test
+    fun `test 26 - standby keep-alive follows preferences after process death and boot arms native jobs`() = runBlocking {
+        prefs.setAutoBackupEnabled(true)
+        prefs.setStandby24x7Enabled(true)
+        // Simulasikan proses baru setelah dibunuh OS: flag sesi in-memory hilang,
+        // tetapi preferensi standby tetap ON sehingga service harus tetap hidup.
+        BackupForegroundService.isStandbyWatchSessionRequested = false
+        assertTrue(
+            "Standby keep-alive must follow preferences, not the in-memory session flag",
+            BackupForegroundService.shouldKeepStandbyServiceAlive(context)
+        )
+
+        MediaTriggerJobService.cancelNativeRecoveryJobs(context)
+        assertFalse(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        BootRecoveryReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(
+            "BOOT_COMPLETED must re-arm native recovery jobs",
+            MediaTriggerJobService.hasNativeRecoveryJobs(context)
+        )
+        assertTrue(
+            "BOOT_COMPLETED must keep watchdog armed",
+            BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
+        )
     }
 }
