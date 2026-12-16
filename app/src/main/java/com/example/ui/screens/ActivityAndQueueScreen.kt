@@ -88,6 +88,9 @@ import com.example.ui.components.LiquidSegmentedBar
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.worker.BackupForegroundService
+import com.example.logging.BackgroundEventLog
+import com.example.worker.BootRecoveryReceiver
+import com.example.worker.MediaTriggerJobService
 import com.example.worker.SystemDiagnosticTracker
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -609,6 +612,94 @@ private fun SystemDiagnosticsTabContent(
                     onClick = onClearDiagnostics,
                     isPrimary = false,
                     testTag = "btn_clear_diagnostics"
+                )
+            }
+        }
+
+        // 0b. Log event latar belakang persisten (bertahan melewati kill)
+        item {
+            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                LiquidSectionHeader(
+                    icon = Icons.Default.Info,
+                    title = "Log Latar Belakang",
+                    subtitle = "Rekaman boot, watchdog, trigger, dan service — kirim file ini bila backup diam",
+                    iconTint = glass.accentCyan
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                val logSizeKb = remember { BackgroundEventLog.logSizeBytes(context) / 1024 }
+                val lastBoot = remember {
+                    BackgroundEventLog.lastEventTimestamp(context, listOf("BOOT_RECEIVED", "BOOT_RECOVERY"))
+                }
+                val lastWatchdog = remember {
+                    BackgroundEventLog.lastEventTimestamp(context, listOf("WATCHDOG_FIRED"))
+                }
+                val lastNative = remember {
+                    BackgroundEventLog.lastEventTimestamp(context, listOf("NATIVE_JOB_START"))
+                }
+                val lastScan = remember {
+                    BackgroundEventLog.lastEventTimestamp(context, listOf("SCAN_FINISH", "SCAN_COMPLETED"))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "• Ukuran log: $logSizeKb KB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                    Text(
+                        text = "• Boot terakhir: $lastBoot",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                    Text(
+                        text = "• Watchdog terakhir: $lastWatchdog",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                    Text(
+                        text = "• Job native terakhir: $lastNative",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                    Text(
+                        text = "• Scan terakhir: $lastScan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                    Text(
+                        text = "• Watchdog aktif: ${BootRecoveryReceiver.hasActiveWatchdogAlarm(context)}" +
+                            " • Job native terdaftar: ${MediaTriggerJobService.hasNativeRecoveryJobs(context)}" +
+                            " • Service foreground: ${BackupForegroundService.isServiceCurrentlyForeground}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                LiquidGlassButton(
+                    text = "Bagikan Log .txt",
+                    icon = Icons.AutoMirrored.Filled.Send,
+                    onClick = {
+                        runCatching {
+                            val file = BackgroundEventLog.exportCopy(context)
+                                ?: return@runCatching
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                file
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Telegram Auto Backup — Log Latar Belakang")
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(sendIntent, "Bagikan Log Latar Belakang")
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    isPrimary = true,
+                    testTag = "btn_share_bg_event_log"
                 )
             }
         }
