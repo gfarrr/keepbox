@@ -35,7 +35,8 @@ object BackgroundEventLog {
         "FILE_SKIPPED",
         "FILE_ENQUEUED",
         "SCAN_CONCURRENCY",
-        "ACTIVE_CONCURRENCY"
+        "ACTIVE_CONCURRENCY",
+        "SCHEDULER_DUPLICATE_PREVENTED"
     )
 
     fun shouldLogEvent(eventType: String): Boolean =
