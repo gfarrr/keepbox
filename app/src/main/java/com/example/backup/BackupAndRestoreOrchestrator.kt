@@ -771,8 +771,7 @@ class BackupAndRestoreOrchestrator(
                     ) {
                         BackupForegroundService.enterStandbyMonitoringMode(context)
                     } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
-                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-                        nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                        BackupForegroundService.cancelStandbyNotificationIfStandbyOff(context)
                     }
                 }
                 if (!forceUpdate || activeCount == 0) {
@@ -2398,8 +2397,7 @@ class BackupAndRestoreOrchestrator(
                         ) {
                             BackupForegroundService.enterStandbyMonitoringMode(context)
                         } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
-                            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-                            nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                            BackupForegroundService.cancelStandbyNotificationIfStandbyOff(context)
                         }
                     }
                 }
@@ -2414,8 +2412,7 @@ class BackupAndRestoreOrchestrator(
                     BackupForegroundService.enterStandbyMonitoringMode(context)
                 } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
                     runCatching {
-                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-                        nm?.cancel(BackupForegroundService.NOTIFICATION_ID)
+                        BackupForegroundService.cancelStandbyNotificationIfStandbyOff(context)
                     }
                 }
             }

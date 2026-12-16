@@ -693,6 +693,11 @@ class MediaDetectionAndScanner(
         scope.launch {
             runCatching {
                 val folders = dao.getEnabledMonitoredFolders()
+                // Ingat tree URI agar trigger native SAF bisa dipasang
+                // saat proses dingin/mati.
+                com.example.worker.MediaTriggerJobService.rememberSafTreeUris(
+                    context, folders.map { it.treeUri }
+                )
                 for (folder in folders) {
                     if (registeredSafObserverUris.add(folder.treeUri)) {
                         runCatching {
