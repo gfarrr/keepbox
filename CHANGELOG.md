@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.6 (Build 144)
+
+- **Notifikasi Siaga:** Tabrakan ID notifikasi antara layanan siaga dan worker diperbaiki, sehingga notifikasi siaga tidak lagi hilang sendiri.
+- **Pemulihan Latar Belakang:** Pemicu foto dan folder terpantau kini terpasang bergantian sebagai jalur bangun cadangan, watchdog dipersingkat menjadi 15 menit, dan jadwal diperbaiki ulang setiap rilis.
+- **Log Diagnostik:** Aktivitas latar belakang kini terekam dalam log persisten yang dapat dibagikan dari tab Diagnostik untuk menelusuri penyebab backup diam.
+
 ### v1.3.11-beta.5 (Build 143)
 
 - **Recovery Latar Belakang:** Job pemulihan native dan pemicu media kembali aktif sebagai jalur independen dari WorkManager, dan Mode Siaga 24/7 kini menyala kembali setelah perangkat restart tanpa membuka aplikasi.
