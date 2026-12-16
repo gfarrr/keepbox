@@ -410,7 +410,7 @@ class MediaDetectionAndScanner(
                 val lowerMime = cand.mimeType.lowercase()
                 val isPhotoOrVideo = lowerMime.startsWith("image/") || lowerMime.startsWith("video/")
                 if (isPhotoOrVideo && cand.displayName.isNotBlank() && !cand.isFromSafFolder) {
-                    val key = cand.displayName.trim().lowercase()
+                    val key = "${cand.displayName.trim().lowercase()}:${cand.sizeBytes}"
                     mediaGroupsByName.getOrPut(key) { mutableListOf() }.add(cand)
                 } else {
                     result.add(cand)
@@ -1666,7 +1666,8 @@ class MediaDetectionAndScanner(
         if (raw in skipUris) return true
         val lastSeg = uri.lastPathSegment
         if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() }) {
-            if ("media_id:$lastSeg" in skipUris) return true
+            val collectionKey = uri.pathSegments.dropLast(1).joinToString("/")
+            if ("media_id:${uri.authority}:$collectionKey:$lastSeg" in skipUris) return true
         }
         return false
     }
@@ -1676,7 +1677,8 @@ class MediaDetectionAndScanner(
         uriSummaryMap[raw]?.let { return it }
         val lastSeg = uri.lastPathSegment
         if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() }) {
-            return uriSummaryMap["media_id:$lastSeg"]
+            val collectionKey = uri.pathSegments.dropLast(1).joinToString("/")
+            return uriSummaryMap["media_id:${uri.authority}:$collectionKey:$lastSeg"]
         }
         return null
     }
@@ -1709,9 +1711,11 @@ class MediaDetectionAndScanner(
                         val parsed = runCatching { Uri.parse(s.sourceUri) }.getOrNull()
                         val lastSeg = parsed?.lastPathSegment
                         if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() } && parsed.authority == "media") {
-                            val existingById = map["media_id:$lastSeg"]
+                            val collectionKey = parsed.pathSegments.dropLast(1).joinToString("/")
+                            val mediaIdKey = "media_id:${parsed.authority}:$collectionKey:$lastSeg"
+                            val existingById = map[mediaIdKey]
                             if (existingById == null || s.sizeBytes >= existingById.sizeBytes) {
-                                map["media_id:$lastSeg"] = s
+                                map[mediaIdKey] = s
                             }
                         }
                     }

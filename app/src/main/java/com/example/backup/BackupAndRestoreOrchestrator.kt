@@ -1499,33 +1499,9 @@ class BackupAndRestoreOrchestrator(
                 }
             }
 
-            // 4. Deduplikasi foto/video kamera dengan nama sama namun ukuran berbeda:
-            // Prioritaskan item yang sudah COMPLETED / RESTORED lebih dulu agar cadangan dan backup_parts tidak pernah terhapus!
-            val remainingCameraMedia = allItems.filter {
-                it.id !in idsToDelete &&
-                    !it.allowDuplicateOverride &&
-                    (it.category == BackupCategory.PHOTO.name || it.category == BackupCategory.VIDEO.name) &&
-                    it.displayName.isNotBlank() &&
-                    it.sizeBytes > 0L
-            }
-            val byMediaNameOnly = remainingCameraMedia.groupBy { it.displayName.trim().lowercase() }
-            val resolutionComparator = compareByDescending<BackupItemEntity> { deduplicationRank(it) }
-                .thenByDescending { it.sizeBytes }
-                .thenByDescending { it.uploadedParts }
-                .thenBy { it.createdAt }
-            for ((_, group) in byMediaNameOnly) {
-                if (group.size > 1) {
-                    val sorted = group.sortedWith(resolutionComparator)
-                    val winner = sorted.first()
-                    val winnerCompleted = deduplicationRank(winner) >= 90
-                    for (dup in sorted.drop(1)) {
-                        val dupCompleted = deduplicationRank(dup) >= 90
-                        if (!activeItemJobs.containsKey(dup.id) && (!dupCompleted || winnerCompleted)) {
-                            idsToDelete.add(dup.id)
-                        }
-                    }
-                }
-            }
+            // Langkah lama "dedup nama saja" dihapus: foto berbeda bisa
+            // bernama sama (counter kamera reset) dan baris QUEUED baru
+            // terhapus oleh COMPLETED lama bernama sama, loop tanpa upload.
 
             if (idsToDelete.isNotEmpty()) {
                 // Pastikan tidak menghapus item yang masih menyimpan backup_parts apabila tidak ada pengganti completed yang memiliki parts
@@ -2483,6 +2459,7 @@ class BackupAndRestoreOrchestrator(
         dao.upsertItem(
             item.copy(
                 status = JobStatus.QUEUED.name,
+                retryCount = 0,
                 lastError = null,
                 errorPermanent = false,
                 nextRetryAt = null,
@@ -2674,6 +2651,21 @@ class BackupAndRestoreOrchestrator(
         val allPartsAlreadyOnTelegram = item.totalParts > 0 &&
             existingSavedParts.count { it.telegramFileId.isNotBlank() && it.partSizeBytes > 0L } >= item.totalParts
         if (!allPartsAlreadyOnTelegram && !isOriginalLocalFilePresent(item)) {
+            // Sumber tidak terbaca bisa sesaat (provider/SD belum siap
+            // setelah restart): coba lagi terjadwal sebelum permanen.
+            if (item.retryCount < 3) {
+                dao.upsertItem(
+                    item.copy(
+                        status = JobStatus.RETRY_WAIT.name,
+                        retryCount = item.retryCount + 1,
+                        nextRetryAt = System.currentTimeMillis() + 60 * 60_000L,
+                        lastError = "File sumber belum terbaca; dicoba lagi otomatis.",
+                        errorPermanent = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                return@withContext
+            }
             if (item.uploadedParts == 0) {
                 dao.deletePartsForItem(itemId)
             }
