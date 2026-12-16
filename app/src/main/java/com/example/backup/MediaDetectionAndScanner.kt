@@ -898,7 +898,12 @@ class MediaDetectionAndScanner(
             }.getOrDefault(emptyList())
             val summaryMap = HashMap<String, BackupUriStatusSummary>(summaries.size * 2)
             for (summary in summaries) {
-                summaryMap[summary.sourceUri] = summary
+                val existingMini = summaryMap[summary.sourceUri]
+                if (existingMini == null ||
+                    summaryStatusRank(summary.status) > summaryStatusRank(existingMini.status)
+                ) {
+                    summaryMap[summary.sourceUri] = summary
+                }
                 val parsed = runCatching { Uri.parse(summary.sourceUri) }.getOrNull()
                 val lastSeg = parsed?.lastPathSegment
                 if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() } && parsed.authority == "media") {
@@ -1787,19 +1792,10 @@ class MediaDetectionAndScanner(
             }
             val existing = findUriSummary(candidate.uri, uriSummaryMap)
             if (existing != null) {
-                if (existing.status == JobStatus.NOT_BACKED_UP.name || existing.status == JobStatus.DISCOVERED.name) {
-                    dao.updateStatus(
-                        id = existing.id,
-                        status = JobStatus.QUEUED.name,
-                        lastError = null,
-                        permanent = false
-                    )
-                    dbLookups++
-                    newlyQueued++
-                    com.example.worker.SystemDiagnosticTracker.totalFilesEnqueued++
-                    orchestrator.triggerQueueProcessing(isManualTrigger = false)
-                    continue
-                } else if (isAlreadyBackedUpAndUnchanged(existing, candidate.sizeBytes)) {
+                // Beta.8: NOT_BACKED_UP/DISCOVERED tidak lagi di-flip langsung
+                // ke QUEUED (melewati dedup hash/nama orchestrator = loop
+                // re-backup). Jatuh ke inspectAndEnqueueUri di bawah.
+                if (isAlreadyBackedUpAndUnchanged(existing, candidate.sizeBytes)) {
                     addKnownDuplicateBounded(uriStr)
                     recordSkippedFile(uriStr, candidate.displayName, "ALREADY_BACKED_UP")
                     continue
@@ -1859,6 +1855,8 @@ class MediaDetectionAndScanner(
         }
 
         if (newlyQueued > 0) {
+            // Beta.8: cache ringkasan basi setelah enqueue batch berat.
+            invalidateSummaryMapCache()
             orchestrator.triggerQueueProcessing(isManualTrigger = false)
         }
         return EnqueueBatchMetrics(newlyQueued, dbLookups)
@@ -1874,6 +1872,16 @@ class MediaDetectionAndScanner(
             if ("media_id:${uri.authority}:$collectionKey:$lastSeg" in skipUris) return true
         }
         return false
+    }
+
+    private fun summaryStatusRank(status: String): Int = when (status) {
+        JobStatus.COMPLETED.name, JobStatus.RESTORED.name, JobStatus.RESTORING.name,
+        JobStatus.DOWNLOADING.name, JobStatus.ASSEMBLING.name -> 3
+        JobStatus.QUEUED.name, JobStatus.WAITING.name, JobStatus.UPLOADING.name,
+        JobStatus.VERIFYING.name, JobStatus.PARTIAL.name, JobStatus.PAUSED.name,
+        JobStatus.WAITING_NETWORK.name, JobStatus.RETRY_WAIT.name -> 2
+        JobStatus.NOT_BACKED_UP.name, JobStatus.DISCOVERED.name -> 1
+        else -> 0
     }
 
     private fun findUriSummary(uri: Uri, uriSummaryMap: Map<String, BackupUriStatusSummary>): BackupUriStatusSummary? {
@@ -1927,14 +1935,24 @@ class MediaDetectionAndScanner(
                 val map = HashMap<String, BackupUriStatusSummary>(summaries.size * 2)
                 for (s in summaries) {
                     if (s.sourceUri.isNotBlank()) {
-                        map[s.sourceUri] = s
+                        // Beta.8: COMPLETED menang atas NOT_BACKED_UP untuk URI sama.
+                        val existingForUri = map[s.sourceUri]
+                        if (existingForUri == null ||
+                            summaryStatusRank(s.status) > summaryStatusRank(existingForUri.status)
+                        ) {
+                            map[s.sourceUri] = s
+                        }
                         val parsed = runCatching { Uri.parse(s.sourceUri) }.getOrNull()
                         val lastSeg = parsed?.lastPathSegment
                         if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() } && parsed.authority == "media") {
                             val collectionKey = parsed.pathSegments.dropLast(1).joinToString("/")
                             val mediaIdKey = "media_id:${parsed.authority}:$collectionKey:$lastSeg"
                             val existingById = map[mediaIdKey]
-                            if (existingById == null || s.sizeBytes >= existingById.sizeBytes) {
+                            if (existingById == null ||
+                                summaryStatusRank(s.status) > summaryStatusRank(existingById.status) ||
+                                (summaryStatusRank(s.status) == summaryStatusRank(existingById.status) &&
+                                    s.sizeBytes >= existingById.sizeBytes)
+                            ) {
                                 map[mediaIdKey] = s
                             }
                         }
@@ -2715,61 +2733,56 @@ class MediaDetectionAndScanner(
         var totalSkippedKnown = 0
         val updatedCheckpoints = mutableListOf<MediaStoreVolumeCheckpoint>()
 
+        // Beta.8: checkpoint PER KATEGORI (kunci "$volName#$kategori").
+        // Sebelumnya satu watermark bersama: satu kategori terpotong limit
+        // membekukan semua kategori, jendela delta sama dipindai ulang tiap
+        // pemicu. Kini kategori selesai maju; kategori terpotong tetap di
+        // watermark-nya sendiri dan ter-paging pada putaran berikut.
         suspend fun scanSingleVolumeWithOwnCheckpoint(
             volName: String,
             isPrimaryDefault: Boolean
-        ): MediaStoreVolumeCheckpoint {
+        ): List<MediaStoreVolumeCheckpoint> {
             val currentVersion = getMediaStoreVolumeVersionSafe(volName)
             val currentVolumeGeneration = getMediaStoreCurrentGenerationSafe(volName)
-            var savedCheckpoint = preferences.getMediaStoreCheckpoint(volName)
+            val legacyCheckpoint = preferences.getMediaStoreCheckpoint(volName)
+            val resultCheckpoints = mutableListOf<MediaStoreVolumeCheckpoint>()
 
-            val versionChanged = savedCheckpoint.mediaStoreVersion.isNotBlank() &&
-                currentVersion.isNotBlank() &&
-                savedCheckpoint.mediaStoreVersion != currentVersion
-            val generationReset = savedCheckpoint.lastGenerationAdded > 0L &&
-                currentVolumeGeneration > 0L &&
-                currentVolumeGeneration < savedCheckpoint.lastGenerationAdded
-
-            if (versionChanged || generationReset) {
-                val resetReason = if (versionChanged) {
-                    "MediaStore[$volName] version berubah (${savedCheckpoint.mediaStoreVersion} -> $currentVersion)"
-                } else {
-                    "MediaStore[$volName] generation reset (${savedCheckpoint.lastGenerationAdded} -> $currentVolumeGeneration)"
+            suspend fun runCategory(categoryKey: String, collectionUri: Uri, fallbackMime: String) {
+                val checkpointKey = "$volName#$categoryKey"
+                var savedCheckpoint = preferences.getMediaStoreCheckpoint(checkpointKey)
+                // Migrasi: kategori belum punya checkpoint, warisi watermark volume lama.
+                if (!savedCheckpoint.initialBaselineEstablished &&
+                    savedCheckpoint.lastMaxMediaId == 0L &&
+                    legacyCheckpoint.initialBaselineEstablished
+                ) {
+                    savedCheckpoint = legacyCheckpoint.copy(volumeName = checkpointKey)
                 }
-                preferences.resetMediaStoreCheckpoint(volName)
-                savedCheckpoint = MediaStoreVolumeCheckpoint(volumeName = volName)
-                com.example.worker.SystemDiagnosticTracker.record(
-                    context,
-                    eventType = "MEDIASTORE_VERSION_RESET",
-                    componentName = "MediaScanner",
-                    status = "CHECKPOINT_RESET",
-                    details = "$resetReason. Checkpoint di-reset otomatis untuk rekonsiliasi penuh aman."
-                )
-                logger.log("INFO", "BACKUP", "Reset Checkpoint MediaStore", resetReason)
-            }
-
-            val useIncrementalCheckpoint = !forceFullScan &&
-                !versionChanged &&
-                !generationReset &&
-                savedCheckpoint.initialBaselineEstablished &&
-                minDateMillisOverride <= 0L
-
-            val effectiveMaxPages = if (versionChanged || generationReset || !savedCheckpoint.initialBaselineEstablished || forceFullScan) {
-                maxOf(maxPagesPerCategory, 20)
-            } else {
-                maxPagesPerCategory.coerceAtLeast(5)
-            }
-            val pageSize = 100
-            val maxCandidatesPerCategory = effectiveMaxPages * pageSize
-
-            var maxGenAdded = savedCheckpoint.lastGenerationAdded
-            var maxGenModified = savedCheckpoint.lastGenerationModified
-            var maxDateAddedSec = savedCheckpoint.lastDateAddedSec
-            var maxDateModifiedSec = savedCheckpoint.lastDateModifiedSec
-            var maxMediaId = savedCheckpoint.lastMaxMediaId
-            var anyCategoryTruncated = false
-
-            suspend fun runCategory(collectionUri: Uri, fallbackMime: String) {
+                val versionChanged = savedCheckpoint.mediaStoreVersion.isNotBlank() &&
+                    currentVersion.isNotBlank() &&
+                    savedCheckpoint.mediaStoreVersion != currentVersion
+                val generationReset = savedCheckpoint.lastGenerationAdded > 0L &&
+                    currentVolumeGeneration > 0L &&
+                    currentVolumeGeneration < savedCheckpoint.lastGenerationAdded
+                if (versionChanged || generationReset) {
+                    preferences.resetMediaStoreCheckpoint(checkpointKey)
+                    savedCheckpoint = MediaStoreVolumeCheckpoint(volumeName = checkpointKey)
+                    logger.log(
+                        "INFO", "BACKUP", "Reset Checkpoint MediaStore",
+                        "MediaStore[$checkpointKey] version/generation berubah, checkpoint kategori di-reset."
+                    )
+                }
+                val useIncrementalCheckpoint = !forceFullScan &&
+                    !versionChanged && !generationReset &&
+                    savedCheckpoint.initialBaselineEstablished &&
+                    minDateMillisOverride <= 0L
+                val effectiveMaxPages = if (versionChanged || generationReset ||
+                    !savedCheckpoint.initialBaselineEstablished || forceFullScan
+                ) {
+                    maxOf(maxPagesPerCategory, 20)
+                } else {
+                    maxPagesPerCategory.coerceAtLeast(5)
+                }
+                val maxCandidatesPerCategory = effectiveMaxPages * 100
                 val catOut = queryMediaStoreUriWithMetrics(
                     collectionUri = collectionUri,
                     fallbackMime = fallbackMime,
@@ -2783,80 +2796,84 @@ class MediaDetectionAndScanner(
                 allNewCandidates.addAll(catOut.candidates)
                 totalRowsExamined += catOut.rowsExamined
                 totalSkippedKnown += catOut.skippedKnown
-                if (catOut.maxGenerationAdded > maxGenAdded) maxGenAdded = catOut.maxGenerationAdded
-                if (catOut.maxGenerationModified > maxGenModified) maxGenModified = catOut.maxGenerationModified
-                if (catOut.maxDateAddedSec > maxDateAddedSec) maxDateAddedSec = catOut.maxDateAddedSec
-                if (catOut.maxDateModifiedSec > maxDateModifiedSec) maxDateModifiedSec = catOut.maxDateModifiedSec
-                if (catOut.maxMediaId > maxMediaId) maxMediaId = catOut.maxMediaId
-                if (catOut.truncatedByLimit) anyCategoryTruncated = true
+                val maxGenAdded = maxOf(savedCheckpoint.lastGenerationAdded, catOut.maxGenerationAdded)
+                val maxGenModified = maxOf(savedCheckpoint.lastGenerationModified, catOut.maxGenerationModified)
+                val maxDateAddedSec = maxOf(savedCheckpoint.lastDateAddedSec, catOut.maxDateAddedSec)
+                val maxDateModifiedSec = maxOf(savedCheckpoint.lastDateModifiedSec, catOut.maxDateModifiedSec)
+                val maxMediaId = maxOf(savedCheckpoint.lastMaxMediaId, catOut.maxMediaId)
+                val hasTopWatermark = maxMediaId > 0L || maxGenAdded > 0L || maxDateAddedSec > 0L
+                // Hanya kategori ini yang membeku bila terpotong; kategori lain maju.
+                val advanceWatermark = !catOut.truncatedByLimit
+                resultCheckpoints.add(
+                    MediaStoreVolumeCheckpoint(
+                        volumeName = checkpointKey,
+                        mediaStoreVersion = currentVersion.ifBlank { savedCheckpoint.mediaStoreVersion },
+                        lastGenerationAdded = if (advanceWatermark) maxGenAdded else savedCheckpoint.lastGenerationAdded,
+                        lastGenerationModified = if (advanceWatermark) maxGenModified else savedCheckpoint.lastGenerationModified,
+                        lastDateAddedSec = if (advanceWatermark) maxDateAddedSec else savedCheckpoint.lastDateAddedSec,
+                        lastDateModifiedSec = if (advanceWatermark) maxDateModifiedSec else savedCheckpoint.lastDateModifiedSec,
+                        lastMaxMediaId = if (advanceWatermark) maxMediaId else savedCheckpoint.lastMaxMediaId,
+                        initialBaselineEstablished = when {
+                            savedCheckpoint.initialBaselineEstablished -> true
+                            minDateMillisOverride > 0L && !hasTopWatermark -> false
+                            catOut.truncatedByLimit && !hasTopWatermark -> false
+                            else -> true
+                        }
+                    )
+                )
             }
 
             if (isPrimaryDefault) {
-                if (backupPhotos) {
-                    runCategory(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/jpeg")
-                }
-                if (backupVideos) {
-                    runCategory(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/mp4")
-                }
+                if (backupPhotos) runCategory("images", MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/jpeg")
+                if (backupVideos) runCategory("video", MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/mp4")
                 if (backupDocuments) {
-                    runCategory(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio/mpeg")
+                    runCategory("audio", MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio/mpeg")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCategory(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "application/octet-stream")
+                        runCategory("downloads", MediaStore.Downloads.EXTERNAL_CONTENT_URI, "application/octet-stream")
                     }
-                    runCategory(MediaStore.Files.getContentUri("external"), "application/octet-stream")
+                    runCategory("files", MediaStore.Files.getContentUri("external"), "application/octet-stream")
                 }
             } else {
-                if (backupPhotos) {
-                    runCategory(MediaStore.Images.Media.getContentUri(volName), "image/jpeg")
-                }
-                if (backupVideos) {
-                    runCategory(MediaStore.Video.Media.getContentUri(volName), "video/mp4")
-                }
+                if (backupPhotos) runCategory("images", MediaStore.Images.Media.getContentUri(volName), "image/jpeg")
+                if (backupVideos) runCategory("video", MediaStore.Video.Media.getContentUri(volName), "video/mp4")
                 if (backupDocuments) {
-                    runCategory(MediaStore.Audio.Media.getContentUri(volName), "audio/mpeg")
+                    runCategory("audio", MediaStore.Audio.Media.getContentUri(volName), "audio/mpeg")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCategory(MediaStore.Downloads.getContentUri(volName), "application/octet-stream")
+                        runCategory("downloads", MediaStore.Downloads.getContentUri(volName), "application/octet-stream")
                     }
-                    runCategory(MediaStore.Files.getContentUri(volName), "application/octet-stream")
+                    runCategory("files", MediaStore.Files.getContentUri(volName), "application/octet-stream")
                 }
             }
-
-            // Jangan melompatkan lastGenerationAdded ke currentVolumeGeneration tanpa baris terkomit,
-            // karena pada Android 11+ baris IS_PENDING=1 milik aplikasi lain tersembunyi dari query()
-            // sehingga lompatan checkpoint berisiko melewati file baru yang belum selesai ditulis.
-            val hasTopWatermark = maxMediaId > 0L || maxGenAdded > 0L || maxDateAddedSec > 0L
-            // Bila ada kategori terpotong limit, watermark tidak dimajukan:
-            // baris tertua di luar limit tidak boleh terlewat permanen.
-            // Kandidat yang sudah masuk antrean ter-dedup pada putaran berikut.
-            val advanceWatermark = !anyCategoryTruncated
-            return MediaStoreVolumeCheckpoint(
-                volumeName = volName,
-                mediaStoreVersion = currentVersion.ifBlank { savedCheckpoint.mediaStoreVersion },
-                lastGenerationAdded = if (advanceWatermark) maxGenAdded else savedCheckpoint.lastGenerationAdded,
-                lastGenerationModified = if (advanceWatermark) maxGenModified else savedCheckpoint.lastGenerationModified,
-                lastDateAddedSec = if (advanceWatermark) maxDateAddedSec else savedCheckpoint.lastDateAddedSec,
-                lastDateModifiedSec = if (advanceWatermark) maxDateModifiedSec else savedCheckpoint.lastDateModifiedSec,
-                lastMaxMediaId = if (advanceWatermark) maxMediaId else savedCheckpoint.lastMaxMediaId,
-                initialBaselineEstablished = when {
-                    savedCheckpoint.initialBaselineEstablished -> true
-                    minDateMillisOverride > 0L && !hasTopWatermark -> false
-                    anyCategoryTruncated && !hasTopWatermark -> false
-                    else -> true
-                }
-            )
+            // Agregat volume lama untuk diagnostik/kompatibilitas: nilai
+            // konservatif (min id/generation, max tanggal) dari kategori.
+            if (resultCheckpoints.isNotEmpty()) {
+                resultCheckpoints.add(
+                    MediaStoreVolumeCheckpoint(
+                        volumeName = volName,
+                        mediaStoreVersion = currentVersion.ifBlank { legacyCheckpoint.mediaStoreVersion },
+                        lastGenerationAdded = resultCheckpoints.minOf { it.lastGenerationAdded },
+                        lastGenerationModified = resultCheckpoints.minOf { it.lastGenerationModified },
+                        lastDateAddedSec = resultCheckpoints.maxOf { it.lastDateAddedSec },
+                        lastDateModifiedSec = resultCheckpoints.maxOf { it.lastDateModifiedSec },
+                        lastMaxMediaId = resultCheckpoints.minOf { it.lastMaxMediaId },
+                        initialBaselineEstablished = resultCheckpoints.all { it.initialBaselineEstablished }
+                    )
+                )
+            }
+            return resultCheckpoints
         }
 
-        val primaryCheckpoint = scanSingleVolumeWithOwnCheckpoint(
+        val primaryCheckpoints = scanSingleVolumeWithOwnCheckpoint(
             volName = volumeName,
             isPrimaryDefault = true
         )
-        updatedCheckpoints.add(primaryCheckpoint)
+        updatedCheckpoints.addAll(primaryCheckpoints)
+        val primaryCheckpoint = primaryCheckpoints.firstOrNull()
 
-        // Sertakan juga volume eksternal sekunder (mis. kartu MicroSD) dengan checkpoint independen per volume
         val secondaryVolumes = resolveSecondaryExternalVolumeNames()
         for (secVol in secondaryVolumes) {
             if (!secVol.equals(volumeName, ignoreCase = true)) {
-                updatedCheckpoints.add(
+                updatedCheckpoints.addAll(
                     scanSingleVolumeWithOwnCheckpoint(
                         volName = secVol,
                         isPrimaryDefault = false
@@ -3301,11 +3318,10 @@ class MediaDetectionAndScanner(
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATE_MODIFIED
         )
-        // DATA/DATE_TAKEN hanya untuk scan koleksi/manual; delta checkpoint
-        // tidak membutuhkannya dan provider lebih ringan tanpa kolom itu.
-        if (checkpoint == null) {
-            projection.add(MediaStore.MediaColumns.DATA)
-        }
+        // Beta.8: DATA selalu diambil agar ukuran kandidat memakai panjang
+        // file asli di disk; tanpa itu ukuran delta bisa basi dan dedup
+        // nama+ukuran meleset (loop re-backup file lama).
+        projection.add(MediaStore.MediaColumns.DATA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.IS_PENDING)
             if (checkpoint == null) {

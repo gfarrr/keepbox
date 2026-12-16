@@ -1150,20 +1150,36 @@ class BackupAndRestoreOrchestrator(
                 4L * 1024L * 1024L
             }
 
-            // Beta.7: SHA-256 eager hanya bila ada kecocokan nama+ukuran yang
-            // perlu dibedakan. Screenshot/foto baru tanpa kembaran tidak lagi
-            // membayar hash seluruh file sebelum masuk antrean.
-            val hasNameSizeMatch = !allowDuplicateOverride &&
-                descriptor.preservedFileName.isNotBlank() && metadataResolvedSize > 0L &&
+            // Beta.8: hash eager TANPA syarat untuk file kecil. Beta.7 hanya
+            // hash bila nama+ukuran sudah cocok — melingkar: ukuran MediaStore
+            // basi -> tidak cocok -> tidak hash -> dedup meleset -> upload ulang
+            // -> baris COMPLETED baru terhapus dedup -> loop tanpa akhir.
+            // File besar: bila ada kecocokan nama saja, ambil ukuran asli murah
+            // (AFD/stat) sebelum dedup agar finalSize bukan ukuran basi.
+            val hasNameOnlyMatch = !allowDuplicateOverride &&
+                descriptor.preservedFileName.isNotBlank() && metadataResolvedSize > maxEagerHashBytes &&
                 runCatching {
-                    dao.findCompletedByNameAndSize(descriptor.preservedFileName, metadataResolvedSize) != null ||
-                        dao.findActiveOrPendingByNameAndSize(descriptor.preservedFileName, metadataResolvedSize) != null
+                    dao.findCompletedByNameOnly(descriptor.preservedFileName) != null
                 }.getOrDefault(false)
+            val realSizeForLarge: Long = if (hasNameOnlyMatch) {
+                val afd = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                }.getOrNull()
+                val stat = if (afd != null && afd > 0L) afd else runCatching {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+                }.getOrNull()
+                val fileLen = if (stat != null && stat > 0L) stat else runCatching {
+                    if (uri.scheme == "file") uri.path?.let { File(it).length() } else null
+                }.getOrNull()
+                fileLen?.takeIf { it > 0L } ?: metadataResolvedSize
+            } else {
+                metadataResolvedSize
+            }
 
             var resolvedSha256 = ""
             val finalSize: Long = when {
                 metadataResolvedSize > 0L -> {
-                    if (hasNameSizeMatch && metadataResolvedSize in 1L..maxEagerHashBytes) {
+                    if (!allowDuplicateOverride && metadataResolvedSize in 1L..maxEagerHashBytes) {
                         val streamedPair = runCatching { IntegrityChecker.computeSha256AndSize(context, uri) }.getOrNull()
                         if (streamedPair != null) {
                             resolvedSha256 = streamedPair.first
@@ -1172,7 +1188,7 @@ class BackupAndRestoreOrchestrator(
                             metadataResolvedSize
                         }
                     } else {
-                        metadataResolvedSize
+                        realSizeForLarge
                     }
                 }
                 metadataResolvedSize == 0L -> 0L
@@ -1286,7 +1302,8 @@ class BackupAndRestoreOrchestrator(
 
                 var reusableActiveDuplicate: BackupItemEntity? = null
                 if (!allowDuplicateOverride) {
-                    val completedDuplicate = (if (sha256.isNotBlank()) dao.findCompletedDuplicate(sha256, finalSize) else null)
+                    val completedDuplicate = (if (sha256.isNotBlank()) dao.findCompletedByHashOnly(sha256) else null)
+                        ?: (if (sha256.isNotBlank()) dao.findCompletedDuplicate(sha256, finalSize) else null)
                         ?: if (descriptor.preservedFileName.isNotBlank() && finalSize > 0L) {
                             dao.findCompletedByNameAndSize(descriptor.preservedFileName, finalSize)
                         } else null
@@ -1472,11 +1489,19 @@ class BackupAndRestoreOrchestrator(
                 .filter { !it.allowDuplicateOverride && it.sourceUri.isNotBlank() }
                 .groupBy { it.sourceUri }
 
+            // Beta.8 tombstone: baris COMPLETED/RESTORED/RESTORING tidak pernah
+            // dihapus dedup. Menghapusnya membuat file terbaca "belum backup"
+            // lagi dan dikirim ulang tanpa akhir.
+            fun isCompletedLike(item: BackupItemEntity): Boolean =
+                item.status == JobStatus.COMPLETED.name ||
+                    item.status == JobStatus.RESTORED.name ||
+                    item.status == JobStatus.RESTORING.name
+
             for ((_, group) in byUri) {
                 if (group.size > 1) {
                     val sorted = group.sortedWith(comparator)
                     for (dup in sorted.drop(1)) {
-                        if (!activeItemJobs.containsKey(dup.id)) {
+                        if (!activeItemJobs.containsKey(dup.id) && !isCompletedLike(dup)) {
                             idsToDelete.add(dup.id)
                         }
                     }
@@ -1491,7 +1516,7 @@ class BackupAndRestoreOrchestrator(
                 if (group.size > 1) {
                     val sorted = group.sortedWith(comparator)
                     for (dup in sorted.drop(1)) {
-                        if (!activeItemJobs.containsKey(dup.id)) {
+                        if (!activeItemJobs.containsKey(dup.id) && !isCompletedLike(dup)) {
                             idsToDelete.add(dup.id)
                         }
                     }
@@ -1508,7 +1533,7 @@ class BackupAndRestoreOrchestrator(
                 if (group.size > 1) {
                     val sorted = group.sortedWith(comparator)
                     for (dup in sorted.drop(1)) {
-                        if (!activeItemJobs.containsKey(dup.id)) {
+                        if (!activeItemJobs.containsKey(dup.id) && !isCompletedLike(dup)) {
                             idsToDelete.add(dup.id)
                         }
                     }
