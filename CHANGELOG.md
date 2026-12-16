@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.7 (Build 145)
+
+- **Deteksi Foto Cepat:** Foto dan screenshot baru kini langsung masuk antrean melalui jalur targeted per file, tanpa scan penuh, sehingga backup mulai jauh lebih cepat dan beban latar belakang berkurang.
+- **Scan Lebih Ringan:** Pemindaian berulang dari banyak pemicu digabungkan, query database dibatasi pada file yang berubah, dan pendaftaran jadwal tidak lagi berulang tanpa perlu.
+- **Koleksi Responsif:** Screenshot baru dan perubahan status tampil lebih cepat melalui refresh targeted, dengan pemindaian penuh berjalan berkala di belakang.
+
 ### v1.3.11-beta.6 (Build 144)
 
 - **Notifikasi Siaga:** Tabrakan ID notifikasi antara layanan siaga dan worker diperbaiki, sehingga notifikasi siaga tidak lagi hilang sendiri.
