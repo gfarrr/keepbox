@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.5 (Build 143)
+
+- **Recovery Latar Belakang:** Job pemulihan native dan pemicu media kembali aktif sebagai jalur independen dari WorkManager, dan Mode Siaga 24/7 kini menyala kembali setelah perangkat restart tanpa membuka aplikasi.
+- **Pemicu Foto Berulang:** Pemicu media kini terpasang kembali setelah setiap foto, sehingga backup berikutnya tidak tertunda.
+- **Keandalan Antrean:** Foto berbeda bernama sama tidak lagi terhapus dari antrean, dan upload yang gagal dicoba kembali secara berkala.
+
 ### v1.3.11-beta.4 (Build 142)
 
 - **Recovery Latar Belakang:** Penanganan pemulihan native diperbarui agar jadwal recovery tidak bertabrakan dan backup otomatis tetap berjalan tanpa membuka aplikasi.
