@@ -261,6 +261,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     @Volatile
     private var lastGalleryScanStartedAtMs: Long = 0L
 
+    // Beta.7: dirty flag Koleksi menggantikan tick-gate yang bisa menelan event.
+    private val galleryDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastTargetedGalleryRefreshAtMs: Long = 0L
+
     @Volatile
     private var lastMissingVerifyCompletedAtMs: Long = 0L
 
@@ -546,8 +551,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 .debounce(300L)
                 .collect { tick ->
                     try {
-                        if (tick > 0L && (tick > lastGalleryScanStartedAtMs || _deviceMediaCandidates.value.isEmpty())) {
-                            refreshDeviceGalleryItems(force = true)
+                        if (tick > 0L) {
+                            // Event tidak pernah ditelan tick-gate: tandai dirty,
+                            // refresh targeted segera, scan penuh ter-throttle.
+                            galleryDirty.set(true)
+                            refreshKoleksiTargeted()
                         }
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
@@ -601,6 +609,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      * tanpa memblokir Main Thread ataupun menunggu debounce scan galeri.
      */
     fun onAppResumedFromBackground() {
+        // Screenshot/penghapusan saat di app lain: targeted dulu agar Koleksi
+        // segar segera, sweep missing di bawah tetap berjalan ter-throttle mutex.
+        galleryDirty.set(true)
+        refreshKoleksiTargeted()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             localSyncMutex.withLock {
                 val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
@@ -1189,6 +1201,46 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         return foundKeys
+    }
+
+    /**
+     * Refresh targeted Koleksi beta.7: query item terbaru saja, gabung dan
+     * terbitkan segera (screenshot baru langsung muncul), lalu scan penuh
+     * ter-throttle 60 detik untuk penghapusan/status Hanya Cloud.
+     */
+    fun refreshKoleksiTargeted() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            if (now - lastTargetedGalleryRefreshAtMs < 800L &&
+                _deviceMediaCandidates.value.isNotEmpty()
+            ) {
+                return@launch
+            }
+            lastTargetedGalleryRefreshAtMs = now
+            val recent = runCatching {
+                locator.mediaScanner.queryRecentCollectionCandidates(limitPerCategory = 75)
+            }.getOrDefault(emptyList())
+            if (recent.isNotEmpty()) {
+                val recentUris = recent.map { it.uri.toString() }.toHashSet()
+                val merged = recent + _deviceMediaCandidates.value.filter {
+                    it.uri.toString() !in recentUris
+                }
+                if (merged != _deviceMediaCandidates.value) {
+                    _deviceMediaCandidates.value = merged
+                }
+            }
+            val sinceFullMs = System.currentTimeMillis() - lastGalleryRefreshAtMs
+            if (_deviceMediaCandidates.value.isEmpty() || sinceFullMs >= 60_000L) {
+                galleryDirty.set(false)
+                refreshDeviceGalleryItems(force = true)
+            } else if (galleryDirty.get()) {
+                // Scan penuh tertunda sampai throttle lewat, dirty tetap tercatat.
+                kotlinx.coroutines.delay(60_000L - sinceFullMs)
+                if (galleryDirty.getAndSet(false)) {
+                    refreshDeviceGalleryItems(force = true)
+                }
+            }
+        }
     }
 
     fun refreshDeviceGalleryItems(force: Boolean = false) {
