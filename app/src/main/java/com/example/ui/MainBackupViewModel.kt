@@ -2880,6 +2880,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun setStandby24x7Enabled(enabled: Boolean) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             locator.preferences.setStandby24x7Enabled(enabled)
+            com.example.logging.BackgroundEventLog.append(
+                appContext, "STANDBY_SETTING", "MainBackupViewModel",
+                if (enabled) "ENABLED" else "DISABLED", "standby24x7=$enabled"
+            )
             val s = locator.preferences.getSnapshot()
             if (enabled && s.autoBackupEnabled) {
                 com.example.worker.BackupForegroundService.startStandbyWatchService(appContext)
