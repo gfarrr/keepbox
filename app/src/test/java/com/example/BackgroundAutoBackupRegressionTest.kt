@@ -238,7 +238,7 @@ class BackgroundAutoBackupRegressionTest {
         assertEquals(ListenableWorker.Result.success(), pass1)
 
         // Watermark must stop at 5000 / gen 50 so 5001 is NOT skipped when it commits
-        val checkpointAfterPending = prefs.getMediaStoreCheckpoint("external_primary")
+        val checkpointAfterPending = prefs.getMediaStoreCheckpoint("external_primary#images")
         assertEquals(5000L, checkpointAfterPending.lastMaxMediaId)
         assertEquals(50L, checkpointAfterPending.lastGenerationAdded)
 
@@ -332,7 +332,7 @@ class BackgroundAutoBackupRegressionTest {
             val queued = db.backupDao().findAnyByUri("content://media/external/images/media/$i")
             assertNotNull("Brand new item $i must NOT be truncated behind 2300 old photos", queued)
         }
-        val checkpoint = prefs.getMediaStoreCheckpoint("external_primary")
+        val checkpoint = prefs.getMediaStoreCheckpoint("external_primary#images")
         assertTrue("Initial baseline must be established after scanning top window", checkpoint.initialBaselineEstablished)
         assertEquals(2303L, checkpoint.lastMaxMediaId)
     }
@@ -1493,7 +1493,7 @@ class BackgroundAutoBackupRegressionTest {
         val item = db.backupDao().findAnyByUri(uri.toString())
         assertNotNull(item)
         // Jalur cepat tidak memajukan checkpoint delta.
-        val checkpoint = prefs.getMediaStoreCheckpoint("external_primary")
+        val checkpoint = prefs.getMediaStoreCheckpoint("external_primary#images")
         assertEquals(0L, checkpoint.lastMaxMediaId)
         // Pemicu yang sama dalam jendela dedup tidak enqueue ulang.
         val queuedAgain = scanner.requestMediaScan(
@@ -1523,5 +1523,71 @@ class BackgroundAutoBackupRegressionTest {
         assertTrue(
             recent.any { it.uri.toString() == "content://media/external/images/media/9602" }
         )
+    }
+
+    private fun completedEntity(
+        id: String, uri: String, name: String, size: Long, sha: String,
+        status: String = JobStatus.COMPLETED.name
+    ) = BackupItemEntity(
+        id = id, sourceUri = uri, displayName = name, mimeType = "image/png",
+        category = BackupCategory.PHOTO.name, sizeBytes = size, sha256 = sha,
+        status = status, totalParts = 1, uploadedParts = 1, uploadedBytes = size,
+        botId = 1L, targetChatId = chatId, createdAt = 1_000L, updatedAt = 2_000L,
+        backedUpAt = 2_000L
+    )
+
+    @Test
+    fun `test 32 - hash-only and name-only completed dedup queries`() = runBlocking {
+        val dao = db.backupDao()
+        dao.upsertItem(completedEntity("old1", "file:///sdcard/vivo_logo.png", "vivo_logo.png", 1234L, "abc123"))
+        assertNotNull(dao.findCompletedByHashOnly("abc123"))
+        assertNotNull(dao.findCompletedByNameOnly("VIVO_LOGO.PNG"))
+        assertNull(dao.findCompletedByHashOnly("missing"))
+    }
+
+    @Test
+    fun `test 33 - dedup never deletes completed tombstone rows`() = runBlocking {
+        val dao = db.backupDao()
+        // Same hash+size+name, different URI forms: both COMPLETED must survive.
+        dao.upsertItem(completedEntity("tomb1", "file:///sdcard/vivo_logo.png", "vivo_logo.png", 1234L, "abc123"))
+        dao.upsertItem(completedEntity("tomb2", "content://media/external/images/media/777", "vivo_logo.png", 1234L, "abc123"))
+        orchestrator.deduplicateQueueItemsIfNeeded()
+        assertNotNull(dao.getItemById("tomb1"))
+        assertNotNull(dao.getItemById("tomb2"))
+    }
+
+    @Test
+    fun `test 34 - summary order puts completed before not backed up`() = runBlocking {
+        val dao = db.backupDao()
+        val uri = "content://media/external/images/media/888"
+        dao.upsertItem(completedEntity("nb1", uri, "a.png", 100L, "", JobStatus.NOT_BACKED_UP.name))
+        dao.upsertItem(completedEntity("done1", uri, "a.png", 100L, "sha-a"))
+        val summaries = dao.getUriSummariesBySourceUris(listOf(uri))
+        assertEquals(JobStatus.COMPLETED.name, summaries.first().status)
+        val all = dao.getLightweightUriSummaries().filter { it.sourceUri == uri }
+        assertEquals(JobStatus.COMPLETED.name, all.first().status)
+    }
+
+    @Test
+    fun `test 35 - stale metadata size old file is duplicate not re-enqueued`() = runBlocking {
+        val dao = db.backupDao()
+        val file = File(tempRootDir, "vivo_logo_old.png").apply {
+            writeBytes(ByteArray(4096) { (it % 251).toByte() })
+        }
+        val (sha, realSize) = IntegrityChecker.computeSha256AndSize(context, Uri.fromFile(file))
+        // Old completed row under a different URI form.
+        dao.upsertItem(completedEntity("old-file", "content://media/external/images/media/999", "vivo_logo_old.png", realSize, sha))
+        // Candidate reports a stale, larger MediaStore size.
+        val outcome = orchestrator.inspectAndEnqueueUri(
+            uri = Uri.fromFile(file),
+            allowDuplicateOverride = false,
+            triggerQueueImmediately = false,
+            isAutoBackgroundScan = true,
+            knownDisplayName = "vivo_logo_old.png",
+            knownSizeBytes = realSize + 50_000L,
+            knownMimeType = "image/png"
+        )
+        assertTrue(outcome is com.example.backup.EnqueueOutcome.DuplicateDetected)
+        assertEquals(1, dao.getAllItemsSnapshot().size)
     }
 }
