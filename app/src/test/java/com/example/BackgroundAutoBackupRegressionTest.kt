@@ -1086,8 +1086,8 @@ class BackgroundAutoBackupRegressionTest {
             Context.MODE_PRIVATE
         )
         assertTrue(
-            "One-time background schedule repair must be marked done",
-            repairPrefs.getBoolean("bg_schedule_repair_v4_done", false)
+            "Per-versionCode background schedule repair must be marked done",
+            repairPrefs.getBoolean("bg_schedule_repair_done_v144", false)
         )
 
         // Watchdog terpicu (mis. setelah proses dibunuh OS): harus memasang ulang
@@ -1147,7 +1147,7 @@ class BackgroundAutoBackupRegressionTest {
             "Native persisted + content-trigger jobs must stay armed as independent revival path",
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
-        assertEquals(30 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
+        assertEquals(15 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
 
         // isLegacyJob dan cancelAllLegacySystemJobs tetap utuh dan tidak membatalkan WorkManager.
         assertFalse(
@@ -1314,7 +1314,7 @@ class BackgroundAutoBackupRegressionTest {
     }
 
     @Test
-    fun `test 25 - MediaTriggerJobService re-arms native recovery jobs and PeriodicReconciliationWorker skips full SAF scan unless deepSweepDue or dirty`() = runBlocking<Unit> {
+    fun `test 25 - MediaTriggerJobService re-arms native recovery jobs and PeriodicReconciliationWorker scans SAF folders every pass`() = runBlocking<Unit> {
         MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
         assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
 
@@ -1325,7 +1325,8 @@ class BackgroundAutoBackupRegressionTest {
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
 
-        // Verifikasi PeriodicReconciliationWorker tidak scan semua SAF folder jika tidak deepSweepDue & tidak ada dirty tree
+        // SAF tidak punya event saat proses mati: periodik kini scan folder
+        // SAF setiap pass bila folder terpantau ada.
         val now = System.currentTimeMillis()
         prefs.recordReconciliationTime(now - 60_000L)
         context.getSharedPreferences("backup_worker_deep_sweep_prefs", Context.MODE_PRIVATE)
@@ -1348,7 +1349,7 @@ class BackgroundAutoBackupRegressionTest {
             MonitoredFolderEntity(treeUri = uriB, displayName = "SAF B", enabled = true, addedAt = now)
         )
 
-        // 1) Tidak ada dirty tree dan deepSweepDue = false -> tidak boleh scan semua SAF
+        // 1) Tanpa dirty tree pun folder SAF tetap di-scan tiap periodik
         val noDirtyRes = BackupSyncWorker.executePeriodicReconciliationWorkerPass(
             context = context,
             workId = "periodic-no-dirty-saf",
@@ -1357,10 +1358,10 @@ class BackgroundAutoBackupRegressionTest {
             runUploadsInline = false
         )
         assertEquals(ListenableWorker.Result.success(), noDirtyRes)
-        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
-        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
 
-        // 2) Hanya safDirA dirty -> scan safDirA saja, safDirB tidak di-scan
+        // 2) Pass berikutnya tetap sukses (dedup mencegah duplikat)
         prefs.updatePersistedDirtySafTrees(setOf(uriA))
         prefs.setPersistedDirtyMediaEvent(false)
         val dirtyOnlyARes = BackupSyncWorker.executePeriodicReconciliationWorkerPass(
@@ -1372,7 +1373,7 @@ class BackgroundAutoBackupRegressionTest {
         )
         assertEquals(ListenableWorker.Result.success(), dirtyOnlyARes)
         assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_a.pdf" })
-        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "file_b.pdf" })
     }
 
     @Test
@@ -1398,5 +1399,76 @@ class BackgroundAutoBackupRegressionTest {
             "BOOT_COMPLETED must keep watchdog armed",
             BootRecoveryReceiver.hasActiveWatchdogAlarm(context)
         )
+    }
+
+    @Test
+    fun `test 27 - worker notification id separated and standby cancel guard respects standby`() = runBlocking {
+        assertTrue(
+            "WorkManager FGS must not share the standby notification ID",
+            BackupForegroundService.WORKER_NOTIFICATION_ID !=
+                BackupForegroundService.NOTIFICATION_ID
+        )
+        prefs.setAutoBackupEnabled(true)
+        prefs.setStandby24x7Enabled(true)
+        BackupForegroundService.enterStandbyMonitoringMode(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertNotNull(shadowOf(nm).getNotification(BackupForegroundService.NOTIFICATION_ID))
+        // Cancel saat standby ON tidak boleh mencabut notifikasi siaga.
+        BackupForegroundService.cancelStandbyNotificationIfStandbyOff(context)
+        assertNotNull(
+            "Standby notification must survive cancel while standby is ON",
+            shadowOf(nm).getNotification(BackupForegroundService.NOTIFICATION_ID)
+        )
+        // Standby OFF: cancel benar-benar mencabut.
+        prefs.setStandby24x7Enabled(false)
+        BackupForegroundService.cancelStandbyNotificationIfStandbyOff(context)
+        assertNull(shadowOf(nm).getNotification(BackupForegroundService.NOTIFICATION_ID))
+    }
+
+    @Test
+    fun `test 28 - native trigger ping-pong ids are distinct and outside WorkManager range`() {
+        assertTrue(
+            MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER !=
+                MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER_B
+        )
+        assertTrue(MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER > 10_000)
+        assertTrue(MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER_B > 10_000)
+        MediaTriggerJobService.scheduleNativeContentTrigger(
+            context, MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER_B
+        )
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        assertTrue(
+            scheduler.allPendingJobs.any {
+                it.id == MediaTriggerJobService.JOB_ID_NATIVE_CONTENT_TRIGGER_B
+            }
+        )
+    }
+
+    @Test
+    fun `test 29 - background event log sanitizes, filters noise, and rings`() {
+        val log = com.example.logging.BackgroundEventLog
+        assertFalse(log.shouldLogEvent("PERFORMANCE"))
+        assertFalse(log.shouldLogEvent("MEMORY_USAGE"))
+        assertTrue(log.shouldLogEvent("BOOT_RECEIVED"))
+        assertTrue(log.shouldLogEvent("WATCHDOG_FIRED"))
+        val sanitized = log.sanitize(
+            "token=123456789:AAEabcdefghijklmnopqrstuvwxyz0123456789 " +
+                "uri=content://com.android.externalstorage.documents/tree/primary%3ADCIM " +
+                "chat_id=-1001234567890"
+        )
+        assertFalse(sanitized.contains("AAEabcdefghijklmnopqrstuvwxyz"))
+        assertFalse(sanitized.contains("primary%3ADCIM"))
+        assertFalse(sanitized.contains("-1001234567890"))
+        val big = (1..2000).joinToString("\n") { "line-$it " + "x".repeat(200) }
+        val trimmed = log.trimToRing(big, keepBytes = 4096)
+        assertTrue(trimmed.toByteArray(Charsets.UTF_8).size <= 4096)
+        assertTrue(trimmed.contains("line-2000"))
+        assertFalse(trimmed.contains("line-1 "))
+        // Append + baca kembali lewat device-protected storage.
+        log.clear(context)
+        log.append(context, "BOOT_RECEIVED", "Test", "RECEIVED", "action=BOOT_COMPLETED")
+        assertTrue(log.readTail(context).contains("BOOT_RECEIVED"))
+        assertTrue(log.logSizeBytes(context) > 0L)
+        log.clear(context)
     }
 }
