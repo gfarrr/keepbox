@@ -299,6 +299,10 @@ class ServiceLocator private constructor(context: Context) {
         ).also { orch ->
             isOrchestratorInitialized = true
             orch.onBackupItemCompleted = {
+                // Beta.8: cache ringkasan scanner basi setelah upload selesai.
+                if (isMediaScannerInitialized) {
+                    runCatching { mediaScanner.invalidateSummaryMapCache() }
+                }
                 if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
                     catalogManager.savePersistentCatalogLocally()
                 } else {
