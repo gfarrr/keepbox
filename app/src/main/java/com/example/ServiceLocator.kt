@@ -93,6 +93,10 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.logging.BackgroundEventLog.append(
+            this, "PROCESS_START", "TelegramBackupApplication", "STARTED",
+            "pid=${android.os.Process.myPid()}"
+        )
         if (BuildConfig.DEBUG) {
             runCatching {
                 android.os.StrictMode.setThreadPolicy(
