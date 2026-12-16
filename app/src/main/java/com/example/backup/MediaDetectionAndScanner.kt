@@ -141,6 +141,15 @@ class MediaDetectionAndScanner(
     @Volatile
     private var lastBackgroundTriggerMillis: Long = 0L
 
+    // Beta.7 jalur cepat ringan: dedup lintas pemicu + coalesce delta koleksi.
+    private val recentTargetedUriHandledAt = ConcurrentHashMap<String, Long>()
+    @Volatile private var lastCollectionDeltaAtMs: Long = 0L
+    @Volatile private var collectionDeltaJob: Job? = null
+    @Volatile private var observerFirstPendingAtMs: Long = 0L
+    private val summaryMapCacheLock = Any()
+    @Volatile private var cachedSummaryMap: Map<String, BackupUriStatusSummary>? = null
+    @Volatile private var cachedSummaryMapAtMs: Long = 0L
+
     @Volatile
     var lastScanExecutionResult: ScanExecutionResult? = null
         private set
@@ -464,6 +473,11 @@ class MediaDetectionAndScanner(
         }
         val hadGeneric = observerHasGenericChange.getAndSet(false)
         if (batchUriStrings.isEmpty() && !hadGeneric) return
+        observerFirstPendingAtMs = 0L
+        // Sisa URI di atas batas batch jangan hilang: jadwalkan flush berikutnya.
+        if (pendingObserverUris.isNotEmpty()) {
+            observerHandler.postDelayed(observerFlushRunnable, 120L)
+        }
 
         val uris = batchUriStrings.mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
         val firstUriLabel = uris.firstOrNull()?.let {
@@ -585,7 +599,12 @@ class MediaDetectionAndScanner(
                 observerHasGenericChange.set(true)
             }
             observerHandler.removeCallbacks(observerFlushRunnable)
-            val coalesceMs = if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) 15L else 120L
+            val nowMs = System.currentTimeMillis()
+            if (observerFirstPendingAtMs == 0L) observerFirstPendingAtMs = nowMs
+            val baseCoalesceMs = if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) 15L else 120L
+            // Max-wait 500ms: burst event kamera tidak menunda flush tanpa batas.
+            val elapsedPendingMs = nowMs - observerFirstPendingAtMs
+            val coalesceMs = minOf(baseCoalesceMs, (500L - elapsedPendingMs).coerceAtLeast(0L))
             observerHandler.postDelayed(observerFlushRunnable, coalesceMs)
         }
     }
@@ -767,6 +786,63 @@ class MediaDetectionAndScanner(
             if (changedUri != null) add(changedUri.toString())
             for (u in changedUris) add(u.toString())
         }
+        // Beta.7: URI item spesifik tidak lagi antre di belakang scan berat
+        // ScanCoordinator dan tidak membangun peta seluruh tabel backup.
+        if (allUris.isNotEmpty()) {
+            val parsedUris = allUris.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            val itemUrisOnly = parsedUris.filter {
+                classifyUri(it) == ClassifiedUriType.MEDIASTORE_ITEM ||
+                    classifyUri(it) == ClassifiedUriType.FILE_URI
+            }
+            if (itemUrisOnly.isNotEmpty()) {
+                // Event campuran item+koleksi (umum dari ContentObserver):
+                // item langsung jalur cepat, koleksi menjadi delta tertunda
+                // ter-coalesce, tidak menahan enqueue foto baru.
+                val queuedFast = executeTargetedFastPath(itemUrisOnly, source)
+                val hasCollectionUri = parsedUris.any {
+                    classifyUri(it) == ClassifiedUriType.MEDIASTORE_COLLECTION
+                }
+                if (hasCollectionUri &&
+                    !Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+                    collectionDeltaJob?.isActive != true
+                ) {
+                    collectionDeltaJob = scope.launch {
+                        delay(45_000L)
+                        lastCollectionDeltaAtMs = System.currentTimeMillis()
+                        scanCoordinator.submitScanRequest(
+                            type = ScanType.MEDIASTORE_FAST,
+                            source = source,
+                            changedUris = setOf(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString()
+                            )
+                        )
+                    }
+                }
+                return queuedFast
+            }
+            // URI koleksi saja: delta di-coalesce 45 detik agar burst event
+            // (observer + trigger + standby) tidak memicu scan berulang.
+            val allCollectionUris = parsedUris.isNotEmpty() && parsedUris.all {
+                classifyUri(it) == ClassifiedUriType.MEDIASTORE_COLLECTION
+            }
+            if (allCollectionUris &&
+                source != ScanTriggerSource.MANUAL &&
+                !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+            ) {
+                val nowMs = System.currentTimeMillis()
+                val sinceDeltaMs = nowMs - lastCollectionDeltaAtMs
+                if (lastCollectionDeltaAtMs > 0L && sinceDeltaMs < 45_000L) {
+                    if (collectionDeltaJob?.isActive != true) {
+                        collectionDeltaJob = scope.launch {
+                            delay(45_000L - sinceDeltaMs)
+                            requestMediaScan(source = source, changedUris = parsedUris)
+                        }
+                    }
+                    return 0
+                }
+                lastCollectionDeltaAtMs = nowMs
+            }
+        }
         val result = scanCoordinator.submitScanRequest(
             type = ScanType.MEDIASTORE_FAST,
             source = source,
@@ -775,6 +851,118 @@ class MediaDetectionAndScanner(
             parentScanId = parentScanId
         )
         return result.enqueuedCount
+    }
+
+    /**
+     * Jalur cepat targeted beta.7: URI item -> query per-URI -> cek DAO per-URI
+     * -> enqueue -> dispatch. Tanpa peta ringkasan seluruh tabel, tanpa delta,
+     * tanpa menunggu ScanCoordinator. Checkpoint tidak dimajukan di sini.
+     * URI yang belum ter-resolve (IS_PENDING tersembunyi) memicu satu delta
+     * tertunda ter-coalesce sebagai jaring pengaman.
+     */
+    internal suspend fun executeTargetedFastPath(
+        itemUris: List<Uri>,
+        source: ScanTriggerSource
+    ): Int = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val settings = preferences.getSnapshot()
+        if (!settings.autoBackupEnabled && source != ScanTriggerSource.MANUAL) return@withContext 0
+
+        val nowMs = System.currentTimeMillis()
+        val freshUris = itemUris.distinctBy { it.toString() }.filter { uri ->
+            val lastHandled = recentTargetedUriHandledAt[uri.toString()] ?: 0L
+            // Dedup lintas pemicu: URI sama dalam 10 detik cukup sekali.
+            nowMs - lastHandled >= 10_000L
+        }
+        if (freshUris.isEmpty()) return@withContext 0
+
+        val candidates = mutableListOf<MediaCandidateSummary>()
+        var unresolved = 0
+        for (uri in freshUris) {
+            coroutineContext.ensureActive()
+            val single = querySingleMediaCandidate(uri)
+            if (single != null) {
+                pendingWriteUris.remove(uri.toString())
+                candidates.add(single)
+            } else if (uri.toString() !in pendingWriteUris) {
+                unresolved++
+            }
+        }
+
+        var queued = 0
+        if (candidates.isNotEmpty()) {
+            // Cek DAO hanya untuk URI kandidat (index sourceUri), bukan seluruh tabel.
+            val uriStrings = candidates.map { it.uri.toString() }
+            val summaries = runCatching {
+                dao.getUriSummariesBySourceUris(uriStrings)
+            }.getOrDefault(emptyList())
+            val summaryMap = HashMap<String, BackupUriStatusSummary>(summaries.size * 2)
+            for (summary in summaries) {
+                summaryMap[summary.sourceUri] = summary
+                val parsed = runCatching { Uri.parse(summary.sourceUri) }.getOrNull()
+                val lastSeg = parsed?.lastPathSegment
+                if (!lastSeg.isNullOrBlank() && lastSeg.all { it.isDigit() } && parsed.authority == "media") {
+                    val collectionKey = parsed.pathSegments.dropLast(1).joinToString("/")
+                    summaryMap["media_id:${parsed.authority}:$collectionKey:$lastSeg"] = summary
+                }
+            }
+            val eligible = candidates.filter { candidate ->
+                val existing = findUriSummary(candidate.uri, summaryMap)
+                existing == null || !isAlreadyBackedUpAndUnchanged(existing, candidate.sizeBytes)
+            }
+            if (eligible.isNotEmpty()) {
+                queued = enqueueFastCapturedCandidatesWithMetrics(
+                    candidates = deduplicateKeepHighestResolution(eligible),
+                    explicitUriStrings = uriStrings.toHashSet(),
+                    uriSummaryMap = summaryMap,
+                    trustExplicitCandidates = true
+                ).queuedCount
+            }
+        }
+
+        val handledAtMs = System.currentTimeMillis()
+        for (uri in freshUris) recentTargetedUriHandledAt[uri.toString()] = handledAtMs
+        if (recentTargetedUriHandledAt.size > 1_000) {
+            val cutoff = handledAtMs - 60_000L
+            recentTargetedUriHandledAt.entries.removeIf { it.value < cutoff }
+        }
+        invalidateSummaryMapCache()
+
+        if (queued > 0 && orchestrator.canAttemptAutoDispatchOrSelfHeal()) {
+            orchestrator.triggerQueueProcessing(isManualTrigger = false)
+        }
+        if (unresolved > 0 && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            // Jaring pengaman ter-coalesce untuk item yang belum terlihat
+            // (mis. IS_PENDING): satu delta koleksi setelah 45 detik.
+            if (collectionDeltaJob?.isActive != true) {
+                collectionDeltaJob = scope.launch {
+                    delay(45_000L)
+                    lastCollectionDeltaAtMs = System.currentTimeMillis()
+                    scanCoordinator.submitScanRequest(
+                        type = ScanType.MEDIASTORE_FAST,
+                        source = ScanTriggerSource.CONTENT_OBSERVER,
+                        changedUris = setOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString())
+                    )
+                }
+            }
+        }
+        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        com.example.logging.BackgroundEventLog.append(
+            context,
+            eventType = "DETECTION_LATENCY",
+            component = "MediaScanner",
+            status = "TARGETED_FAST_PATH",
+            details = "source=${source.name} uris=${freshUris.size} candidates=${candidates.size} " +
+                "queued=$queued unresolved=$unresolved durationMs=$durationMs"
+        )
+        queued
+    }
+
+    internal fun invalidateSummaryMapCache() {
+        synchronized(summaryMapCacheLock) {
+            cachedSummaryMap = null
+            cachedSummaryMapAtMs = 0L
+        }
     }
 
     suspend fun requestSafScan(
@@ -1048,12 +1236,13 @@ class MediaDetectionAndScanner(
         // tidak perlu menjalankan query koleksi MediaStore.
         // Case 2 & 3: Jalankan kueri delta inkremental berbasis checkpoint hanya bila pemicu berupa URI koleksi/umum
         // atau bila ada URI item yang gagal diresolusikan langsung.
+        // Beta.7: pemicu WorkManager/recovery dengan URI item yang ter-resolve
+        // tidak lagi memaksa delta penuh. Delta hanya untuk pemicu koleksi/
+        // umum atau URI item yang gagal di-resolve.
         val shouldRunIncrementalMediaStoreDelta =
             itemUris.isEmpty() ||
                 collectionUris.isNotEmpty() ||
-                unresolvedItemUriCount > 0 ||
-                ScanTriggerSource.RECOVERY in batch.sources ||
-                ScanTriggerSource.WORK_MANAGER in batch.sources
+                unresolvedItemUriCount > 0
 
         var pendingCheckpointUpdates: List<MediaStoreVolumeCheckpoint> = emptyList()
         if (shouldRunIncrementalMediaStoreDelta) {
@@ -1526,16 +1715,20 @@ class MediaDetectionAndScanner(
     private suspend fun enqueueFastCapturedCandidatesWithMetrics(
         candidates: List<MediaCandidateSummary>,
         explicitUriStrings: Set<String>,
-        uriSummaryMap: Map<String, BackupUriStatusSummary>
+        uriSummaryMap: Map<String, BackupUriStatusSummary>,
+        trustExplicitCandidates: Boolean = false
     ): EnqueueBatchMetrics {
         val settings = preferences.getSnapshot()
         if (!settings.autoBackupEnabled) return EnqueueBatchMetrics(0, 0)
 
-        val completedUris = uriSummaryMap.values
-            .filter { it.status == JobStatus.COMPLETED.name || it.status == JobStatus.RESTORED.name }
-            .map { it.sourceUri }
-            .toHashSet()
-        knownDuplicateUris.retainAll(completedUris)
+        // Mini-map jalur cepat tidak boleh menghapus cache dedup global.
+        if (!trustExplicitCandidates) {
+            val completedUris = uriSummaryMap.values
+                .filter { it.status == JobStatus.COMPLETED.name || it.status == JobStatus.RESTORED.name }
+                .map { it.sourceUri }
+                .toHashSet()
+            knownDuplicateUris.retainAll(completedUris)
+        }
 
         val eligible = candidates
             .distinctBy { it.uri.toString() }
@@ -1574,13 +1767,16 @@ class MediaDetectionAndScanner(
         var dbLookups = 0
         for ((idx, candidate) in eligible.withIndex()) {
             coroutineContext.ensureActive()
-            if (!preferences.getSnapshot().autoBackupEnabled) break
+            // Snapshot cukup dicek berkala, bukan DataStore per kandidat.
+            if (idx % 25 == 24 && !preferences.getSnapshot().autoBackupEnabled) break
             val uriStr = candidate.uri.toString()
             if (uriStr in pendingWriteUris) {
                 recordSkippedFile(uriStr, candidate.displayName, "IS_PENDING_WRITING")
                 continue
             }
-            if (!canReadCandidateUri(candidate.uri)) {
+            if (!(trustExplicitCandidates && uriStr in explicitUriStrings && candidate.sizeBytes > 0L) &&
+                !canReadCandidateUri(candidate.uri)
+            ) {
                 if (!candidate.uri.scheme.equals("file", ignoreCase = true) ||
                     candidate.uri.path?.let { java.io.File(it).exists() } == true
                 ) {
@@ -1635,7 +1831,10 @@ class MediaDetectionAndScanner(
                     allowDuplicateOverride = false,
                     triggerQueueImmediately = false,
                     preferredCreatedAtMillis = orderedTimestamp,
-                    isAutoBackgroundScan = true
+                    isAutoBackgroundScan = true,
+                    knownDisplayName = candidate.displayName,
+                    knownSizeBytes = candidate.sizeBytes,
+                    knownMimeType = candidate.mimeType
                 )
             ) {
                 is EnqueueOutcome.Enqueued -> {
@@ -1701,6 +1900,22 @@ class MediaDetectionAndScanner(
     }
 
     private suspend fun buildBackupUriSummaryMap(): Map<String, BackupUriStatusSummary> {
+        // Cache 15 detik: scan beruntun dari banyak pemicu tidak membayar
+        // query seluruh tabel berulang kali. Diinvalidasi setelah enqueue.
+        val nowMs = System.currentTimeMillis()
+        synchronized(summaryMapCacheLock) {
+            val cached = cachedSummaryMap
+            if (cached != null && nowMs - cachedSummaryMapAtMs < 15_000L) return cached
+        }
+        val built = buildBackupUriSummaryMapUncached()
+        synchronized(summaryMapCacheLock) {
+            cachedSummaryMap = built
+            cachedSummaryMapAtMs = System.currentTimeMillis()
+        }
+        return built
+    }
+
+    private suspend fun buildBackupUriSummaryMapUncached(): Map<String, BackupUriStatusSummary> {
         return com.example.worker.SystemDiagnosticTracker.traceSuspendOperation(
             context = context,
             operationName = "RoomScanQuery:buildBackupUriSummaryMap",
@@ -2344,6 +2559,37 @@ class MediaDetectionAndScanner(
         added
     }
 
+    /**
+     * Refresh targeted Koleksi beta.7: item terbaru per kategori saja
+     * (limit kecil, newest-first), tanpa ScanCoordinator dan tanpa SAF.
+     * Hasil digabung ke daftar Koleksi dan diterbitkan segera; scan penuh
+     * tetap berjalan ter-throttle untuk penghapusan/status.
+     */
+    suspend fun queryRecentCollectionCandidates(limitPerCategory: Int = 75): List<MediaCandidateSummary> =
+        withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            val recent = queryEnabledCategoryCandidates(
+                backupPhotos = true,
+                backupVideos = true,
+                backupDocuments = true,
+                minDateMillis = 0L,
+                photoLimit = limitPerCategory,
+                videoLimit = limitPerCategory,
+                docLimit = limitPerCategory,
+                newestFirst = true,
+                includeGeneralFilesTable = false
+            )
+            com.example.logging.BackgroundEventLog.append(
+                context,
+                eventType = "DETECTION_LATENCY",
+                component = "MediaScanner",
+                status = "KOLEKSI_TARGETED_REFRESH",
+                details = "recent=${recent.size} limitPerCategory=$limitPerCategory " +
+                    "durationMs=${System.currentTimeMillis() - startMs}"
+            )
+            recent
+        }
+
     suspend fun scanAllDeviceFilesForCollection(limitPerCategory: Int = 5_000): List<MediaCandidateSummary> {
         return requestManualCollectionScan(limitPerCategory = limitPerCategory, source = ScanTriggerSource.MANUAL)
     }
@@ -2579,14 +2825,18 @@ class MediaDetectionAndScanner(
             // karena pada Android 11+ baris IS_PENDING=1 milik aplikasi lain tersembunyi dari query()
             // sehingga lompatan checkpoint berisiko melewati file baru yang belum selesai ditulis.
             val hasTopWatermark = maxMediaId > 0L || maxGenAdded > 0L || maxDateAddedSec > 0L
+            // Bila ada kategori terpotong limit, watermark tidak dimajukan:
+            // baris tertua di luar limit tidak boleh terlewat permanen.
+            // Kandidat yang sudah masuk antrean ter-dedup pada putaran berikut.
+            val advanceWatermark = !anyCategoryTruncated
             return MediaStoreVolumeCheckpoint(
                 volumeName = volName,
                 mediaStoreVersion = currentVersion.ifBlank { savedCheckpoint.mediaStoreVersion },
-                lastGenerationAdded = maxGenAdded,
-                lastGenerationModified = maxGenModified,
-                lastDateAddedSec = maxDateAddedSec,
-                lastDateModifiedSec = maxDateModifiedSec,
-                lastMaxMediaId = maxMediaId,
+                lastGenerationAdded = if (advanceWatermark) maxGenAdded else savedCheckpoint.lastGenerationAdded,
+                lastGenerationModified = if (advanceWatermark) maxGenModified else savedCheckpoint.lastGenerationModified,
+                lastDateAddedSec = if (advanceWatermark) maxDateAddedSec else savedCheckpoint.lastDateAddedSec,
+                lastDateModifiedSec = if (advanceWatermark) maxDateModifiedSec else savedCheckpoint.lastDateModifiedSec,
+                lastMaxMediaId = if (advanceWatermark) maxMediaId else savedCheckpoint.lastMaxMediaId,
                 initialBaselineEstablished = when {
                     savedCheckpoint.initialBaselineEstablished -> true
                     minDateMillisOverride > 0L && !hasTopWatermark -> false
@@ -2844,12 +3094,18 @@ class MediaDetectionAndScanner(
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.DATA
+            MediaStore.MediaColumns.DATE_MODIFIED
         )
+        // DATA/DATE_TAKEN hanya untuk scan koleksi/manual; delta checkpoint
+        // tidak membutuhkannya dan provider lebih ringan tanpa kolom itu.
+        if (checkpoint == null) {
+            projection.add(MediaStore.MediaColumns.DATA)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.IS_PENDING)
-            projection.add(MediaStore.MediaColumns.DATE_TAKEN)
+            if (checkpoint == null) {
+                projection.add(MediaStore.MediaColumns.DATE_TAKEN)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.MediaColumns.IS_TRASHED)
@@ -3164,8 +3420,11 @@ class MediaDetectionAndScanner(
                     cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED)
                 } else -1
 
+                // Batas baris yang diperiksa, bukan hanya kandidat baru:
+                // baris lama yang dikenal tidak boleh membuat scan tanpa batas.
+                val maxRowsExamined = (limit * 4).coerceAtLeast(1_000)
                 while (cursor.moveToNext()) {
-                    if (result.size >= limit) {
+                    if (result.size >= limit || rowsExamined >= maxRowsExamined) {
                         truncatedByLimit = true
                         break
                     }

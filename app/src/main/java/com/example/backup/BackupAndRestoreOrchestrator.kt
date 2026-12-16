@@ -979,7 +979,10 @@ class BackupAndRestoreOrchestrator(
         allowDuplicateOverride: Boolean = false,
         triggerQueueImmediately: Boolean = true,
         preferredCreatedAtMillis: Long? = null,
-        isAutoBackgroundScan: Boolean = false
+        isAutoBackgroundScan: Boolean = false,
+        knownDisplayName: String? = null,
+        knownSizeBytes: Long = -1L,
+        knownMimeType: String? = null
     ): EnqueueOutcome = withContext(Dispatchers.IO) {
         com.example.worker.SystemDiagnosticTracker.traceSuspendOperation(
             context = context,
@@ -1049,11 +1052,14 @@ class BackupAndRestoreOrchestrator(
                 )
             }
 
-            var displayName: String? = null
-            var reportedSize = -1L
+            // Beta.7: metadata dari scanner dipakai langsung, tanpa query
+            // cursor ulang per kandidat di jalur cepat.
+            var displayName: String? = knownDisplayName?.takeIf { it.isNotBlank() }
+            var reportedSize = knownSizeBytes
             var cursorReportedZero = false
             var isPendingInMediaStore = false
 
+            if (displayName == null || reportedSize <= 0L) {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1078,6 +1084,7 @@ class BackupAndRestoreOrchestrator(
                     }
                 }
             }
+            }
 
             if (isPendingInMediaStore) {
                 return@withContext EnqueueOutcome.Rejected(
@@ -1090,7 +1097,8 @@ class BackupAndRestoreOrchestrator(
                 displayName = if (!lastSeg.isNullOrBlank()) lastSeg else "file_${System.currentTimeMillis()}"
             }
 
-            val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            val rawMime = knownMimeType?.takeIf { it.isNotBlank() }
+                ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
             val descriptor = UniversalFileFormatResolver.resolve(
                 rawFileName = displayName,
                 reportedMimeType = rawMime
@@ -1142,10 +1150,20 @@ class BackupAndRestoreOrchestrator(
                 4L * 1024L * 1024L
             }
 
+            // Beta.7: SHA-256 eager hanya bila ada kecocokan nama+ukuran yang
+            // perlu dibedakan. Screenshot/foto baru tanpa kembaran tidak lagi
+            // membayar hash seluruh file sebelum masuk antrean.
+            val hasNameSizeMatch = !allowDuplicateOverride &&
+                descriptor.preservedFileName.isNotBlank() && metadataResolvedSize > 0L &&
+                runCatching {
+                    dao.findCompletedByNameAndSize(descriptor.preservedFileName, metadataResolvedSize) != null ||
+                        dao.findActiveOrPendingByNameAndSize(descriptor.preservedFileName, metadataResolvedSize) != null
+                }.getOrDefault(false)
+
             var resolvedSha256 = ""
             val finalSize: Long = when {
                 metadataResolvedSize > 0L -> {
-                    if (metadataResolvedSize in 1L..maxEagerHashBytes) {
+                    if (hasNameSizeMatch && metadataResolvedSize in 1L..maxEagerHashBytes) {
                         val streamedPair = runCatching { IntegrityChecker.computeSha256AndSize(context, uri) }.getOrNull()
                         if (streamedPair != null) {
                             resolvedSha256 = streamedPair.first
@@ -1266,6 +1284,7 @@ class BackupAndRestoreOrchestrator(
                     }
                 }
 
+                var reusableActiveDuplicate: BackupItemEntity? = null
                 if (!allowDuplicateOverride) {
                     val completedDuplicate = (if (sha256.isNotBlank()) dao.findCompletedDuplicate(sha256, finalSize) else null)
                         ?: if (descriptor.preservedFileName.isNotBlank() && finalSize > 0L) {
@@ -1286,6 +1305,7 @@ class BackupAndRestoreOrchestrator(
                         ?: if (descriptor.preservedFileName.isNotBlank() && finalSize > 0L) {
                             dao.findActiveOrPendingByNameAndSize(descriptor.preservedFileName, finalSize)
                         } else null
+                    reusableActiveDuplicate = activeOrPendingDuplicate
 
                     if (activeOrPendingDuplicate != null && activeOrPendingDuplicate.status != JobStatus.NOT_BACKED_UP.name) {
                         return@withLock if (isAutoBackgroundScan) {
@@ -1356,16 +1376,13 @@ class BackupAndRestoreOrchestrator(
                 val effectiveCreatedAt = resolvedSourceTimestamp ?: now
 
                 val reusableId = if (!allowDuplicateOverride) {
+                    // Pakai ulang hasil dedup di atas; tanpa query hash-kosong
+                    // dan tanpa pengulangan query nama+ukuran.
                     val candidateIdFromUri = existingForUri.firstOrNull()?.id
-                    val candidateIdFromHash = dao.findActiveOrPendingDuplicate(sha256, finalSize)
+                    val candidateIdFromDuplicate = reusableActiveDuplicate
                         ?.takeIf { it.status == JobStatus.NOT_BACKED_UP.name }
                         ?.id
-                    val candidateIdFromName = if (descriptor.preservedFileName.isNotBlank() && finalSize > 0L) {
-                        dao.findActiveOrPendingByNameAndSize(descriptor.preservedFileName, finalSize)
-                            ?.takeIf { it.status == JobStatus.NOT_BACKED_UP.name }
-                            ?.id
-                    } else null
-                    candidateIdFromUri ?: candidateIdFromHash ?: candidateIdFromName ?: UUID.randomUUID().toString()
+                    candidateIdFromUri ?: candidateIdFromDuplicate ?: UUID.randomUUID().toString()
                 } else {
                     UUID.randomUUID().toString()
                 }
