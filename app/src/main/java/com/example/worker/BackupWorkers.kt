@@ -5255,6 +5255,13 @@ class BackupSyncWorker(
         @Volatile
         private var lastRegisteredPeriodicConfigSignature: String? = null
 
+        // Beta.7: throttle pendaftaran ulang jadwal dari callback bising
+        // (network/idle/standby) yang sebelumnya memicu IPC + log berulang.
+        @Volatile
+        private var lastScheduleEnsureAtMs: Long = 0L
+        @Volatile
+        private var lastScheduleEnsureSignature: String? = null
+
         @Volatile
         var simulatedWorkerFailureProvider: ((uniqueWorkName: String, runAttemptCount: Int) -> Throwable?)? = null
 
@@ -5266,6 +5273,8 @@ class BackupSyncWorker(
             pendingDirtySafTreeUris.clear()
             activeWorkerNames.clear()
             lastRegisteredPeriodicConfigSignature = null
+            lastScheduleEnsureAtMs = 0L
+            lastScheduleEnsureSignature = null
             simulatedWorkerFailureProvider = null
             if (context != null) {
                 runCatching {
@@ -6846,6 +6855,22 @@ class BackupSyncWorker(
             forceUpdate: Boolean = false,
             triggerSource: String = "scheduleOrUpdatePeriodicWork"
         ) {
+            // Lewati pendaftaran ulang yang sama dalam 45 detik, kecuali
+            // pemicu kritis (boot/watchdog/repair/pengaturan) atau forceUpdate.
+            val ensureSignature = "$autoBackupEnabled|${policyMode.name}"
+            val criticalSource = listOf(
+                "BOOT", "WATCHDOG", "REPAIR", "SETTING", "TOGGLE", "USER", "MANUAL"
+            ).any { triggerSource.contains(it, ignoreCase = true) }
+            val nowEnsureMs = System.currentTimeMillis()
+            if (autoBackupEnabled && !forceUpdate && !criticalSource &&
+                !Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+                lastScheduleEnsureSignature == ensureSignature &&
+                nowEnsureMs - lastScheduleEnsureAtMs < 45_000L
+            ) {
+                return
+            }
+            lastScheduleEnsureSignature = ensureSignature
+            lastScheduleEnsureAtMs = nowEnsureMs
             if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
                 !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
             ) {
@@ -7013,7 +7038,7 @@ class BackupSyncWorker(
                 val versionCode = runCatching {
                     @Suppress("DEPRECATION")
                     appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionCode
-                }.getOrDefault(144)
+                }.getOrDefault(145)
                 val repairKey = "bg_schedule_repair_done_v$versionCode"
                 if (!repairPrefs.getBoolean(repairKey, false)) {
                     workManager.enqueueUniquePeriodicWork(
