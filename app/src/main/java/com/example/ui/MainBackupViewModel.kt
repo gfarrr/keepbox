@@ -32,6 +32,7 @@ import com.example.network.ActiveNetworkSnapshot
 import com.example.network.PairingStepResult
 import com.example.network.TelegramBotIdentity
 import com.example.security.BotConfigStatus
+import com.example.security.BotRole
 import com.example.security.SecureTokenStore
 import com.example.security.VerifiedBotConfig
 import com.example.worker.BackupForegroundService
@@ -327,6 +328,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private var backupBotFormTouchedByUser = false
     @Volatile
     private var loggingBotFormTouchedByUser = false
+    @Volatile
+    private var notificationBotFormTouchedByUser = false
 
     // Bot status states (diinisialisasi tanpa I/O Keystore di Main Thread; dimuat via Dispatchers.IO pada init)
     private val _backupBotStatus = MutableStateFlow(computeBotSummary(isBackupBot = true, allowBlockingIo = false))
@@ -341,6 +344,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _loggingBotForm = MutableStateFlow(createInitialBotForm(isBackupBot = false, allowBlockingIo = false))
     val loggingBotForm: StateFlow<BotFormInputState> = _loggingBotForm.asStateFlow()
+
+    private val _notificationBotStatus = MutableStateFlow(computeBotSummary(BotRole.NOTIFICATION, allowBlockingIo = false))
+    val notificationBotStatus: StateFlow<BotConnectionSummary> = _notificationBotStatus.asStateFlow()
+
+    private val _notificationBotForm = MutableStateFlow(createInitialBotForm(BotRole.NOTIFICATION, allowBlockingIo = false))
+    val notificationBotForm: StateFlow<BotFormInputState> = _notificationBotForm.asStateFlow()
+
+    private val _notificationListenerAccessGranted = MutableStateFlow(false)
+    val notificationListenerAccessGranted: StateFlow<Boolean> = _notificationListenerAccessGranted.asStateFlow()
 
     // Live network & permissions snapshot
     private val _networkSnapshot = MutableStateFlow(
@@ -521,6 +533,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val initialLoggingForm = createInitialBotForm(isBackupBot = false, allowBlockingIo = true)
             if (!loggingBotFormTouchedByUser) {
                 _loggingBotForm.value = initialLoggingForm
+            }
+            val initialNotificationForm = createInitialBotForm(BotRole.NOTIFICATION, allowBlockingIo = true)
+            if (!notificationBotFormTouchedByUser) {
+                _notificationBotForm.value = initialNotificationForm
             }
             // Selalu daftarkan pengamat perubahan media di background thread agar tidak menghambat Main Thread
             locator.mediaScanner.registerObserversIfNeeded()
@@ -1437,33 +1453,31 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         _snackbarMessage.value = msg
     }
 
-    private fun readBotConfigForUi(isBackupBot: Boolean, allowBlockingIo: Boolean): VerifiedBotConfig? {
+    private fun readBotConfigForUi(isBackupBot: Boolean, allowBlockingIo: Boolean): VerifiedBotConfig? =
+        readBotConfigForUi(if (isBackupBot) BotRole.BACKUP else BotRole.LOGGING, allowBlockingIo)
+
+    private fun readBotConfigForUi(role: BotRole, allowBlockingIo: Boolean): VerifiedBotConfig? {
         if (!allowBlockingIo) {
             if (!locator.isTokenStoreInitialized || !locator.tokenStore.isVaultLoadedInMemory) {
                 return null
             }
-            return if (isBackupBot) {
-                locator.tokenStore.getCachedBackupBotConfigOrNull()
-            } else {
-                locator.tokenStore.getCachedLoggingBotConfigOrNull()
-            }
+            return locator.tokenStore.getCachedBotConfigOrNull(role)
         }
-        return if (isBackupBot) {
-            locator.tokenStore.getBackupBotConfig()
-        } else {
-            locator.tokenStore.getLoggingBotConfig()
-        }
+        return locator.tokenStore.getBotConfig(role)
     }
 
-    private fun createInitialBotForm(isBackupBot: Boolean, allowBlockingIo: Boolean = true): BotFormInputState {
-        val cfg = readBotConfigForUi(isBackupBot, allowBlockingIo)
+    private fun createInitialBotForm(isBackupBot: Boolean, allowBlockingIo: Boolean = true): BotFormInputState =
+        createInitialBotForm(if (isBackupBot) BotRole.BACKUP else BotRole.LOGGING, allowBlockingIo)
+
+    private fun createInitialBotForm(role: BotRole, allowBlockingIo: Boolean = true): BotFormInputState {
+        val cfg = readBotConfigForUi(role, allowBlockingIo)
         if (cfg == null) {
             return BotFormInputState(
                 status = BotConfigStatus.BELUM_DIKONFIGURASI,
-                statusFeedback = if (isBackupBot) {
-                    "Masukkan Bot API Token dan Telegram User ID / Chat ID tujuan backup."
-                } else {
-                    "Masukkan Logging Bot API Token dan Telegram Group ID tujuan log."
+                statusFeedback = when (role) {
+                    BotRole.BACKUP -> "Masukkan Bot API Token dan Telegram User ID / Chat ID tujuan backup."
+                    BotRole.LOGGING -> "Masukkan Logging Bot API Token dan Telegram Group ID tujuan log."
+                    BotRole.NOTIFICATION -> "Masukkan Bot Notifikasi API Token dan Telegram Chat ID / Group ID tujuan notifikasi."
                 }
             )
         }
@@ -1516,6 +1530,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val perms = evaluateDetailedMediaPermissions(hasSafFoldersOverride = hasSaf)
             _backupBotStatus.value = computeBotSummary(isBackupBot = true, allowBlockingIo = true)
             _loggingBotStatus.value = computeBotSummary(isBackupBot = false, allowBlockingIo = true)
+            _notificationBotStatus.value = computeBotSummary(BotRole.NOTIFICATION, allowBlockingIo = true)
+            _notificationListenerAccessGranted.value =
+                com.example.notification.NotificationForwardingListener.isAccessGranted(appContext)
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
             _mediaPermissionState.value = perms
             _hasMediaPermissions.value = computeMediaPermissionsGranted(perms, settingsState.value)
@@ -1531,6 +1548,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val perms = evaluateDetailedMediaPermissions(hasSafFoldersOverride = hasSaf)
             _backupBotStatus.value = computeBotSummary(isBackupBot = true, allowBlockingIo = true)
             _loggingBotStatus.value = computeBotSummary(isBackupBot = false, allowBlockingIo = true)
+            _notificationBotStatus.value = computeBotSummary(BotRole.NOTIFICATION, allowBlockingIo = true)
+            _notificationListenerAccessGranted.value =
+                com.example.notification.NotificationForwardingListener.isAccessGranted(appContext)
             _networkSnapshot.value = locator.networkPolicyManager.getActiveNetworkSnapshot()
             _mediaPermissionState.value = perms
             _hasMediaPermissions.value = computeMediaPermissionsGranted(perms, settingsState.value)
@@ -1550,8 +1570,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun computeBotSummary(isBackupBot: Boolean, allowBlockingIo: Boolean = true): BotConnectionSummary {
-        val cfg = readBotConfigForUi(isBackupBot, allowBlockingIo)
+    private fun computeBotSummary(isBackupBot: Boolean, allowBlockingIo: Boolean = true): BotConnectionSummary =
+        computeBotSummary(if (isBackupBot) BotRole.BACKUP else BotRole.LOGGING, allowBlockingIo)
+
+    private fun computeBotSummary(role: BotRole, allowBlockingIo: Boolean = true): BotConnectionSummary {
+        val isBackupBot = role == BotRole.BACKUP
+        val cfg = readBotConfigForUi(role, allowBlockingIo)
 
         if (cfg == null || cfg.token.isBlank() || cfg.verifiedChatId == 0L) {
             return BotConnectionSummary(
@@ -1560,19 +1584,20 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 statusBadge = BotConfigStatus.BELUM_DIKONFIGURASI.displayLabel,
                 isHealthy = false,
                 ownerIdentityPaired = false,
-                detailNote = if (isBackupBot) {
-                    "Token atau User ID / Chat ID tujuan backup belum dikonfigurasi."
-                } else {
-                    "Token atau Group ID tujuan log belum dikonfigurasi."
+                detailNote = when (role) {
+                    BotRole.BACKUP -> "Token atau User ID / Chat ID tujuan backup belum dikonfigurasi."
+                    BotRole.LOGGING -> "Token atau Group ID tujuan log belum dikonfigurasi."
+                    BotRole.NOTIFICATION -> "Token atau Chat ID / Group ID tujuan notifikasi belum dikonfigurasi."
                 }
             )
         }
 
         val resolved = cfg.resolvedStatus
-        val identitySuffix = if (isBackupBot) {
-            if (cfg.ownerIdentityPaired) " • Identitas Pemilik Tervalidasi (Pairing)" else " • Tujuan Terjangkau (Tanpa Klaim Kepemilikan)"
-        } else {
-            " • Grup Log Terverifikasi"
+        val identitySuffix = when (role) {
+            BotRole.BACKUP ->
+                if (cfg.ownerIdentityPaired) " • Identitas Pemilik Tervalidasi (Pairing)" else " • Tujuan Terjangkau (Tanpa Klaim Kepemilikan)"
+            BotRole.LOGGING -> " • Grup Log Terverifikasi"
+            BotRole.NOTIFICATION -> " • Tujuan Notifikasi Terverifikasi"
         }
 
         return when (resolved) {
@@ -3385,6 +3410,209 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
     }
+
+    // Beta.14: Bot Notifikasi (bot ketiga) + pengaturan penerusan notifikasi.
+    fun onNotificationBotTokenChange(newToken: String) {
+        notificationBotFormTouchedByUser = true
+        val current = _notificationBotForm.value
+        if (newToken.trim() == current.tokenInput.trim()) {
+            if (newToken != current.tokenInput) {
+                _notificationBotForm.value = current.copy(tokenInput = newToken)
+            }
+            return
+        }
+        _notificationBotForm.value = current.copy(
+            tokenInput = newToken,
+            status = if (newToken.isBlank() || current.targetChatIdInput.isBlank()) {
+                BotConfigStatus.BELUM_DIKONFIGURASI
+            } else BotConfigStatus.BELUM_DIVERIFIKASI,
+            errorFeedback = null,
+            statusFeedback = "Token diubah. Ketuk 'Verifikasi' untuk memverifikasi tujuan notifikasi."
+        )
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val parsedId = locator.pairingManager.parseTargetIdOrNull(current.targetChatIdInput)
+            locator.tokenStore.markTargetChangedRequiresVerification(
+                BotRole.NOTIFICATION, newToken, parsedId
+            )
+            refreshSystemAndBotState(rescanGallery = false)
+        }
+    }
+
+    fun onNotificationBotTargetIdChange(newTargetId: String) {
+        notificationBotFormTouchedByUser = true
+        val current = _notificationBotForm.value
+        if (newTargetId.trim() == current.targetChatIdInput.trim()) {
+            if (newTargetId != current.targetChatIdInput) {
+                _notificationBotForm.value = current.copy(targetChatIdInput = newTargetId)
+            }
+            return
+        }
+        _notificationBotForm.value = current.copy(
+            targetChatIdInput = newTargetId,
+            status = if (current.tokenInput.isBlank() || newTargetId.isBlank()) {
+                BotConfigStatus.BELUM_DIKONFIGURASI
+            } else BotConfigStatus.BELUM_DIVERIFIKASI,
+            errorFeedback = null,
+            statusFeedback = "ID tujuan diubah. Ketuk 'Verifikasi' untuk memvalidasi ulang."
+        )
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val parsedId = locator.pairingManager.parseTargetIdOrNull(newTargetId)
+            locator.tokenStore.markTargetChangedRequiresVerification(
+                BotRole.NOTIFICATION, current.tokenInput, parsedId
+            )
+            refreshSystemAndBotState(rescanGallery = false)
+        }
+    }
+
+    fun testNotificationBotConnection() {
+        val current = _notificationBotForm.value
+        if (current.isBusy) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _notificationBotForm.value = current.copy(
+                isBusy = true, errorFeedback = null,
+                statusFeedback = "Menguji koneksi Bot API Token via getMe..."
+            )
+            when (val res = locator.pairingManager.validateBotToken(
+                current.tokenInput, BotRole.NOTIFICATION
+            )) {
+                is com.example.network.PairingStepResult.BotValidated -> {
+                    val hasTarget = current.targetChatIdInput.isNotBlank()
+                    _notificationBotForm.value = _notificationBotForm.value.copy(
+                        isBusy = false,
+                        status = if (!hasTarget) BotConfigStatus.BELUM_DIKONFIGURASI
+                        else BotConfigStatus.BELUM_DIVERIFIKASI,
+                        validatedBotUsername = res.identity.username,
+                        statusFeedback = if (!hasTarget) {
+                            "Token valid (@${res.identity.username}), namun kolom Chat ID / Group ID tujuan masih kosong (BELUM DIKONFIGURASI)."
+                        } else {
+                            "Token valid (@${res.identity.username}). Sekarang ketuk 'Verifikasi' untuk memvalidasi ID tujuan ${current.targetChatIdInput}."
+                        },
+                        errorFeedback = null
+                    )
+                }
+                is com.example.network.PairingStepResult.ValidationFailed -> {
+                    _notificationBotForm.value = _notificationBotForm.value.copy(
+                        isBusy = false, status = res.status,
+                        errorFeedback = res.reason, statusFeedback = ""
+                    )
+                }
+                else -> _notificationBotForm.value = _notificationBotForm.value.copy(isBusy = false)
+            }
+            refreshSystemAndBotState(rescanGallery = false)
+        }
+    }
+
+    fun verifyNotificationBotTarget() {
+        val current = _notificationBotForm.value
+        if (current.isBusy) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _notificationBotForm.value = current.copy(
+                isBusy = true, errorFeedback = null,
+                statusFeedback = "Memverifikasi tujuan & mengirim pesan tes Bot Notifikasi..."
+            )
+            when (val res = locator.pairingManager.verifyConfiguredTarget(
+                rawToken = current.tokenInput,
+                rawTargetChatId = current.targetChatIdInput,
+                role = BotRole.NOTIFICATION
+            )) {
+                is com.example.network.PairingStepResult.TargetVerifiedSuccess -> {
+                    _notificationBotForm.value = _notificationBotForm.value.copy(
+                        isBusy = false,
+                        tokenInput = res.config.token,
+                        targetChatIdInput = res.config.verifiedChatId.toString(),
+                        status = BotConfigStatus.BERHASIL,
+                        validatedBotUsername = res.config.botUsername,
+                        statusFeedback = res.statusNote,
+                        errorFeedback = null
+                    )
+                    locator.logger.log(
+                        level = "SUCCESS", category = "PAIRING",
+                        title = "Bot Notifikasi Terverifikasi (BERHASIL)",
+                        message = "Bot @${res.config.botUsername} → Tujuan ID ${res.config.verifiedChatId} (${res.config.verifiedChatTitle})"
+                    )
+                    com.example.notification.NotificationForwarder.enqueueDrain(appContext)
+                    refreshSystemAndBotState(rescanGallery = false)
+                    postMessage("Bot Notifikasi berhasil diverifikasi!")
+                }
+                is com.example.network.PairingStepResult.ValidationFailed -> {
+                    _notificationBotForm.value = _notificationBotForm.value.copy(
+                        isBusy = false, status = res.status,
+                        errorFeedback = res.reason, statusFeedback = ""
+                    )
+                    refreshSystemAndBotState(rescanGallery = false)
+                    postMessage(res.reason)
+                }
+                else -> {
+                    _notificationBotForm.value = _notificationBotForm.value.copy(isBusy = false)
+                    refreshSystemAndBotState(rescanGallery = false)
+                }
+            }
+        }
+    }
+
+    fun disconnectNotificationBot() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.tokenStore.clearNotificationBotConfig()
+            com.example.notification.NotificationForwarder.clearQueue(appContext)
+            _notificationBotForm.value = createInitialBotForm(BotRole.NOTIFICATION)
+            locator.logger.log(
+                "WARN", "PAIRING", "Bot Notifikasi Diputuskan",
+                "Token, tujuan, dan antrean notifikasi dihapus."
+            )
+            refreshSystemAndBotState(rescanGallery = false)
+            postMessage("Konfigurasi Bot Notifikasi telah dihapus dengan aman.")
+        }
+    }
+
+    fun setNotificationForwardingEnabled(enabled: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setNotificationForwardingEnabled(enabled)
+            if (enabled) {
+                com.example.notification.NotificationForwardingListener
+                    .requestRebindIfEnabled(appContext)
+                com.example.notification.NotificationForwarder.enqueueDrain(appContext)
+            } else {
+                com.example.notification.NotificationForwarder.cancelDrain(appContext)
+            }
+            _notificationListenerAccessGranted.value =
+                com.example.notification.NotificationForwardingListener.isAccessGranted(appContext)
+        }
+    }
+
+    fun setNotificationSelectedPackages(packages: Set<String>) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setNotificationSelectedPackages(packages)
+        }
+    }
+
+    fun setNotificationKeywords(include: String, exclude: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setNotificationKeywords(include, exclude)
+        }
+    }
+
+    fun setNotificationEmergencyStopped(stopped: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setNotificationEmergencyStopped(stopped)
+            if (stopped) {
+                com.example.notification.NotificationForwarder.clearQueue(appContext)
+                postMessage("Penerusan notifikasi dihentikan darurat dan antrean dikosongkan.")
+            }
+        }
+    }
+
+    fun clearNotificationQueue() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.notification.NotificationForwarder.clearQueue(appContext)
+            postMessage("Antrean notifikasi dikosongkan.")
+        }
+    }
+
+    fun refreshNotificationListenerAccess() {
+        _notificationListenerAccessGranted.value =
+            com.example.notification.NotificationForwardingListener.isAccessGranted(appContext)
+    }
+
 
     fun disconnectBot(isForBackupBot: Boolean) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
