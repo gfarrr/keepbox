@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.10 (Build 148)
+
+- **Foto Kamera:** Foto baru kini ditunggu sampai ukurannya stabil sebelum masuk antrean dan ukuran file dicek ulang sebelum upload, sehingga foto kamera tidak lagi gagal karena file masih ditulis ulang saat terdeteksi.
+- **Notifikasi Transfer:** Notifikasi upload dan unduh kini dibersihkan begitu proses selesai dan tombol Jeda/Batal kembali berfungsi, termasuk untuk unduhan pratinjau.
+- **Keandalan Antrean:** File yang ukurannya berubah saat dibaca kini dijadwalkan ulang dengan ukuran terbaru tanpa menghabiskan batas percobaan.
+
 ### v1.3.11-beta.9 (Build 147)
 
 - **Folder SAF:** Pemeriksaan folder terpantau di latar belakang kini paling sering sepuluh menit sekali dan pemindaian penuh paling sering sejam sekali, sehingga aplikasi tidak lagi memeriksa ribuan file setiap menit.
