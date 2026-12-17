@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.14 (Build 152)
+
+- **Teruskan Notifikasi ke Telegram:** Fitur opsional baru meneruskan notifikasi hanya dari aplikasi yang dipilih pengguna ke Bot Notifikasi ketiga yang terpisah dari Backup Bot dan Logging Bot, dengan filter kata kunci, anti-duplikat, dan antrean yang dicoba ulang otomatis.
+- **Pemicu dari Notifikasi:** Layanan akses notifikasi yang dijaga sistem ikut membangunkan pemindaian dan antrean backup saat notifikasi masuk, tanpa membaca isi notifikasi dari aplikasi yang tidak dipilih.
+- **Privasi:** Fitur mati secara bawaan dengan daftar aplikasi kosong, isi notifikasi hanya dikirim ke bot Telegram pengguna sendiri, dan tersedia berhenti darurat serta penghapusan antrean.
+
 ### v1.3.11-beta.13 (Build 151)
 
 - **Pemicu Mengisi Daya:** Colok charger kini benar-benar membangunkan aplikasi untuk memindai file baru dan melanjutkan antrean backup walau proses sedang mati, melalui job charging resmi sistem dan pendamping WorkManager; pengaturan "Hanya Saat Mengisi Daya" tetap menjadi gerbang upload saja.
