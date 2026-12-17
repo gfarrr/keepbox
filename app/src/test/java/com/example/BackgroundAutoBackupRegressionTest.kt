@@ -1747,4 +1747,16 @@ class BackgroundAutoBackupRegressionTest {
         org.junit.Assert.assertFalse(prefs.tryClaimBackgroundScan(25 * 60_000L, t0 + 60_000L))
         assertTrue(prefs.tryClaimBackgroundScan(25 * 60_000L, t0 + 26 * 60_000L))
     }
+
+    @Test
+    fun beta12PagedSummaryQuery() = runBlocking {
+        val dao = db.backupDao()
+        repeat(5) { i ->
+            dao.upsertItem(completedEntity("page$i", "content://media/external/images/media/${9000 + i}", "p$i.png", 100L + i, "sha$i"))
+        }
+        assertEquals(2, dao.getLightweightUriSummariesPage(limit = 2, offset = 0).size)
+        assertEquals(2, dao.getLightweightUriSummariesPage(limit = 2, offset = 2).size)
+        assertEquals(1, dao.getLightweightUriSummariesPage(limit = 2, offset = 4).size)
+        assertTrue(dao.getLightweightUriSummariesPage(limit = 2, offset = 5).isEmpty())
+    }
 }
