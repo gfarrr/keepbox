@@ -520,7 +520,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     init {
-        locator.startBackgroundAutoBackupEngine()
+        // Beta.16 UI terlebih dahulu: jangan mulai engine bersamaan
+        // dengan konstruksi ViewModel/frame pertama.
+        locator.startBackgroundAutoBackupEngine(
+            startupDelayMs = ServiceLocator.ENGINE_UI_START_DELAY_MS
+        )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val cachedMissing = loadPersistedMissingLocalItemIds()
             if (cachedMissing.isNotEmpty() && _missingLocalItemIds.value.isEmpty() && !hasCompletedInitialMissingScan) {
@@ -538,10 +542,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             if (!notificationBotFormTouchedByUser) {
                 _notificationBotForm.value = initialNotificationForm
             }
-            // Selalu daftarkan pengamat perubahan media di background thread agar tidak menghambat Main Thread
-            locator.mediaScanner.registerObserversIfNeeded()
+            // Observer didaftarkan engine setelah jeda UI; jangan paksa
+            // konstruksi scanner/database bersamaan frame pertama.
         }
-        refreshSystemAndBotState()
+        refreshSystemAndBotState(rescanGallery = false)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             @OptIn(kotlinx.coroutines.FlowPreview::class)
             combine(allItems, settingsState) { items, settings ->
