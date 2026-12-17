@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.13 (Build 151)
+
+- **Pemicu Mengisi Daya:** Colok charger kini benar-benar membangunkan aplikasi untuk memindai file baru dan melanjutkan antrean backup walau proses sedang mati, melalui job charging resmi sistem dan pendamping WorkManager; pengaturan "Hanya Saat Mengisi Daya" tetap menjadi gerbang upload saja.
+- **Pemicu Layar dan Jaringan:** Layar menyala, perangkat dibuka kuncinya, dan jaringan yang kembali tersedia kini ikut memicu pemindaian dan antrean backup, melengkapi pemicu media dan buka kunci yang sudah ada.
+- **Dedup Pemicu:** Semua pemicu bangun berbagi satu gerbang waktu agar pemicu yang datang berdekatan tidak mengulang pemindaian berat yang sama, sementara mode diam dan deteksi foto instan tetap dipertahankan.
+
 ### v1.3.11-beta.12 (Build 150)
 
 - **Scan Koleksi Ringan:** Pemindaian Koleksi saat aplikasi dibuka kini dibatasi jumlah kandidatnya dan tidak lagi memeriksa ribuan file dari semua kategori sekaligus, sementara item terbaru tetap muncul melalui refresh targeted.
