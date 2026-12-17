@@ -8348,6 +8348,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
 
         val locator = ServiceLocator.getInstance(appCtx)
         val cachedSettings = locator.preferences.getCachedSnapshot()
+        // Beta.14: jalur recovery/watchdog ikut mengikat ulang listener notifikasi.
+        com.example.notification.NotificationForwardingListener.requestRebindIfEnabled(appCtx)
 
         // Bersihkan legacy AlarmManager atau JobScheduler jika masih ada
         cancelKeepAliveAlarm(appCtx)
