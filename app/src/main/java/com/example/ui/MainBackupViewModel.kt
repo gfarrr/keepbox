@@ -1259,6 +1259,31 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Beta.15 pengaman ANR: resume pertama hanya refresh targeted
+     * (item terbaru, ringan) agar frame pertama tampil dulu; scan
+     * galeri penuh menyusul setelah jeda, bukan dipaksa bersamaan
+     * dengan startup engine dan compose pertama.
+     */
+    fun refreshGalleryOnFirstResumeDeferred() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val recent = runCatching {
+                locator.mediaScanner.queryRecentCollectionCandidates(limitPerCategory = 75)
+            }.getOrDefault(emptyList())
+            if (recent.isNotEmpty()) {
+                val recentUris = recent.map { it.uri.toString() }.toHashSet()
+                val merged = recent + _deviceMediaCandidates.value.filter {
+                    it.uri.toString() !in recentUris
+                }
+                if (merged != _deviceMediaCandidates.value) {
+                    _deviceMediaCandidates.value = merged
+                }
+            }
+            kotlinx.coroutines.delay(FIRST_RESUME_FULL_SCAN_DELAY_MS)
+            refreshDeviceGalleryItems(force = false)
+        }
+    }
+
     fun refreshDeviceGalleryItems(force: Boolean = false) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -3631,6 +3656,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        /** Jeda scan galeri penuh setelah resume pertama (pengaman ANR). */
+        const val FIRST_RESUME_FULL_SCAN_DELAY_MS = 5_000L
+
         private fun statusPriority(status: String): Int = when (status) {
             com.example.data.db.JobStatus.COMPLETED.name,
             com.example.data.db.JobStatus.RESTORED.name,
