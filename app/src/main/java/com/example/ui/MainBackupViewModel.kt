@@ -1230,12 +1230,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             val sinceFullMs = System.currentTimeMillis() - lastGalleryRefreshAtMs
-            if (_deviceMediaCandidates.value.isEmpty() || sinceFullMs >= 60_000L) {
+            if (_deviceMediaCandidates.value.isEmpty() || sinceFullMs >= 10 * 60_000L) {
                 galleryDirty.set(false)
                 refreshDeviceGalleryItems(force = true)
             } else if (galleryDirty.get()) {
                 // Scan penuh tertunda sampai throttle lewat, dirty tetap tercatat.
-                kotlinx.coroutines.delay(60_000L - sinceFullMs)
+                kotlinx.coroutines.delay(10 * 60_000L - sinceFullMs)
                 if (galleryDirty.getAndSet(false)) {
                     refreshDeviceGalleryItems(force = true)
                 }
@@ -1246,7 +1246,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshDeviceGalleryItems(force: Boolean = false) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            if (!force && _deviceMediaCandidates.value.isNotEmpty() && (now - lastGalleryRefreshAtMs) < 1_500L) {
+            // Beta.11: buka app tidak scan galeri penuh berulang;
+            // kandidat lama + refresh targeted cukup, full scan 10 menit.
+            if (!force && _deviceMediaCandidates.value.isNotEmpty() && (now - lastGalleryRefreshAtMs) < 10 * 60_000L) {
                 return@launch
             }
             if (!force && galleryScanMutex.isLocked) return@launch
@@ -1261,7 +1263,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         skipMissingRecheck: Boolean
     ) {
         val innerNow = System.currentTimeMillis()
-        if (!force && _deviceMediaCandidates.value.isNotEmpty() && (innerNow - lastGalleryRefreshAtMs) < 1_500L) {
+        if (!force && _deviceMediaCandidates.value.isNotEmpty() && (innerNow - lastGalleryRefreshAtMs) < 10 * 60_000L) {
             return
         }
         lastGalleryScanStartedAtMs = innerNow
