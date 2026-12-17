@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.11 (Build 149)
+
+- **Mode Diam:** Jalur bangun latar belakang kini tunggal dan jauh lebih jarang, sehingga aplikasi tidak lagi membangunkan dirinya setiap lima belas menit dan memicu penghentian oleh penghemat baterai.
+- **Notifikasi Siaga:** Kebangkitan tanpa file baru tidak lagi memposting ulang notifikasi atau menjalankan pemindaian berat; notifikasi hanya diperbarui bila hilang atau ada transfer.
+- **Scan Ringan:** Pemindaian berkala dari semua jalur kini berbagi satu gerbang waktu dan pemindaian galeri penuh saat aplikasi dibuka dibatasi, sementara deteksi foto baru tetap instan.
+
 ### v1.3.11-beta.10 (Build 148)
 
 - **Foto Kamera:** Foto baru kini ditunggu sampai ukurannya stabil sebelum masuk antrean dan ukuran file dicek ulang sebelum upload, sehingga foto kamera tidak lagi gagal karena file masih ditulis ulang saat terdeteksi.
