@@ -285,6 +285,41 @@ data class ActivityLogEntity(
     val retryCount: Int = 0
 )
 
+/** Beta.14: antrean notifikasi terpilih yang menunggu diteruskan ke Bot Notifikasi. */
+@Immutable
+@Entity(
+    tableName = "queued_notifications",
+    indices = [
+        Index(value = ["fingerprint"], unique = true),
+        Index(value = ["status", "createdAt"]),
+        Index(value = ["expiresAt"])
+    ]
+)
+data class QueuedNotificationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fingerprint: String,
+    val packageName: String,
+    val appLabel: String,
+    val payload: String,
+    val status: String = "QUEUED", // QUEUED, SENT, FAILED
+    val retryCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long = 0L,
+    val lastError: String? = null
+)
+
+/** Beta.14: sidik jari anti-duplikat notifikasi (pola DuplicateGuard Bridge). */
+@Immutable
+@Entity(
+    tableName = "notification_dedup",
+    indices = [Index(value = ["expiresAt"])]
+)
+data class NotificationDedupEntity(
+    @PrimaryKey val fingerprint: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long = 0L
+)
+
 /**
  * Entitas log diagnostik sistem persisten untuk memantau siklus hidup background,
  * ContentObserver, WorkManager, JobScheduler, rekonsiliasi, dan kegagalan secara transparan.

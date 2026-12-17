@@ -394,6 +394,43 @@ interface BackupDao {
         """
     )
     suspend fun purgeRoutineNoisyDiagnostics()
+    // Beta.14: antrean + dedup notifikasi terpilih
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertQueuedNotification(item: QueuedNotificationEntity): Long
+
+    @Query("SELECT * FROM queued_notifications WHERE status = 'QUEUED' AND expiresAt > :nowMillis ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getQueuedNotifications(nowMillis: Long, limit: Int = 20): List<QueuedNotificationEntity>
+
+    @Query("SELECT COUNT(*) FROM queued_notifications WHERE status = 'QUEUED'")
+    suspend fun countQueuedNotifications(): Int
+
+    @Query("DELETE FROM queued_notifications WHERE id = :id")
+    suspend fun deleteQueuedNotification(id: Long)
+
+    @Query("UPDATE queued_notifications SET retryCount = retryCount + 1, lastError = :error WHERE id = :id")
+    suspend fun incrementQueuedNotificationRetry(id: Long, error: String?)
+
+    @Query("UPDATE queued_notifications SET status = 'FAILED', lastError = :error WHERE id = :id")
+    suspend fun markQueuedNotificationFailed(id: Long, error: String?)
+
+    @Query("DELETE FROM queued_notifications WHERE expiresAt <= :nowMillis OR status = 'FAILED'")
+    suspend fun purgeExpiredQueuedNotifications(nowMillis: Long)
+
+    @Query("DELETE FROM queued_notifications")
+    suspend fun clearQueuedNotifications()
+
+    @Query("SELECT * FROM notification_dedup WHERE fingerprint = :fingerprint AND expiresAt > :nowMillis LIMIT 1")
+    suspend fun findValidNotificationDedup(fingerprint: String, nowMillis: Long): NotificationDedupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotificationDedup(item: NotificationDedupEntity)
+
+    @Query("DELETE FROM notification_dedup WHERE expiresAt <= :nowMillis")
+    suspend fun purgeExpiredNotificationDedup(nowMillis: Long)
+
+    @Query("DELETE FROM notification_dedup")
+    suspend fun clearNotificationDedup()
+
 }
 
 @Database(
@@ -403,9 +440,11 @@ interface BackupDao {
         MonitoredFolderEntity::class,
         SafDocumentMetadataEntity::class,
         ActivityLogEntity::class,
-        SystemDiagnosticEntity::class
+        SystemDiagnosticEntity::class,
+        QueuedNotificationEntity::class,
+        NotificationDedupEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BackupDatabase : RoomDatabase() {
@@ -464,6 +503,36 @@ abstract class BackupDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS queued_notifications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        packageName TEXT NOT NULL,
+                        appLabel TEXT NOT NULL,
+                        payload TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        retryCount INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        expiresAt INTEGER NOT NULL,
+                        lastError TEXT
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_queued_notifications_fingerprint ON queued_notifications(fingerprint)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_queued_notifications_status_createdAt ON queued_notifications(status, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_queued_notifications_expiresAt ON queued_notifications(expiresAt)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS notification_dedup (
+                        fingerprint TEXT NOT NULL PRIMARY KEY,
+                        createdAt INTEGER NOT NULL,
+                        expiresAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notification_dedup_expiresAt ON notification_dedup(expiresAt)")
+            }
+        }
+
         fun getInstance(context: Context): BackupDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -472,7 +541,7 @@ abstract class BackupDatabase : RoomDatabase() {
                     "telegram_auto_backup.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                             super.onOpen(db)
