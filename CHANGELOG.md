@@ -1,5 +1,25 @@
 ## Catatan Rilis
 
+### v1.4.0 (Build 155)
+
+**Recovery Latar Belakang**
+Backup otomatis tetap berjalan tanpa membuka aplikasi, termasuk setelah perangkat restart. Pemulihan kini memakai pemicu berlapis: media baru, pengisian daya, layar menyala, buka kunci, perubahan jaringan, dan notifikasi, dengan mode diam agar tidak boros baterai.
+
+**Teruskan Notifikasi ke Telegram**
+Fitur opsional baru untuk meneruskan notifikasi aplikasi terpilih ke Bot Notifikasi Telegram Anda sendiri, terpisah dari bot backup dan log. Isi notifikasi hanya dibaca untuk aplikasi yang Anda pilih, dan fitur ini mati secara bawaan.
+
+**Deteksi Foto Cepat**
+Foto kamera baru terdeteksi dan ter-backup dalam hitungan detik, dengan perlindungan agar file yang masih ditulis kamera tidak gagal diunggah.
+
+**Scan Lebih Ringan**
+Scan koleksi, folder terpantau, dan database dibuat jauh lebih ringan. Folder terpantau diperiksa berkala tanpa membebani latar belakang, dan file lama yang sudah ter-backup tidak dikirim ulang.
+
+**Notifikasi Transfer**
+Notifikasi transfer kini bersih setelah selesai, tombol jeda dan batal berfungsi, dan notifikasi siaga tidak lagi menumpuk.
+
+**Stabilitas**
+Perbaikan migrasi database, pengaman ANR saat aplikasi dibuka, log diagnostik latar belakang, dan pengurangan penggunaan memori.
+
 ### v1.3.11-beta.16 (Build 154)
 
 - **Perbaikan Migrasi Database:** Indeks runtime lama kini dibuang sebelum validasi migrasi Room dan dibuat ulang setelah database terbuka, sehingga upgrade dari versi sebelumnya tidak lagi mengunci aplikasi saat dibuka.
