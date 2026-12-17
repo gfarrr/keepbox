@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonPin
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -117,6 +118,14 @@ fun SettingsScreen(
     onTestLoggingBotConnection: () -> Unit,
     onSendTestLogToGroup: () -> Unit,
     onDisconnectBot: (Boolean) -> Unit,
+    notificationBot: BotConnectionSummary? = null,
+    notificationBotForm: BotFormInputState = BotFormInputState(),
+    onNotificationBotTokenChange: (String) -> Unit = {},
+    onNotificationBotTargetIdChange: (String) -> Unit = {},
+    onTestNotificationBotConnection: () -> Unit = {},
+    onVerifyNotificationBotTarget: () -> Unit = {},
+    onDisconnectNotificationBot: () -> Unit = {},
+    onOpenNotificationForwarding: () -> Unit = {},
     onToggleAutoBackup: (Boolean) -> Unit,
     onToggleStandby24x7: (Boolean) -> Unit = {},
     isBatteryOptimized: Boolean = false,
@@ -405,6 +414,122 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // Section 1C: C. Bot Notifikasi (bot ketiga, opsional, terpisah dari Backup & Logging Bot)
+        if (notificationBot != null) {
+            item {
+                val statusColor = statusToColor(notificationBot.status)
+                LiquidGlassCard(accentGlow = statusColor) {
+                    LiquidSectionHeader(
+                        icon = Icons.Default.Notifications,
+                        title = "C. Bot Notifikasi",
+                        subtitle = "Bot terpisah khusus teruskan notifikasi",
+                        iconTint = glass.accentCyan,
+                        trailing = {
+                            LiquidStatusPill(
+                                text = notificationBot.status.displayLabel,
+                                color = statusColor,
+                                modifier = Modifier.testTag("badge_status_notification_bot")
+                            )
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Opsional dan mati secara bawaan. Notifikasi hanya dari aplikasi yang Anda pilih yang diteruskan ke Chat ID / Group ID tujuan bot ketiga ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = notificationBotForm.tokenInput,
+                        onValueChange = onNotificationBotTokenChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_notification_bot_token"),
+                        label = { Text("Bot Notifikasi API Token (Terpisah)") },
+                        placeholder = { Text("555555555:AAH...") },
+                        leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentCyan) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        shape = TextFieldShape16,
+                        colors = inputColors
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = notificationBotForm.targetChatIdInput,
+                        onValueChange = onNotificationBotTargetIdChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_notification_target_id"),
+                        label = { Text("Telegram Chat ID / Group ID Tujuan Notifikasi") },
+                        placeholder = { Text("Contoh: 123456789 atau -1001234567890") },
+                        leadingIcon = { Icon(Icons.Default.Notifications, contentDescription = null, tint = glass.accentCyan) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = TextFieldShape16,
+                        colors = inputColors
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiquidGlassButton(
+                            text = "Tes Koneksi",
+                            icon = Icons.Default.NetworkCheck,
+                            onClick = onTestNotificationBotConnection,
+                            enabled = !notificationBotForm.isBusy,
+                            modifier = Modifier.weight(1f),
+                            isPrimary = false,
+                            testTag = "btn_test_notification_bot_connection"
+                        )
+                        LiquidGlassButton(
+                            text = "Verifikasi",
+                            icon = Icons.Default.VerifiedUser,
+                            onClick = onVerifyNotificationBotTarget,
+                            enabled = !notificationBotForm.isBusy,
+                            modifier = Modifier.weight(1f),
+                            isPrimary = true,
+                            testTag = "btn_verify_notification_target"
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    LiquidGlassButton(
+                        text = "Pilih Aplikasi & Privasi Notifikasi",
+                        icon = Icons.Default.Notifications,
+                        onClick = onOpenNotificationForwarding,
+                        modifier = Modifier.fillMaxWidth(),
+                        isPrimary = false,
+                        testTag = "btn_open_notification_forwarding"
+                    )
+
+                    if (notificationBot.config != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LiquidGlassButton(
+                            text = "Hapus Konfigurasi Bot Notifikasi",
+                            icon = Icons.Default.LinkOff,
+                            onClick = onDisconnectNotificationBot,
+                            enabled = !notificationBotForm.isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            isPrimary = false,
+                            testTag = "settings_notification_bot_disconnect"
+                        )
+                    }
+
+                    BotFeedbackBanner(form = notificationBotForm, summary = notificationBot)
+                }
+            }
+        }
+
 
         // Section 2: Jaringan & Penggunaan Data (Tepat 3 Mode)
         item {
