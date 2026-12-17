@@ -168,13 +168,13 @@ private val BadgeDarkBgColor = Color(0xD907101F)
 private val MoreButtonBgColor = Color(0x88040A14)
 private val CloudBadgeBgColor = Color(0xCC061326)
 
-private val localVideoThumbSemaphore = Semaphore(2)
-private val localCoverExtractSemaphore = Semaphore(2)
-private val remoteCoverFetchSemaphore = Semaphore(3)
+private val localVideoThumbSemaphore = Semaphore(1)
+private val localCoverExtractSemaphore = Semaphore(1)
+private val remoteCoverFetchSemaphore = Semaphore(2)
 
 object CollectionCoverMemoryCache {
-    private const val MAX_CACHE_KB = 16 * 1024 // 16 MiB batas maksimum memori sampul
-    private const val MAX_ITEM_COUNT = 96
+    private const val MAX_CACHE_KB = 8 * 1024 // Beta.12: 8 MiB batas maksimum memori sampul
+    private const val MAX_ITEM_COUNT = 48
     @Volatile
     private var maxItemLimit = MAX_ITEM_COUNT
 
@@ -187,10 +187,10 @@ object CollectionCoverMemoryCache {
     }
 
     fun configureForLowEnd(isLowEnd: Boolean) {
-        val targetMaxItems = if (isLowEnd) 56 else MAX_ITEM_COUNT
+        val targetMaxItems = if (isLowEnd) 32 else MAX_ITEM_COUNT
         maxItemLimit = targetMaxItems
-        if (isLowEnd && cache.size() > 8 * 1024) {
-            cache.trimToSize(6 * 1024)
+        if (isLowEnd && cache.size() > 4 * 1024) {
+            cache.trimToSize(3 * 1024)
         }
     }
 
