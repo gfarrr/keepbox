@@ -1873,4 +1873,33 @@ class BackgroundAutoBackupRegressionTest {
         val conflict = pairing.validateBotToken(validToken, BotRole.NOTIFICATION)
         assertTrue(conflict is PairingStepResult.ValidationFailed)
     }
+
+    @Test
+    fun beta15AnrGuardStallDetectionAndDeferredStartup() {
+        // Deteksi macet utas utama: di bawah ambang aman, di atas ambang
+        // tercatat, detak kosong tidak dianggap macet.
+        assertFalse(com.example.logging.AnrGuard.isStall(1_000L, 3_999L))
+        assertTrue(com.example.logging.AnrGuard.isStall(1_000L, 4_000L))
+        assertTrue(com.example.logging.AnrGuard.isStall(1_000L, 9_000L))
+        assertFalse(com.example.logging.AnrGuard.isStall(0L, 99_000L))
+        assertEquals(3_000L, com.example.logging.AnrGuard.STALL_THRESHOLD_MS)
+
+        // Kerja berat startup ditunda, bukan bersamaan frame pertama.
+        assertTrue(ServiceLocator.ENGINE_HEAVY_STEP_DELAY_MS >= 3_000L)
+        assertTrue(
+            com.example.ui.MainBackupViewModel.FIRST_RESUME_FULL_SCAN_DELAY_MS >= 3_000L
+        )
+
+        // Log asinkron tetap menulis baris yang bisa dibaca kembali.
+        com.example.logging.BackgroundEventLog.appendAsync(
+            context, "STARTUP_TIMING", "AnrGuard", "TEST", "beta15"
+        )
+        var tail = ""
+        repeat(50) {
+            tail = com.example.logging.BackgroundEventLog.readTail(context)
+            if (tail.contains("STARTUP_TIMING")) return@repeat
+            Thread.sleep(20L)
+        }
+        assertTrue(tail.contains("STARTUP_TIMING"))
+    }
 }
