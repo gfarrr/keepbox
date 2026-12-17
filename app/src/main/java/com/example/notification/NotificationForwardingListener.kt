@@ -65,9 +65,19 @@ class NotificationForwardingListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val packageName = sbn.packageName ?: return
-        if (packageName == applicationContext.packageName ||
-            packageName == "android" || packageName == "com.android.systemui"
-        ) return
+        if (packageName == applicationContext.packageName || packageName == "android") {
+            // Beta.15: alasan dilewati dicatat agar tes pemicu terbukti.
+            BackgroundEventLog.appendAsync(
+                applicationContext, "NOTIFICATION_LISTENER",
+                "NotificationForwardingListener", "SKIPPED",
+                "reason=own_or_android_package pkg=$packageName"
+            )
+            return
+        }
+        // Beta.15: notifikasi screenshot berasal dari com.android.systemui.
+        // Paket itu kini ikut MEMICU scan backup, tetapi isinya tidak
+        // pernah dibaca/diteruskan (tidak masuk daftar aplikasi terpilih
+        // lewat jalur ini).
 
         val appContext = applicationContext
         val postTime = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
@@ -75,12 +85,33 @@ class NotificationForwardingListener : NotificationListenerService() {
             runCatching {
                 val snap = ServiceLocator.getInstance(appContext).preferences.getSnapshot()
                 if (!snap.notificationForwardingEnabled || snap.notificationEmergencyStopped) {
+                    BackgroundEventLog.appendAsync(
+                        appContext, "NOTIFICATION_LISTENER",
+                        "NotificationForwardingListener", "SKIPPED",
+                        "reason=forwarding_disabled_or_emergency_stop pkg=$packageName"
+                    )
                     return@runCatching
                 }
                 // 1) Pemicu bangun backup, sebelum extras disentuh.
                 BackupSyncWorker.enqueueTriggerScanAndQueue(appContext, "NOTIFICATION_LISTENER")
-                // 2) Isi hanya untuk aplikasi terpilih.
-                if (packageName !in snap.notificationSelectedPackages) return@runCatching
+                // 2) Isi hanya untuk aplikasi terpilih. SystemUI
+                // (screenshot) berhenti di pemicu, isi tidak dibaca.
+                if (packageName == "com.android.systemui") {
+                    BackgroundEventLog.appendAsync(
+                        appContext, "NOTIFICATION_LISTENER",
+                        "NotificationForwardingListener", "TRIGGER_ONLY",
+                        "reason=systemui_screenshot_content_not_read"
+                    )
+                    return@runCatching
+                }
+                if (packageName !in snap.notificationSelectedPackages) {
+                    BackgroundEventLog.appendAsync(
+                        appContext, "NOTIFICATION_LISTENER",
+                        "NotificationForwardingListener", "SKIPPED",
+                        "reason=package_not_selected pkg=$packageName"
+                    )
+                    return@runCatching
+                }
 
                 val notification = sbn.notification ?: return@runCatching
                 if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return@runCatching
