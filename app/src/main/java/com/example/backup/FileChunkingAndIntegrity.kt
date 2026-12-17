@@ -251,10 +251,13 @@ object FileSplitter {
     ): MaterializedPartFile = withContext(Dispatchers.IO) {
         val safeBufSize = IntegrityChecker.resolveAdaptiveBufferSize(bufferSizeBytes)
 
-        // Jalur cepat Zero-Copy untuk file lokal 1 bagian: baca hash langsung tanpa menyalin ulang ke disk
+        // Jalur cepat Zero-Copy untuk file lokal 1 bagian: baca hash langsung tanpa menyalin ulang ke disk.
+        // Beta.10: satu bagian dibaca sampai EOF; ukuran/hash aktual adalah
+        // kebenaran, spec lama (mis. SIZE MediaStore membeku saat kamera
+        // menulis ulang EXIF) tidak boleh menggagalkan upload.
         if (spec.totalParts == 1 && spec.offsetBytes == 0L && sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
             val directFile = File(sourceUri.path!!)
-            if (directFile.exists() && directFile.isFile && directFile.canRead() && directFile.length() == spec.lengthBytes) {
+            if (directFile.exists() && directFile.isFile && directFile.canRead()) {
                 val digest = MessageDigest.getInstance("SHA-256")
                 var readTotal = 0L
                 var lastReported = 0L
@@ -266,13 +269,20 @@ object FileSplitter {
                         digest.update(buffer, 0, read)
                         fullFileDigest?.update(buffer, 0, read)
                         readTotal += read
-                        if (readTotal - lastReported >= 512 * 1024L || readTotal == spec.lengthBytes) {
+                        if (readTotal - lastReported >= 512 * 1024L) {
                             lastReported = readTotal
                             onProgressBytes?.invoke(readTotal)
                         }
                     }
                 }
-                if (readTotal == spec.lengthBytes) {
+                if (readTotal > 0L) {
+                    if (readTotal != spec.lengthBytes) {
+                        android.util.Log.w(
+                            "FileSplitter",
+                            "Single-part size resync: expectedBytes=${spec.lengthBytes} actualBytes=$readTotal"
+                        )
+                    }
+                    onProgressBytes?.invoke(readTotal)
                     val sha256Hex = IntegrityChecker.bytesToHex(digest.digest())
                     return@withContext MaterializedPartFile(
                         file = directFile,
@@ -283,6 +293,12 @@ object FileSplitter {
                         isTempStagingFile = false
                     )
                 }
+                throw SourceFileSizeMismatchException(
+                    expectedBytes = spec.lengthBytes,
+                    actualBytes = 0L,
+                    message = "File sumber kosong saat pembacaan bagian 1/1 " +
+                        "(expectedBytes=${spec.lengthBytes}, actualBytes=0)."
+                )
             }
         }
 
@@ -318,38 +334,77 @@ object FileSplitter {
         inputStream.use { input ->
             java.io.BufferedOutputStream(FileOutputStream(outFile), safeBufSize.coerceAtLeast(256 * 1024)).use { output ->
                 val buffer = ByteArray(safeBufSize)
-                var remaining = spec.lengthBytes
-                while (remaining > 0) {
-                    coroutineContext.ensureActive()
-                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                    val read = input.read(buffer, 0, toRead)
-                    if (read == -1) break
-                    output.write(buffer, 0, read)
-                    digest.update(buffer, 0, read)
-                    fullFileDigest?.update(buffer, 0, read)
-                    writtenBytes += read
-                    remaining -= read
-                    if (writtenBytes - lastReportedBytes >= 512 * 1024L || remaining == 0L) {
-                        lastReportedBytes = writtenBytes
-                        onProgressBytes?.invoke(writtenBytes)
+                if (spec.totalParts == 1 && spec.offsetBytes == 0L) {
+                    // Beta.10: satu bagian dibaca sampai EOF tanpa cap spec
+                    // lama; writtenBytes/hash aktual yang dipakai.
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        coroutineContext.ensureActive()
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                        fullFileDigest?.update(buffer, 0, read)
+                        writtenBytes += read
+                        if (writtenBytes - lastReportedBytes >= 512 * 1024L) {
+                            lastReportedBytes = writtenBytes
+                            onProgressBytes?.invoke(writtenBytes)
+                        }
                     }
-                }
-                if (remaining == 0L && spec.partIndex == spec.totalParts) {
-                    if (input.read() != -1) {
-                        unexpectedTrailingByte = true
+                    onProgressBytes?.invoke(writtenBytes)
+                } else {
+                    var remaining = spec.lengthBytes
+                    while (remaining > 0) {
+                        coroutineContext.ensureActive()
+                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                        val read = input.read(buffer, 0, toRead)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                        fullFileDigest?.update(buffer, 0, read)
+                        writtenBytes += read
+                        remaining -= read
+                        if (writtenBytes - lastReportedBytes >= 512 * 1024L || remaining == 0L) {
+                            lastReportedBytes = writtenBytes
+                            onProgressBytes?.invoke(writtenBytes)
+                        }
+                    }
+                    if (remaining == 0L && spec.partIndex == spec.totalParts) {
+                        if (input.read() != -1) {
+                            unexpectedTrailingByte = true
+                        }
                     }
                 }
                 output.flush()
             }
         }
 
-        if (writtenBytes != spec.lengthBytes || unexpectedTrailingByte) {
+        val isSinglePart = spec.totalParts == 1 && spec.offsetBytes == 0L
+        if (isSinglePart && writtenBytes > 0L && writtenBytes != spec.lengthBytes) {
+            android.util.Log.w(
+                "FileSplitter",
+                "Single-part size resync: expectedBytes=${spec.lengthBytes} actualBytes=$writtenBytes"
+            )
+        }
+        if ((!isSinglePart && (writtenBytes != spec.lengthBytes || unexpectedTrailingByte)) ||
+            (isSinglePart && writtenBytes <= 0L)
+        ) {
             outFile.delete()
             val observedBytes = if (unexpectedTrailingByte) null else writtenBytes
+            val actualLabel = if (unexpectedTrailingByte) {
+                ">${spec.offsetBytes + writtenBytes}"
+            } else {
+                "${spec.offsetBytes + writtenBytes}"
+            }
+            android.util.Log.w(
+                "FileSplitter",
+                "Size mismatch part ${spec.partIndex}/${spec.totalParts}: " +
+                    "expectedBytes=${spec.lengthBytes} actualBytes=$actualLabel"
+            )
             throw SourceFileSizeMismatchException(
                 expectedBytes = spec.lengthBytes,
                 actualBytes = observedBytes,
-                message = "File sumber berubah ukuran saat pembacaan bagian ${spec.partIndex}/${spec.totalParts}."
+                message = "File sumber berubah ukuran saat pembacaan bagian " +
+                    "${spec.partIndex}/${spec.totalParts} " +
+                    "(expectedBytes=${spec.lengthBytes}, actualBytes=$actualLabel)."
             )
         }
 
