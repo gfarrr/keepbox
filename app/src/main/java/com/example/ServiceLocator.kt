@@ -69,14 +69,14 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val profile = ServiceLocator.getInstance(this).devicePerformanceProfile
         com.example.ui.screens.CollectionCoverMemoryCache.configureForLowEnd(profile.isLowEndDevice)
-        val cacheFraction = if (profile.isLowEndDevice) 0.14 else 0.22
+        val cacheFraction = if (profile.isLowEndDevice) 0.08 else 0.15
         val diskBytes = if (profile.isLowEndDevice) 32L * 1024L * 1024L else 64L * 1024L * 1024L
         return ImageLoader.Builder(this)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowRgb565(true)
             .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !profile.isLowEndDevice)
             .crossfade(false)
-            .bitmapFactoryMaxParallelism(if (profile.isLowEndDevice) 2 else 3)
+            .bitmapFactoryMaxParallelism(if (profile.isLowEndDevice) 1 else 2)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(cacheFraction)
@@ -556,6 +556,9 @@ class ServiceLocator private constructor(context: Context) {
      * tanpa membuat CoroutineScope baru dan tanpa menyalakan Foreground Service jika tidak ada transfer aktif.
      */
     fun onAppMovedToBackground() {
+        // Beta.12: lepas cache UI/scan begitu ke latar belakang agar
+        // proses siaga tidak membawa memori Koleksi berjam-jam.
+        runCatching { onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) }
         engineScope.launch {
             runCatching {
                 val snap = preferences.getSnapshot()
