@@ -1902,4 +1902,93 @@ class BackgroundAutoBackupRegressionTest {
         }
         assertTrue(tail.contains("STARTUP_TIMING"))
     }
+    @Test
+    fun beta16Migration34DropsRuntimeIndexesBeforeRoomValidation() {
+        val dbName = "beta16-migration-${System.nanoTime()}.db"
+        context.deleteDatabase(dbName)
+        try {
+            // Buat skema v4 asli Room, lalu mundurkan menjadi keadaan v3
+            // pengguna lama: tabel notifikasi belum ada, enam indeks runtime
+            // ekstra ada, dan marker beta.15 sudah done=1.
+            val created = Room.databaseBuilder(context, BackupDatabase::class.java, dbName)
+                .allowMainThreadQueries()
+                .build()
+            created.openHelper.writableDatabase
+            created.close()
+
+            val path = context.getDatabasePath(dbName)
+            val raw = android.database.sqlite.SQLiteDatabase.openDatabase(
+                path.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            raw.execSQL("DROP TABLE IF EXISTS queued_notifications")
+            raw.execSQL("DROP TABLE IF EXISTS notification_dedup")
+            listOf(
+                "CREATE INDEX index_backup_items_sourceUri ON backup_items(sourceUri)",
+                "CREATE INDEX index_backup_items_createdAt ON backup_items(createdAt DESC)",
+                "CREATE INDEX index_backup_items_name_size ON backup_items(displayName, sizeBytes)",
+                "CREATE INDEX index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)",
+                "CREATE INDEX index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)",
+                "CREATE INDEX index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)",
+                "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                    "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)",
+                "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 1)"
+            ).forEach { raw.execSQL(it) }
+            raw.version = 3
+            raw.close()
+
+            // Membuka database menjalankan MIGRATION_3_4 + validasi Room +
+            // onOpen. Tanpa drop indeks runtime, validasi TableInfo gagal.
+            val migrated = Room.databaseBuilder(context, BackupDatabase::class.java, dbName)
+                .addMigrations(BackupDatabase.MIGRATION_3_4)
+                .addCallback(BackupDatabase.runtimeIndexCallback)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val sqlite = migrated.openHelper.writableDatabase
+                val indexNames = BackupDatabase.RUNTIME_INDEX_NAMES
+                    .joinToString(",") { "'$it'" }
+                val runtimeIndexCount = sqlite.query(
+                    "SELECT COUNT(*) FROM sqlite_master " +
+                        "WHERE type = 'index' AND name IN ($indexNames)"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                // Dibuang sebelum validasi, lalu dibuat ulang oleh onOpen.
+                assertEquals(6, runtimeIndexCount)
+                val markerDone = sqlite.query(
+                    "SELECT done FROM runtime_index_marker WHERE id = 1"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                assertEquals(1, markerDone)
+                val queuedTableCount = sqlite.query(
+                    "SELECT COUNT(*) FROM sqlite_master " +
+                        "WHERE type = 'table' AND name = 'queued_notifications'"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                assertEquals(1, queuedTableCount)
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun beta16AnrGuardOnlyMonitorsStartupOrForeground() {
+        val guard = com.example.logging.AnrGuard
+        // Jendela startup: dipantau walau background.
+        assertTrue(guard.shouldMonitor(false, 1_000L, 61_000L))
+        // Setelah startup dan background: berhenti, tidak cegah deep sleep.
+        assertFalse(guard.shouldMonitor(false, 61_000L, 61_000L))
+        assertFalse(guard.shouldMonitor(false, 999_000L, 61_000L))
+        // Foreground selalu dipantau.
+        assertTrue(guard.shouldMonitor(true, 999_000L, 61_000L))
+        assertTrue(ServiceLocator.ENGINE_UI_START_DELAY_MS >= 3_000L)
+    }
 }
