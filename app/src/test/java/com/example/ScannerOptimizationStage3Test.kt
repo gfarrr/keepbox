@@ -94,6 +94,7 @@ class ScannerOptimizationStage3Test {
             clearLoggingBotConfig()
         }
         prefs = AppPreferencesRepository(context)
+        prefs.resetSafScanThrottleForTesting()
         runBlocking {
             prefs.setMaxConcurrentUploads(1)
             prefs.setUploadSpeedMode(UploadSpeedMode.SEDANG)
@@ -523,6 +524,8 @@ class ScannerOptimizationStage3Test {
 
         val fdOpensAfterFirstScan = Stage3FakeSafDocumentsProvider.openFdCount.get()
 
+        // Beta.9: lewati throttle SAF 10 menit untuk menguji jalur unchanged.
+        prefs.recordSafIncrementalScanAtMs(System.currentTimeMillis() - 11 * 60_000L)
         // Scan 2 (Incremental Scan tanpa perubahan): semua 20 dokumen terdeteksi tidak berubah secara O(1)
         val secondScan = scanner.scanCoordinator.submitScanAndAwait(
             ScanRequest(

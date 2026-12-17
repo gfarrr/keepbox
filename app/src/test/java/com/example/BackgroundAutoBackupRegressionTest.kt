@@ -101,6 +101,7 @@ class BackgroundAutoBackupRegressionTest {
             clearLoggingBotConfig()
         }
         prefs = AppPreferencesRepository(context)
+        prefs.resetSafScanThrottleForTesting()
         runBlocking {
             prefs.setAutoBackupEnabled(true)
             prefs.setCategoryEnabled(photos = true, videos = false, documents = false)
@@ -1589,5 +1590,130 @@ class BackgroundAutoBackupRegressionTest {
         )
         assertTrue(outcome is com.example.backup.EnqueueOutcome.DuplicateDetected)
         assertEquals(1, dao.getAllItemsSnapshot().size)
+    }
+
+    private suspend fun insertSafDir(name: String, vararg files: String): Pair<File, String> {
+        val dir = File(tempRootDir, name).apply { mkdirs() }
+        for ((i, f) in files.withIndex()) {
+            File(dir, f).writeBytes(ByteArray(1024 + i) { (it % 251).toByte() })
+        }
+        val uri = Uri.fromFile(dir).toString()
+        db.backupDao().insertMonitoredFolder(
+            MonitoredFolderEntity(treeUri = uri, displayName = name, enabled = true, addedAt = System.currentTimeMillis())
+        )
+        return dir to uri
+    }
+
+    @Test
+    fun `test 36 - saf incremental throttle 10 minutes persisted across process death`() = runBlocking {
+        val (dir, _) = insertSafDir("saf_throttle", "saf_one.pdf")
+        val queued1 = scanner.requestSafScan(source = ScanTriggerSource.WORK_MANAGER)
+        assertEquals(1, queued1)
+        assertTrue(prefs.getLastSafIncrementalScanAtMs() > 0L)
+        assertTrue(prefs.safIncrementalThrottleRemainingMs() > 0L)
+
+        // File baru dalam jendela 10 menit: scan latar belakang di-skip.
+        File(dir, "saf_two.pdf").writeBytes(ByteArray(2048) { 7 })
+        val queued2 = scanner.requestSafScan(source = ScanTriggerSource.WORK_MANAGER)
+        assertEquals(0, queued2)
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "saf_two.pdf" })
+        // Event tidak hilang: dirty persisten tertandai.
+        assertTrue(prefs.getPersistedDirtySafTrees().isNotEmpty())
+
+        // Proses mati: instance prefs baru tetap membaca throttle persisten.
+        val prefsAfterDeath = AppPreferencesRepository(context)
+        assertTrue(prefsAfterDeath.safIncrementalThrottleRemainingMs() > 0L)
+
+        // Setelah 10 menit lewat, scan jalan lagi dan file kedua masuk.
+        prefs.recordSafIncrementalScanAtMs(System.currentTimeMillis() - 10 * 60_000L - 1_000L)
+        val queued3 = scanner.requestSafScan(source = ScanTriggerSource.WORK_MANAGER)
+        assertEquals(1, queued3)
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "saf_two.pdf" })
+    }
+
+    @Test
+    fun `test 37 - media fast path unaffected by saf throttle`() = runBlocking {
+        insertSafDir("saf_throttle_media", "saf_waiting.pdf")
+        prefs.recordSafIncrementalScanAtMs(System.currentTimeMillis())
+        Stage3FakeMediaStoreProvider.addMediaRow(
+            id = 9701L,
+            displayName = "fast_9701.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 8192L,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
+            generationAdded = 970L,
+            isPending = 0,
+            createDiskFile = true
+        )
+        val uri = Uri.parse("content://media/external/images/media/9701")
+        val queued = scanner.requestMediaScan(
+            source = ScanTriggerSource.CONTENT_OBSERVER,
+            changedUris = listOf(uri)
+        )
+        assertEquals(1, queued)
+        assertNotNull(db.backupDao().findAnyByUri(uri.toString()))
+        // SAF tetap tertahan throttle.
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "saf_waiting.pdf" })
+    }
+
+    @Test
+    fun `test 38 - saf full hourly in background and manual bypass`() = runBlocking {
+        val (dir, _) = insertSafDir("saf_full", "full_one.pdf")
+        val now = System.currentTimeMillis()
+        // Full baru saja jalan: full latar belakang berikutnya di-skip SAF-nya.
+        prefs.recordSafFullScanAtMs(now)
+        val queuedFull = scanner.requestFullReconciliation(
+            source = ScanTriggerSource.WORK_MANAGER,
+            sinceTimestampMillis = 0L,
+            includeAllUnbackedUp = true
+        )
+        assertEquals(0, queuedFull)
+        assertNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "full_one.pdf" })
+
+        // Manual bebas throttle.
+        val queuedManual = scanner.requestFullReconciliation(
+            source = ScanTriggerSource.MANUAL,
+            sinceTimestampMillis = 0L,
+            includeAllUnbackedUp = true
+        )
+        assertTrue(queuedManual >= 1)
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "full_one.pdf" })
+
+        // Setelah sejam, full latar belakang jalan lagi.
+        File(dir, "full_two.pdf").writeBytes(ByteArray(2048) { 9 })
+        prefs.recordSafFullScanAtMs(System.currentTimeMillis() - 61 * 60_000L)
+        val queuedHourly = scanner.requestFullReconciliation(
+            source = ScanTriggerSource.WORK_MANAGER,
+            sinceTimestampMillis = 0L,
+            includeAllUnbackedUp = true
+        )
+        assertTrue(queuedHourly >= 1)
+        assertNotNull(db.backupDao().getAllItemsSnapshot().firstOrNull { it.displayName == "full_two.pdf" })
+    }
+
+    @Test
+    fun `test 39 - unchanged saf rescan does not enqueue or rewrite metadata`() = runBlocking {
+        val (_, uri) = insertSafDir("saf_unchanged", "same_one.pdf", "same_two.pdf")
+        val queued1 = scanner.requestSafScan(source = ScanTriggerSource.WORK_MANAGER)
+        assertEquals(2, queued1)
+        val metaBefore = db.backupDao().getSafMetadataForTree(uri)
+        assertEquals(2, metaBefore.size)
+        val itemsBefore = db.backupDao().getAllItemsSnapshot().size
+
+        prefs.recordSafIncrementalScanAtMs(System.currentTimeMillis() - 11 * 60_000L)
+        val queued2 = scanner.requestSafScan(source = ScanTriggerSource.WORK_MANAGER)
+        assertEquals(0, queued2)
+        assertEquals(itemsBefore, db.backupDao().getAllItemsSnapshot().size)
+        // Metadata unchanged tidak ditulis ulang (lastSeenAt tetap).
+        val metaAfter = db.backupDao().getSafMetadataForTree(uri)
+        assertEquals(
+            metaBefore.associate { it.docUri to it.lastSeenAt },
+            metaAfter.associate { it.docUri to it.lastSeenAt }
+        )
+    }
+
+    @Test
+    fun beta9StandbyTickIsSixtySeconds() {
+        org.junit.Assert.assertEquals(60_000L, com.example.worker.BackupForegroundService.STANDBY_WATCH_INTERVAL_MS)
     }
 }

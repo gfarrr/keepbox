@@ -99,6 +99,7 @@ class ExampleRobolectricTest {
             clearLoggingBotConfig()
         }
         prefs = AppPreferencesRepository(context)
+        prefs.resetSafScanThrottleForTesting()
         runBlocking {
             prefs.setMaxConcurrentUploads(1)
             prefs.setUploadSpeedMode(UploadSpeedMode.SEDANG)

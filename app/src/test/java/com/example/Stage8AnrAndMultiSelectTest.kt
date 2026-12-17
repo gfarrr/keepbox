@@ -152,6 +152,7 @@ class Stage8AnrAndMultiSelectTest {
             clearLoggingBotConfig()
         }
         prefs = AppPreferencesRepository(context)
+        prefs.resetSafScanThrottleForTesting()
         runBlocking {
             prefs.setAutoBackupEnabled(true)
             prefs.setCategoryEnabled(photos = true, videos = true, documents = true)

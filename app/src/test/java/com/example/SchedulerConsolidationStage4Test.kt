@@ -85,6 +85,7 @@ class SchedulerConsolidationStage4Test {
             clearLoggingBotConfig()
         }
         prefs = AppPreferencesRepository(context)
+        prefs.resetSafScanThrottleForTesting()
         runBlocking {
             prefs.setAutoBackupEnabled(true)
             prefs.setNetworkPolicy(NetworkPolicyMode.WIFI_AND_CELLULAR)

@@ -88,6 +88,7 @@ class FullSystemValidationStage7Test {
             .build()
         dao = database.backupDao()
         preferences = AppPreferencesRepository(context)
+        preferences.resetSafScanThrottleForTesting()
         tokenStore = SecureTokenStore(context).apply {
             clearBackupBotConfig()
             clearLoggingBotConfig()
