@@ -36,7 +36,10 @@ import com.example.network.TelegramApiResult
 import com.example.network.TelegramBackupClient
 import com.example.network.TelegramDocumentReceipt
 import com.example.network.TelegramPairingManager
+import com.example.notification.NotificationForwarder
 import com.example.security.BotConfigStatus
+import com.example.security.BotRole
+import com.example.security.VerifiedBotConfig
 import com.example.security.SecureTokenStore
 import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
@@ -1789,5 +1792,85 @@ class BackgroundAutoBackupRegressionTest {
         assertFalse(scheduler.allPendingJobs.any {
             it.id == MediaTriggerJobService.JOB_ID_NATIVE_CHARGING_TRIGGER
         })
+    }
+    @Test
+    fun beta14NotificationForwardingDefaultsFilterDedupAndThirdBot() = runBlocking {
+        // Bawaan mati, daftar aplikasi kosong.
+        val snap = prefs.getSnapshot()
+        assertFalse(snap.notificationForwardingEnabled)
+        assertTrue(snap.notificationSelectedPackages.isEmpty())
+        assertFalse(snap.notificationEmergencyStopped)
+
+        // Filter: hanya paket terpilih, kata kunci sertakan/kecualikan.
+        val selected = setOf("com.whatsapp")
+        assertTrue(NotificationForwarder.passesFilter(
+            selected, "com.whatsapp", "Budi", "transfer diterima", "", ""
+        ))
+        assertFalse(NotificationForwarder.passesFilter(
+            selected, "com.other", "Budi", "transfer diterima", "", ""
+        ))
+        assertFalse(NotificationForwarder.passesFilter(
+            selected, "com.whatsapp", "Promo", "diskon besar", "", "promo, diskon"
+        ))
+        assertFalse(NotificationForwarder.passesFilter(
+            selected, "com.whatsapp", "Budi", "halo", "transfer", ""
+        ))
+
+        // Fingerprint stabil dalam bucket, beda isi beda sidik.
+        val now = System.currentTimeMillis()
+        val fp1 = NotificationForwarder.computeFingerprint("com.whatsapp", "Budi", "halo  dunia", now)
+        val fp2 = NotificationForwarder.computeFingerprint("com.whatsapp", "Budi", "halo dunia", now + 1000)
+        val fp3 = NotificationForwarder.computeFingerprint("com.whatsapp", "Budi", "pesan lain", now)
+        assertEquals(fp1, fp2)
+        assertFalse(fp1 == fp3)
+
+        // Antrean + dedup Room (migrasi 3->4 tabel baru).
+        val dao = db.backupDao()
+        val inserted = dao.insertQueuedNotification(
+            com.example.data.db.QueuedNotificationEntity(
+                fingerprint = fp1, packageName = "com.whatsapp", appLabel = "WhatsApp",
+                payload = "halo", createdAt = now, expiresAt = now + 60_000
+            )
+        )
+        assertTrue(inserted > 0)
+        // Fingerprint unik: duplikat diabaikan.
+        assertEquals(-1L, dao.insertQueuedNotification(
+            com.example.data.db.QueuedNotificationEntity(
+                fingerprint = fp1, packageName = "com.whatsapp", appLabel = "WhatsApp",
+                payload = "halo", createdAt = now, expiresAt = now + 60_000
+            )
+        ))
+        dao.insertNotificationDedup(
+            com.example.data.db.NotificationDedupEntity(fp1, now, now + 60_000)
+        )
+        assertNotNull(dao.findValidNotificationDedup(fp1, now))
+        assertEquals(1, dao.countQueuedNotifications())
+
+        // Bot ketiga tersimpan terpisah di vault yang sama.
+        tokenStore.saveNotificationBotConfig(
+            VerifiedBotConfig(
+                token = "555555555:AAH_notification_token_1234567890",
+                botId = 555555555L, botUsername = "notif_bot", botFirstName = "Notif",
+                verifiedChatId = 111222333L, verifiedChatTitle = "Tujuan Notifikasi",
+                verifiedUserId = 0L, verifiedAt = now, lastCheckedAt = now,
+                lastCheckOk = true, verificationStatus = BotConfigStatus.BERHASIL.name
+            )
+        )
+        assertEquals("notif_bot", tokenStore.getNotificationBotConfig()?.botUsername)
+        assertEquals("notif_bot", tokenStore.getBotConfig(BotRole.NOTIFICATION)?.botUsername)
+        assertTrue(tokenStore.getNotificationBotConfig()!!.isReadyForDispatch)
+
+        // Token yang sama dengan bot lain ditolak sebelum jaringan.
+        tokenStore.saveBackupBotConfig(
+            VerifiedBotConfig(
+                token = validToken, botId = 123456789L, botUsername = "backup_bot",
+                botFirstName = "Backup", verifiedChatId = chatId,
+                verifiedChatTitle = "Tujuan Backup", verifiedUserId = 0L,
+                verifiedAt = now, lastCheckedAt = now, lastCheckOk = true,
+                verificationStatus = BotConfigStatus.BERHASIL.name
+            )
+        )
+        val conflict = pairing.validateBotToken(validToken, BotRole.NOTIFICATION)
+        assertTrue(conflict is PairingStepResult.ValidationFailed)
     }
 }
