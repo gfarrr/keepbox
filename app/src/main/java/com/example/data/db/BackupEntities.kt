@@ -305,7 +305,10 @@ data class QueuedNotificationEntity(
     val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val expiresAt: Long = 0L,
-    val lastError: String? = null
+    val lastError: String? = null,
+    // v1.4.1-beta.1 (DB v5): jatuh tempo percobaan berikutnya (backoff
+    // per item / retry_after 429). Null berarti boleh dikirim sekarang.
+    val nextRetryAt: Long? = null
 )
 
 /** Beta.14: sidik jari anti-duplikat notifikasi (pola DuplicateGuard Bridge). */

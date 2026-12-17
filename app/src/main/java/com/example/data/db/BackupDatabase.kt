@@ -398,8 +398,11 @@ interface BackupDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertQueuedNotification(item: QueuedNotificationEntity): Long
 
-    @Query("SELECT * FROM queued_notifications WHERE status = 'QUEUED' AND expiresAt > :nowMillis ORDER BY createdAt ASC LIMIT :limit")
+    @Query("SELECT * FROM queued_notifications WHERE status = 'QUEUED' AND expiresAt > :nowMillis AND (nextRetryAt IS NULL OR nextRetryAt <= :nowMillis) ORDER BY createdAt ASC LIMIT :limit")
     suspend fun getQueuedNotifications(nowMillis: Long, limit: Int = 20): List<QueuedNotificationEntity>
+
+    @Query("SELECT MIN(nextRetryAt) FROM queued_notifications WHERE status = 'QUEUED' AND nextRetryAt IS NOT NULL")
+    suspend fun earliestQueuedNextRetryAt(): Long?
 
     @Query("SELECT COUNT(*) FROM queued_notifications WHERE status = 'QUEUED'")
     suspend fun countQueuedNotifications(): Int
@@ -407,8 +410,13 @@ interface BackupDao {
     @Query("DELETE FROM queued_notifications WHERE id = :id")
     suspend fun deleteQueuedNotification(id: Long)
 
-    @Query("UPDATE queued_notifications SET retryCount = retryCount + 1, lastError = :error WHERE id = :id")
-    suspend fun incrementQueuedNotificationRetry(id: Long, error: String?)
+    @Query("UPDATE queued_notifications SET retryCount = retryCount + 1, lastError = :error, nextRetryAt = :nextRetryAt WHERE id = :id")
+    suspend fun incrementQueuedNotificationRetry(id: Long, error: String?, nextRetryAt: Long)
+
+    // Rate-limit 429 bersifat per chat: tunda seluruh antrean tanpa
+    // membakar retryCount item mana pun.
+    @Query("UPDATE queued_notifications SET nextRetryAt = :nextRetryAt, lastError = :error WHERE status = 'QUEUED' AND (nextRetryAt IS NULL OR nextRetryAt < :nextRetryAt)")
+    suspend fun deferAllQueuedNotifications(nextRetryAt: Long, error: String?)
 
     @Query("UPDATE queued_notifications SET status = 'FAILED', lastError = :error WHERE id = :id")
     suspend fun markQueuedNotificationFailed(id: Long, error: String?)
@@ -444,7 +452,7 @@ interface BackupDao {
         QueuedNotificationEntity::class,
         NotificationDedupEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class BackupDatabase : RoomDatabase() {
@@ -574,6 +582,33 @@ abstract class BackupDatabase : RoomDatabase() {
         }
 
         /**
+         * v1.4.1-beta.1: kolom nextRetryAt untuk backoff per item dan
+         * retry_after 429 pada antrean notifikasi. Sama seperti migrasi
+         * 3->4, enam indeks runtime yang tidak dikenal skema entitas harus
+         * dibuang SEBELUM Room memvalidasi hasil migrasi, dan marker
+         * direset agar onOpen membuatnya ulang setelah validasi lolos.
+         * Tanpa ini upgrade dari v1.4.0 gagal validasi TableInfo dan
+         * database tidak bisa dibuka (pelajaran beta.14-16).
+         */
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
+                db.execSQL(
+                    "ALTER TABLE queued_notifications ADD COLUMN nextRetryAt INTEGER"
+                )
+            }
+        }
+
+        /**
          * Membuat indeks runtime setelah Room selesai memvalidasi skema.
          * Marker persisten membuat enam CREATE INDEX hanya berjalan sekali,
          * bukan di setiap open. Migrasi 3->4 mereset marker karena indeks
@@ -610,7 +645,7 @@ abstract class BackupDatabase : RoomDatabase() {
                     "telegram_auto_backup.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(runtimeIndexCallback)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
