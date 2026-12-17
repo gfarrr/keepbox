@@ -112,6 +112,14 @@ data class ScanSkippedFileReason(
     val timestampMillis: Long = System.currentTimeMillis()
 )
 
+/** Beta.9: mode throttle scan SAF. Background incremental maks 10 menit
+ * sekali, background full maks sejam sekali, manual/app-open bebas. */
+enum class SafScanMode {
+    BACKGROUND_INCREMENTAL,
+    BACKGROUND_FULL,
+    MANUAL_OR_APP_OPEN
+}
+
 /**
  * Mengamati perubahan MediaStore (Foto, Video, Audio, Unduhan, dan File umum) melalui ContentObserver,
  * memantau secara berkala di latar belakang, serta memindai folder SAF secara inkremental berbasis indeks metadata.
@@ -240,6 +248,22 @@ class MediaDetectionAndScanner(
         lastBackgroundTriggerMillis = now
         return false
     }
+
+    /** Beta.9: upsert metadata hanya bila berubah material; lastSeenAt saja
+     * bukan alasan write (menghentikan write-amplification file unchanged). */
+    private fun safMetadataMateriallyDifferent(
+        prev: SafDocumentMetadataEntity,
+        next: SafDocumentMetadataEntity
+    ): Boolean =
+        prev.displayName != next.displayName ||
+            prev.mimeType != next.mimeType ||
+            prev.sizeBytes != next.sizeBytes ||
+            prev.sizeKnown != next.sizeKnown ||
+            prev.providerLastModified != next.providerLastModified ||
+            prev.lastModifiedKnown != next.lastModifiedKnown ||
+            prev.parentDocumentId != next.parentDocumentId ||
+            prev.treeUri != next.treeUri ||
+            prev.documentId != next.documentId
 
     private fun recordSafMetadataInRamBounded(entity: SafDocumentMetadataEntity) {
         if (knownSafFileMetadata.size >= 5_000 && !knownSafFileMetadata.containsKey(entity.docUri)) {
@@ -635,7 +659,11 @@ class MediaDetectionAndScanner(
         scanCoordinator.cancelActiveAndPendingScansAsync("Continuous background watch dihentikan")
     }
 
+    @Volatile private var lastSafObserverSignature: String? = null
+    @Volatile private var lastSafObserverCheckAtMs: Long = 0L
     fun registerObserversIfNeeded() {
+        if (observerRegistered && lastSafObserverSignature != null &&
+            System.currentTimeMillis() - lastSafObserverCheckAtMs < 10 * 60_000L) return
         if (!observerRegistered) {
             try {
                 sessionStartMillis = System.currentTimeMillis()
@@ -712,6 +740,10 @@ class MediaDetectionAndScanner(
         scope.launch {
             runCatching {
                 val folders = dao.getEnabledMonitoredFolders()
+                val sig = folders.joinToString(",") { it.treeUri }
+                lastSafObserverCheckAtMs = System.currentTimeMillis()
+                if (sig == lastSafObserverSignature) return@runCatching
+                lastSafObserverSignature = sig
                 // Ingat tree URI agar trigger native SAF bisa dipasang
                 // saat proses dingin/mati.
                 com.example.worker.MediaTriggerJobService.rememberSafTreeUris(
@@ -1292,7 +1324,12 @@ class MediaDetectionAndScanner(
                 targetTreeUris = safTargetUris,
                 scanAllFolders = batch.scanAllSafFolders && safTargetUris.isEmpty(),
                 uriSummaryMap = uriSummaryMap,
-                forceFullReconciliation = false
+                forceFullReconciliation = false,
+                safScanMode = if (batch.primarySource == ScanTriggerSource.MANUAL) {
+                    SafScanMode.MANUAL_OR_APP_OPEN
+                } else {
+                    SafScanMode.BACKGROUND_INCREMENTAL
+                }
             ).also { dbLookupCounter += it.dbLookupCount }
         } else {
             SafScanInternalOutput.EMPTY
@@ -1392,7 +1429,14 @@ class MediaDetectionAndScanner(
             targetTreeUris = batch.safTreeUris,
             scanAllFolders = batch.scanAllSafFolders || batch.safTreeUris.isEmpty(),
             uriSummaryMap = uriSummaryMap,
-            forceFullReconciliation = false
+            forceFullReconciliation = false,
+            safScanMode = if (batch.primarySource == ScanTriggerSource.MANUAL ||
+                batch.manualAction == ManualScanAction.SAF_DIRECT_ENQUEUE
+            ) {
+                SafScanMode.MANUAL_OR_APP_OPEN
+            } else {
+                SafScanMode.BACKGROUND_INCREMENTAL
+            }
         )
         dbLookupCounter += safOutput.dbLookupCount
 
@@ -1581,15 +1625,12 @@ class MediaDetectionAndScanner(
             val recentFiles = mutableListOf<java.io.File>()
             for (root in publicDirs) {
                 if (!root.exists() || !root.canRead()) continue
-                collectRecentFilesFromDir(root, recentMinDateMillis, currentDepth = 0, maxDepth = 4, out = recentFiles)
+                collectRecentFilesFromDir(root, recentMinDateMillis, currentDepth = 0, maxDepth = 2, out = recentFiles)
             }
             if (recentFiles.isNotEmpty()) {
-                android.media.MediaScannerConnection.scanFile(
-                    context,
-                    recentFiles.map { it.absolutePath }.toTypedArray(),
-                    null,
-                    null
-                )
+                val unindexed = recentFiles.filter { it.absolutePath !in mediaStoreIndexedPaths }
+                if (unindexed.isNotEmpty()) android.media.MediaScannerConnection.scanFile(
+                    context, unindexed.map { it.absolutePath }.toTypedArray(), null, null)
                 val existingMediaNames = outCandidates
                     .map { it.displayName.trim().lowercase() }
                     .toHashSet()
@@ -1914,6 +1955,7 @@ class MediaDetectionAndScanner(
         synchronized(summaryMapCacheLock) {
             val cached = cachedSummaryMap
             if (cached != null && nowMs - cachedSummaryMapAtMs < 15_000L) return cached
+            if (cached != null) { cachedSummaryMap = null; cachedSummaryMapAtMs = 0L }
         }
         val built = buildBackupUriSummaryMapUncached()
         synchronized(summaryMapCacheLock) {
@@ -2117,7 +2159,12 @@ class MediaDetectionAndScanner(
             targetTreeUris = batch.safTreeUris,
             scanAllFolders = batch.scanAllSafFolders || batch.safTreeUris.isEmpty(),
             uriSummaryMap = uriSummaryMap,
-            forceFullReconciliation = includeAllUnbackedUp
+            forceFullReconciliation = includeAllUnbackedUp,
+            safScanMode = if (batch.primarySource == ScanTriggerSource.MANUAL) {
+                SafScanMode.MANUAL_OR_APP_OPEN
+            } else {
+                SafScanMode.BACKGROUND_FULL
+            }
         )
         dbLookupCounter += safOutput.dbLookupCount
         candidates.addAll(safOutput.candidates)
@@ -3747,8 +3794,10 @@ class MediaDetectionAndScanner(
         scanAllFolders: Boolean = true,
         uriSummaryMap: Map<String, BackupUriStatusSummary> = emptyMap(),
         forceFullReconciliation: Boolean = false,
-        includeAlreadyBackedUp: Boolean = false
+        includeAlreadyBackedUp: Boolean = false,
+        safScanMode: SafScanMode = SafScanMode.MANUAL_OR_APP_OPEN
     ): SafScanInternalOutput {
+        val safScanStartMs = System.currentTimeMillis()
         val result = mutableListOf<MediaCandidateSummary>()
         var dbLookups = 0
         val allEnabledFolders = dao.getEnabledMonitoredFolders().also { dbLookups++ }
@@ -3762,6 +3811,47 @@ class MediaDetectionAndScanner(
         }
         if (folders.isEmpty()) {
             return SafScanInternalOutput.EMPTY.copy(dbLookupCount = dbLookups)
+        }
+
+        // Beta.9 gate throttle SAF: satu pintu traversal untuk semua pemicu
+        // latar belakang (standby/periodik/native/watchdog/observer/boot).
+        // Timestamp persisten, jadi process death tidak me-reset throttle.
+        val throttleNowMs = System.currentTimeMillis()
+        val throttleRemainingMs = when (safScanMode) {
+            SafScanMode.BACKGROUND_INCREMENTAL ->
+                preferences.safIncrementalThrottleRemainingMs(throttleNowMs)
+            SafScanMode.BACKGROUND_FULL -> {
+                val lastFull = preferences.getLastSafFullScanAtMs()
+                if (lastFull <= 0L) 0L else
+                    (com.example.data.prefs.AppPreferencesRepository.SAF_FULL_THROTTLE_MS -
+                        (throttleNowMs - lastFull)).coerceAtLeast(0L)
+            }
+            SafScanMode.MANUAL_OR_APP_OPEN -> 0L
+        }
+        if (throttleRemainingMs > 0L) {
+            // Event tidak hilang: tandai dirty persisten agar pass berikutnya
+            // setelah throttle habis tetap memeriksa folder ini.
+            runCatching {
+                val existingDirty = preferences.getPersistedDirtySafTrees()
+                val deferred = if (targetTreeUris.isNotEmpty()) targetTreeUris
+                    else setOf("__ALL_ENABLED_SAF__")
+                preferences.updatePersistedDirtySafTrees(existingDirty + deferred)
+            }
+            com.example.logging.BackgroundEventLog.append(
+                context,
+                eventType = "SAF_SCAN_THROTTLED",
+                component = "MediaScanner",
+                status = safScanMode.name,
+                details = "remainingMs=$throttleRemainingMs folders=${folders.size} " +
+                    "targets=${targetTreeUris.size}"
+            )
+            return SafScanInternalOutput.EMPTY.copy(dbLookupCount = dbLookups)
+        }
+        when (safScanMode) {
+            SafScanMode.BACKGROUND_INCREMENTAL ->
+                preferences.recordSafIncrementalScanAtMs(throttleNowMs)
+            SafScanMode.BACKGROUND_FULL, SafScanMode.MANUAL_OR_APP_OPEN ->
+                preferences.recordSafFullScanAtMs(throttleNowMs)
         }
 
         val activeUriSummaryMap = if (uriSummaryMap.isEmpty() && skipUris.isNotEmpty()) {
@@ -3795,8 +3885,8 @@ class MediaDetectionAndScanner(
             }.getOrDefault(emptyList())
             val existingSafIndexMap = HashMap<String, SafDocumentMetadataEntity>(existingSafMetadataList.size * 2)
             for (meta in existingSafMetadataList) {
+                // Beta.9: index map sudah cukup; jangan duplikasi semua row ke RAM.
                 existingSafIndexMap[meta.docUri] = meta
-                recordSafMetadataInRamBounded(meta)
             }
 
             try {
@@ -3993,6 +4083,15 @@ class MediaDetectionAndScanner(
             }
         }
 
+        com.example.logging.BackgroundEventLog.append(
+            context,
+            eventType = "SAF_SCAN_DONE",
+            component = "MediaScanner",
+            status = safScanMode.name,
+            details = "durationMs=${(System.currentTimeMillis() - safScanStartMs).coerceAtLeast(0L)} " +
+                "folders=${folders.size} entries=$totalEntriesExamined " +
+                "new=${result.size} unchanged=$totalUnchangedDocuments"
+        )
         return SafScanInternalOutput(
             candidates = result,
             entriesExamined = totalEntriesExamined,
@@ -4111,8 +4210,10 @@ class MediaDetectionAndScanner(
                 lastSeenAt = nowScanMillis,
                 contentFingerprint = prevMeta?.contentFingerprint ?: "${child.name}|$fileLength|$providerLastMod"
             )
-            recordSafMetadataInRamBounded(updatedMeta)
-            outMetadataUpserts.add(updatedMeta)
+            if (prevMeta == null || safMetadataMateriallyDifferent(prevMeta, updatedMeta)) {
+                recordSafMetadataInRamBounded(updatedMeta)
+                outMetadataUpserts.add(updatedMeta)
+            }
 
             if (isBackedUpOrInQueue && isUnchanged) {
                 metrics.unchangedCount++
@@ -4318,14 +4419,15 @@ class MediaDetectionAndScanner(
                         mimeType = rawMime ?: prevMeta?.mimeType ?: "application/octet-stream",
                         sizeBytes = knownSize,
                         sizeKnown = knownSize > 0L,
-                        providerLastModified = providerLastModified,
-                        lastModifiedKnown = lastModifiedKnown,
+                        providerLastModified = if (lastModifiedKnown) providerLastModified
+                            else prevMeta?.providerLastModified ?: -1L,
+                        lastModifiedKnown = lastModifiedKnown || (prevMeta?.lastModifiedKnown == true),
                         firstObservedAt = prevMeta?.firstObservedAt ?: nowScanMillis,
                         lastSeenAt = nowScanMillis,
                         contentFingerprint = prevMeta?.contentFingerprint ?: "$childId|$knownSize|$providerLastModified"
                     )
-                    recordSafMetadataInRamBounded(updatedMeta)
-                    if (prevMeta == null || nowScanMillis - prevMeta.lastSeenAt >= 60_000L) {
+                    if (prevMeta == null || safMetadataMateriallyDifferent(prevMeta, updatedMeta)) {
+                        recordSafMetadataInRamBounded(updatedMeta)
                         outMetadataUpserts.add(updatedMeta)
                     }
                     skippedCount++
@@ -4452,8 +4554,10 @@ class MediaDetectionAndScanner(
                     lastSeenAt = nowScanMillis,
                     contentFingerprint = prevMeta?.contentFingerprint ?: "$childId|$effectiveSize|$providerLastModified"
                 )
-                recordSafMetadataInRamBounded(metadataEntity)
-                outMetadataUpserts.add(metadataEntity)
+                if (prevMeta == null || safMetadataMateriallyDifferent(prevMeta, metadataEntity)) {
+                    recordSafMetadataInRamBounded(metadataEntity)
+                    outMetadataUpserts.add(metadataEntity)
+                }
 
                 outList.add(
                     MediaCandidateSummary(
