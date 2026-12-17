@@ -157,6 +157,7 @@ class MediaDetectionAndScanner(
     private val summaryMapCacheLock = Any()
     @Volatile private var cachedSummaryMap: Map<String, BackupUriStatusSummary>? = null
     @Volatile private var cachedSummaryMapAtMs: Long = 0L
+    private val SUMMARY_MAP_PAGE_SIZE = 500
 
     @Volatile
     var lastScanExecutionResult: ScanExecutionResult? = null
@@ -217,9 +218,9 @@ class MediaDetectionAndScanner(
             recentSkippedFiles.clear()
         }
         knownSafFileMetadata.clear()
-        if (knownDuplicateUris.size > 1_000) {
-            knownDuplicateUris.clear()
-        }
+        knownDuplicateUris.clear()
+        recentTargetedUriHandledAt.clear()
+        invalidateSummaryMapCache()
     }
 
     /**
@@ -1138,7 +1139,7 @@ class MediaDetectionAndScanner(
     }
 
     suspend fun requestManualCollectionScan(
-        limitPerCategory: Int = 5_000,
+        limitPerCategory: Int = 600,
         source: ScanTriggerSource = ScanTriggerSource.MANUAL
     ): List<MediaCandidateSummary> {
         val result = scanCoordinator.submitScanRequest(
@@ -1270,6 +1271,10 @@ class MediaDetectionAndScanner(
             res
         } finally {
             activeScanCountAtomic.decrementAndGet()
+            // Beta.12: summary map seluruh tabel tidak menetap di RAM
+            // setelah scan selesai; scan berikutnya membangun ulang
+            // per halaman bila memang dibutuhkan.
+            invalidateSummaryMapCache()
         }
     }
 
@@ -2056,9 +2061,15 @@ class MediaDetectionAndScanner(
             warnThresholdMs = 350L
         ) {
             runCatching {
-                val summaries = dao.getLightweightUriSummaries()
-                val map = HashMap<String, BackupUriStatusSummary>(summaries.size * 2)
-                for (s in summaries) {
+                // Beta.12: baca per 500 baris; List seluruh tabel tidak
+                // pernah sekaligus hidup bersama map hasil.
+                val map = HashMap<String, BackupUriStatusSummary>(1024)
+                var offset = 0
+                while (true) {
+                  val summaries = dao.getLightweightUriSummariesPage(SUMMARY_MAP_PAGE_SIZE, offset)
+                  if (summaries.isEmpty()) break
+                  offset += summaries.size
+                  for (s in summaries) {
                     if (s.sourceUri.isNotBlank()) {
                         // Beta.8: COMPLETED menang atas NOT_BACKED_UP untuk URI sama.
                         val existingForUri = map[s.sourceUri]
@@ -2082,6 +2093,8 @@ class MediaDetectionAndScanner(
                             }
                         }
                     }
+                  }
+                  if (summaries.size < SUMMARY_MAP_PAGE_SIZE) break
                 }
                 map
             }.getOrDefault(emptyMap())
@@ -2738,7 +2751,7 @@ class MediaDetectionAndScanner(
             recent
         }
 
-    suspend fun scanAllDeviceFilesForCollection(limitPerCategory: Int = 5_000): List<MediaCandidateSummary> {
+    suspend fun scanAllDeviceFilesForCollection(limitPerCategory: Int = 600): List<MediaCandidateSummary> {
         return requestManualCollectionScan(limitPerCategory = limitPerCategory, source = ScanTriggerSource.MANUAL)
     }
 
@@ -2750,20 +2763,23 @@ class MediaDetectionAndScanner(
         val limitPerCategory = batch.collectionLimitPerCategory.coerceAtLeast(50)
         var dbLookups = 0
         val uriSummaryMap = buildBackupUriSummaryMap().also { dbLookups++ }
+        // Beta.12: anggaran total Koleksi dibatasi. docLimit berlaku
+        // untuk audio+downloads+files (3 tabel), jadi dibagi tiga agar
+        // total kandidat MediaStore <= limitPerCategory * 2, bukan 5x.
         val allFound = queryEnabledCategoryCandidates(
             backupPhotos = true,
             backupVideos = true,
             backupDocuments = true,
             minDateMillis = 0L,
             photoLimit = limitPerCategory,
-            videoLimit = limitPerCategory,
-            docLimit = limitPerCategory,
+            videoLimit = (limitPerCategory / 2).coerceAtLeast(50),
+            docLimit = (limitPerCategory / 3).coerceAtLeast(50),
             newestFirst = true
         )
         val msFoundCount = allFound.size
         val safOutput = executeSafFoldersScanInternal(
             minModifiedMillis = 0L,
-            limit = limitPerCategory,
+            limit = limitPerCategory.coerceAtMost(600),
             skipUris = emptySet(),
             targetTreeUris = batch.safTreeUris,
             scanAllFolders = batch.scanAllSafFolders || batch.safTreeUris.isEmpty(),
