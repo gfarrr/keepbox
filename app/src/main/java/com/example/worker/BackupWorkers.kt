@@ -2108,12 +2108,21 @@ class BackupForegroundService : Service() {
         if (action == ACTION_PAUSE_ALL_TRANSFERS) {
             transitionLifecycleState(ServiceLifecycleState.TRANSFER_PAUSED)
             serviceScope.launch {
+                // Pratinjau tidak masuk activeDownloadJobs, jadi Jeda harus
+                // membatalkannya eksplisit agar aksinya tidak tanpa efek.
+                runCatching { locator.orchestrator.cancelAllUserPreviewPreparations() }
                 runCatching {
                     locator.orchestrator.pauseAllActiveTransfers(reason = "Dijeda oleh pengguna melalui notifikasi.")
                 }
                 if (shouldKeepStandbyServiceAlive(applicationContext)) {
                     transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
-                    enterStandbyMonitoringMode(applicationContext)
+                    if (locator.orchestrator.activeTransfersMapFlow.value.isEmpty()) {
+                        enterStandbyMonitoringMode(applicationContext, forceUpdate = true)
+                    } else {
+                        runCatching {
+                            locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                        }
+                    }
                     ensureStandbyMonitorLoopRunning()
                 } else {
                     stopServiceWhenIdleInternal(
@@ -2129,12 +2138,21 @@ class BackupForegroundService : Service() {
 
         if (action == ACTION_CANCEL_ALL_TRANSFERS) {
             serviceScope.launch {
+                // Pratinjau tidak masuk activeDownloadJobs, jadi Batal harus
+                // membatalkannya eksplisit agar aksinya tidak tanpa efek.
+                runCatching { locator.orchestrator.cancelAllUserPreviewPreparations() }
                 runCatching {
                     locator.orchestrator.cancelAllActiveTransfers(reason = "Dibatalkan oleh pengguna melalui notifikasi.")
                 }
                 if (shouldKeepStandbyServiceAlive(applicationContext)) {
                     transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
-                    enterStandbyMonitoringMode(applicationContext)
+                    if (locator.orchestrator.activeTransfersMapFlow.value.isEmpty()) {
+                        enterStandbyMonitoringMode(applicationContext, forceUpdate = true)
+                    } else {
+                        runCatching {
+                            locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                        }
+                    }
                     ensureStandbyMonitorLoopRunning()
                 } else {
                     stopServiceWhenIdleInternal(
@@ -2176,9 +2194,26 @@ class BackupForegroundService : Service() {
 
         if (progressObserverJob?.isActive != true) {
             progressObserverJob = serviceScope.launch {
+                var sawActiveTransfers = false
                 locator.orchestrator.activeTransfersMapFlow.collect { activeMap ->
                     if (activeMap.isNotEmpty()) {
+                        sawActiveTransfers = true
                         locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = false)
+                    } else if (sawActiveTransfers) {
+                        // Transisi aktif -> kosong (termasuk pratinjau yang
+                        // finally-nya hanya clearActiveTransfer): refresh
+                        // penutup paksa + drained agar 4109 kembali siaga /
+                        // dicabut, bukan stuck di progres terakhir.
+                        sawActiveTransfers = false
+                        runCatching {
+                            locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                        }
+                        runCatching {
+                            notifyTransferQueueDrained(
+                                applicationContext,
+                                reason = "Seluruh transfer/pratinjau aktif selesai"
+                            )
+                        }
                     }
                 }
             }
@@ -2445,7 +2480,14 @@ class BackupForegroundService : Service() {
                 if (lastStartStatus != ForegroundStartStatus.STOPPED_ON_TIMEOUT) {
                     if (shouldKeepStandbyServiceAlive(applicationContext)) {
                         transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
-                        enterStandbyMonitoringMode(applicationContext)
+                        // Antrean selesai: paksa siaga menggantikan progres
+                        // terakhir, kecuali pratinjau/unduhan lain masih
+                        // aktif di luar antrean ini.
+                        if (!locator.isOrchestratorInitialized ||
+                            locator.orchestrator.activeTransfersMapFlow.value.isEmpty()
+                        ) {
+                            enterStandbyMonitoringMode(applicationContext, forceUpdate = true)
+                        }
                         ensureStandbyMonitorLoopRunning()
                         SystemDiagnosticTracker.recordServiceLifecycle(
                             context = applicationContext,
@@ -2515,10 +2557,19 @@ class BackupForegroundService : Service() {
                         val activeTransfersNow = locator.isOrchestratorInitialized &&
                             (locator.orchestrator.hasActiveTransfersOrDownloads() ||
                                 locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty())
+                        // Pulihkan juga bila 4109 masih menampilkan progres
+                        // basi (transfer/pratinjau selesai tanpa transisi
+                        // yang tertangkap observer), bukan hanya bila hilang.
+                        val staleProgressPosted =
+                            lastPostedNotificationKey?.startsWith("PROGRESS|") == true
                         if (!activeTransfersNow &&
-                            !isStandbyNotificationActiveInSystem(applicationContext)
+                            (staleProgressPosted ||
+                                !isStandbyNotificationActiveInSystem(applicationContext))
                         ) {
-                            enterStandbyMonitoringMode(applicationContext)
+                            enterStandbyMonitoringMode(
+                                applicationContext,
+                                forceUpdate = staleProgressPosted
+                            )
                             SystemDiagnosticTracker.record(
                                 applicationContext,
                                 eventType = "STANDBY_NOTIFICATION_REPOSTED",
@@ -2663,6 +2714,10 @@ class BackupForegroundService : Service() {
         dbStatus: String
     ) {
         val durationMs = currentServiceDurationMs()
+        // Invalide trailing progres agar 4109 tidak muncul lagi setelah
+        // notifikasi foreground dicabut di bawah.
+        notificationCallSeq.incrementAndGet()
+        lastPostedNotificationKey = null
         synchronized(startStopLock) {
             transitionLifecycleState(ServiceLifecycleState.IDLE)
             transitionLifecycleState(ServiceLifecycleState.STOPPING)
@@ -3131,8 +3186,21 @@ class BackupForegroundService : Service() {
         private const val STANDBY_PREFS_NAME = "backup_fgs_standby_prefs"
         private const val KEY_STANDBY_WATCH_REQUESTED = "standby_watch_requested"
         private const val MIN_PROGRESS_NOTIFY_INTERVAL_MS = 2_000L
-        @Volatile private var lastProgressGateKey: String? = null
-        @Volatile private var lastStandbyGateKey: String? = null
+
+        // Satu kunci bersama untuk notifikasi 4109: posting progres menimpa
+        // kunci siaga (dan sebaliknya), jadi transisi drained -> siaga tidak
+        // pernah terblokir gerbang siaga lama saat 4109 masih menampilkan
+        // progres transfer/pratinjau (bug beta.9: stuck 100%/20%).
+        @Volatile private var lastPostedNotificationKey: String? = null
+
+        // Urutan panggilan notifikasi: update progres yang tertahan throttle
+        // 2 detik hanya boleh diposting trailing bila tidak ada panggilan
+        // yang lebih baru (progres lain, siaga, atau selesai) sesudahnya.
+        private val notificationCallSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        private val trailingProgressLock = Any()
+        @Volatile private var trailingProgressJob: Job? = null
+        @Volatile private var pendingTrailingProgressSeq: Long = -1L
+        @Volatile private var pendingTrailingProgressAction: (() -> Unit)? = null
         private val notificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
 
         @Volatile
@@ -3176,8 +3244,17 @@ class BackupForegroundService : Service() {
         fun cancelStandbyNotificationIfStandbyOff(context: Context) {
             val appCtx = context.applicationContext
             if (shouldKeepStandbyServiceAlive(appCtx)) {
-                enterStandbyMonitoringMode(appCtx)
+                enterStandbyMonitoringMode(appCtx, forceUpdate = true)
                 return
+            }
+            // Batalkan trailing progres agar tidak menghidupkan lagi 4109
+            // setelah notifikasi dicabut.
+            notificationCallSeq.incrementAndGet()
+            lastPostedNotificationKey = null
+            synchronized(trailingProgressLock) {
+                pendingTrailingProgressAction = null
+                trailingProgressJob?.cancel()
+                trailingProgressJob = null
             }
             runCatching {
                 val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -3370,6 +3447,13 @@ class BackupForegroundService : Service() {
             lastTriggerSource = "START_QUEUE"
             serviceCreatedAtElapsedMs = 0L
             SystemDiagnosticTracker.clearAll()
+            notificationCallSeq.incrementAndGet()
+            lastPostedNotificationKey = null
+            synchronized(trailingProgressLock) {
+                pendingTrailingProgressAction = null
+                trailingProgressJob?.cancel()
+                trailingProgressJob = null
+            }
             lastProgressNotifyAtMs = 0L
             lastNotifiedCompletedCount = -1
             lastNotifiedRemainingCount = -1
@@ -3671,8 +3755,12 @@ class BackupForegroundService : Service() {
                 )
                 builder.setDeleteIntent(dismissPendingIntent)
 
-                if (iconMode == NotificationIconMode.UPLOADING_ANIMATED_UP ||
-                    iconMode == NotificationIconMode.DOWNLOADING_ANIMATED_DOWN
+                // Aksi Jeda/Batal hanya saat transfer benar-benar berjalan:
+                // ikon siaga/selesai tidak pernah menampilkannya, dan pada
+                // 100% tidak ada lagi yang bisa dijeda/dibatalkan.
+                if ((iconMode == NotificationIconMode.UPLOADING_ANIMATED_UP ||
+                        iconMode == NotificationIconMode.DOWNLOADING_ANIMATED_DOWN) &&
+                    (progressPercent == null || progressPercent < 100)
                 ) {
                     val pauseIntent = Intent(context.applicationContext, BackupForegroundService::class.java).apply {
                         action = ACTION_PAUSE_ALL_TRANSFERS
@@ -3714,6 +3802,43 @@ class BackupForegroundService : Service() {
         }
 
         /**
+         * Posting trailing untuk update progres yang tertahan throttle:
+         * hanya satu job terjadwal, aksi terbaru yang menang, dan aksi
+         * dibuang bila panggilan notifikasi yang lebih baru (progres lain,
+         * siaga, selesai, pencabutan) sudah terjadi sesudahnya agar progres
+         * basi tidak menghidupkan lagi notifikasi transfer.
+         */
+        private fun scheduleTrailingProgressUpdate(
+            context: Context,
+            callSeq: Long,
+            action: () -> Unit
+        ) {
+            synchronized(trailingProgressLock) {
+                pendingTrailingProgressSeq = callSeq
+                pendingTrailingProgressAction = action
+                if (trailingProgressJob?.isActive == true) return
+                val remainingMs = (MIN_PROGRESS_NOTIFY_INTERVAL_MS -
+                    (System.currentTimeMillis() - lastProgressNotifyAtMs))
+                    .coerceIn(50L, MIN_PROGRESS_NOTIFY_INTERVAL_MS)
+                trailingProgressJob = ServiceLocator.getInstance(context.applicationContext)
+                    .engineScope.launch {
+                        delay(remainingMs)
+                        val pendingSeq: Long
+                        val pendingAction: (() -> Unit)?
+                        synchronized(trailingProgressLock) {
+                            pendingSeq = pendingTrailingProgressSeq
+                            pendingAction = pendingTrailingProgressAction
+                            pendingTrailingProgressAction = null
+                            trailingProgressJob = null
+                        }
+                        if (pendingAction != null && pendingSeq == notificationCallSeq.get()) {
+                            pendingAction.invoke()
+                        }
+                    }
+            }
+        }
+
+        /**
          * Memperbarui notifikasi progres yang sama (NOTIFICATION_ID = 4109) secara ter-throttle
          * agar tidak memicu ANR atau pembuatan notifikasi berulang.
          */
@@ -3727,16 +3852,32 @@ class BackupForegroundService : Service() {
             forceUpdate: Boolean = false,
             iconMode: NotificationIconMode = NotificationIconMode.UPLOADING_ANIMATED_UP
         ) {
+            val callSeq = notificationCallSeq.incrementAndGet()
             val now = System.currentTimeMillis()
             val iconChanged = iconMode != lastNotifiedIconMode
             val countsChanged = completedFilesCount != lastNotifiedCompletedCount ||
                 remainingFilesCount != lastNotifiedRemainingCount
-            val gateKey = "$title|$content|${overallProgressPercent ?: -1}|$iconMode"
-            if (!forceUpdate && gateKey == lastProgressGateKey && isStandbyNotificationActiveInSystem(context)) return
+            val gateKey = "PROGRESS|$title|$content|${overallProgressPercent ?: -1}|$iconMode"
+            if (!forceUpdate && gateKey == lastPostedNotificationKey && isStandbyNotificationActiveInSystem(context)) return
             if (!forceUpdate && (now - lastProgressNotifyAtMs) < MIN_PROGRESS_NOTIFY_INTERVAL_MS) {
+                // Jangan buang update terakhir (mis. 100%) karena lantai
+                // throttle 2 detik: jadwalkan posting trailing saat lantai
+                // berakhir, kecuali ada panggilan yang lebih baru sesudahnya.
+                scheduleTrailingProgressUpdate(context, callSeq) {
+                    updateProgressNotification(
+                        context = context.applicationContext,
+                        title = title,
+                        content = content,
+                        completedFilesCount = completedFilesCount,
+                        remainingFilesCount = remainingFilesCount,
+                        overallProgressPercent = overallProgressPercent,
+                        forceUpdate = true,
+                        iconMode = iconMode
+                    )
+                }
                 return
             }
-            lastProgressGateKey = gateKey
+            lastPostedNotificationKey = gateKey
             lastProgressNotifyAtMs = now
             lastNotifiedCompletedCount = completedFilesCount
             lastNotifiedRemainingCount = remainingFilesCount
@@ -3789,6 +3930,9 @@ class BackupForegroundService : Service() {
             failedFilesCount: Int = 0
         ) {
             val now = System.currentTimeMillis()
+            // Invalide trailing progres: update 100% yang tertahan throttle
+            // tidak boleh muncul lagi setelah transfer dinyatakan selesai.
+            notificationCallSeq.incrementAndGet()
             lastNotifiedCompletedCount = -1
             lastNotifiedRemainingCount = -1
             lastNotifiedIconMode = null
@@ -3843,14 +3987,22 @@ class BackupForegroundService : Service() {
         /**
          * Memperbarui snapshot notifikasi ke mode Siaga tanpa pernah menyalakan Foreground Service idle.
          */
-        fun enterStandbyMonitoringMode(context: Context) {
+        fun enterStandbyMonitoringMode(context: Context, forceUpdate: Boolean = false) {
             val appCtx = context.applicationContext
             val now = System.currentTimeMillis()
             val standbyTitle = STANDBY_NOTIFICATION_TITLE
             val standbyContent = STANDBY_NOTIFICATION_CONTENT
-            val standbyKey = "$standbyTitle|$standbyContent|STANDBY"
-            if (standbyKey == lastStandbyGateKey && isStandbyNotificationActiveInSystem(appCtx)) return
-            lastStandbyGateKey = standbyKey
+            val standbyKey = "STANDBY|$standbyTitle|$standbyContent"
+            // Gerbang hanya berlaku bila yang terakhir diposting ke 4109
+            // memang siaga ini; forceUpdate (transisi drained) melewatinya.
+            if (!forceUpdate && standbyKey == lastPostedNotificationKey &&
+                isStandbyNotificationActiveInSystem(appCtx)
+            ) return
+            notificationCallSeq.incrementAndGet()
+            lastPostedNotificationKey = standbyKey
+            // Progres transfer berikutnya boleh tampil seketika, tidak
+            // tertahan lantai throttle dari posting sebelum siaga.
+            lastProgressNotifyAtMs = 0L
             lastNotifiedCompletedCount = -1
             lastNotifiedRemainingCount = -1
             lastNotifiedIconMode = NotificationIconMode.STANDBY_SCAN_BOX
@@ -3928,8 +4080,12 @@ class BackupForegroundService : Service() {
                 if (!isServiceCurrentlyForeground) {
                     return startStandbyWatchService(appCtx)
                 }
-                if (forceRepost || !isStandbyNotificationActiveInSystem(appCtx)) {
-                    enterStandbyMonitoringMode(appCtx)
+                // 4109 aktif saja tidak cukup: bila yang terakhir diposting
+                // progres transfer padahal tidak ada transfer aktif, itu
+                // notifikasi basi yang harus diganti siaga.
+                val staleProgressPosted = lastPostedNotificationKey?.startsWith("PROGRESS|") == true
+                if (forceRepost || staleProgressPosted || !isStandbyNotificationActiveInSystem(appCtx)) {
+                    enterStandbyMonitoringMode(appCtx, forceUpdate = forceRepost || staleProgressPosted)
                 }
                 // Loop bisa mati diam-diam sementara service/notifikasi ada.
                 activeServiceInstance?.ensureStandbyMonitorLoopRunning()
@@ -4247,7 +4403,9 @@ class BackupForegroundService : Service() {
                     )
                 ) {
                     transitionLifecycleState(ServiceLifecycleState.FOREGROUND_ACTIVE)
-                    enterStandbyMonitoringMode(appCtx)
+                    // Transisi drained wajib melewati gerbang siaga: 4109
+                    // saat ini masih menampilkan progres transfer terakhir.
+                    enterStandbyMonitoringMode(appCtx, forceUpdate = true)
                 }
                 return
             }
@@ -4279,7 +4437,12 @@ class BackupForegroundService : Service() {
                 reason.contains("DISABLED", ignoreCase = true) ||
                 reason.contains("dimatikan", ignoreCase = true)
             if (!explicitDisable && hydrated.autoBackupEnabled && hydrated.standby24x7Enabled) {
-                enterStandbyMonitoringMode(appCtx)
+                val locator = ServiceLocator.getInstance(appCtx)
+                val hasActiveTransfers = locator.isOrchestratorInitialized &&
+                    locator.orchestrator.activeTransfersMapFlow.value.isNotEmpty()
+                if (!hasActiveTransfers) {
+                    enterStandbyMonitoringMode(appCtx, forceUpdate = true)
+                }
                 activeServiceInstance?.ensureStandbyMonitorLoopRunning()
                 SystemDiagnosticTracker.record(
                     appCtx,
@@ -5654,9 +5817,22 @@ class BackupSyncWorker(
                                 runCatching { onBeforeInlineUpload.invoke() }
                             }
                             val inlineProgressJob = locator.engineScope.launch {
+                                var sawActiveTransfers = false
                                 locator.orchestrator.activeTransfersMapFlow.collect { activeMap ->
                                     if (activeMap.isNotEmpty()) {
+                                        sawActiveTransfers = true
                                         locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = false)
+                                    } else if (sawActiveTransfers) {
+                                        sawActiveTransfers = false
+                                        runCatching {
+                                            locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                                        }
+                                        runCatching {
+                                            BackupForegroundService.notifyTransferQueueDrained(
+                                                appCtx,
+                                                reason = "Seluruh transfer/pratinjau aktif selesai"
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -5676,6 +5852,13 @@ class BackupSyncWorker(
                                 }
                             } finally {
                                 inlineProgressJob.cancel()
+                                // Refresh penutup paksa: transisi kosong bisa
+                                // terlewat collector yang baru dibatalkan.
+                                if (locator.orchestrator.activeTransfersMapFlow.value.isEmpty()) {
+                                    runCatching {
+                                        locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                                    }
+                                }
                             }
                         }
                     }
@@ -5900,7 +6083,7 @@ class BackupSyncWorker(
                         if (BackupForegroundService.isServiceCurrentlyForeground &&
                             BackupForegroundService.shouldKeepStandbyServiceAlive(appCtx)
                         ) {
-                            BackupForegroundService.enterStandbyMonitoringMode(appCtx)
+                            BackupForegroundService.enterStandbyMonitoringMode(appCtx, forceUpdate = true)
                         } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
                             BackupForegroundService.cancelStandbyNotificationIfStandbyOff(appCtx)
                         }
@@ -6638,9 +6821,22 @@ class BackupSyncWorker(
                             runCatching { onBeforeUploadStart?.invoke() }
                         }
                         val workerProgressJob = locator.engineScope.launch {
+                            var sawActiveTransfers = false
                             locator.orchestrator.activeTransfersMapFlow.collect { activeMap ->
                                 if (activeMap.isNotEmpty()) {
+                                    sawActiveTransfers = true
                                     locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = false)
+                                } else if (sawActiveTransfers) {
+                                    sawActiveTransfers = false
+                                    runCatching {
+                                        locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                                    }
+                                    runCatching {
+                                        BackupForegroundService.notifyTransferQueueDrained(
+                                            appCtx,
+                                            reason = "Seluruh transfer/pratinjau aktif selesai"
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -6651,6 +6847,13 @@ class BackupSyncWorker(
                             )
                         } finally {
                             workerProgressJob.cancel()
+                            // Refresh penutup paksa: transisi kosong bisa
+                            // terlewat collector yang baru dibatalkan.
+                            if (locator.orchestrator.activeTransfersMapFlow.value.isEmpty()) {
+                                runCatching {
+                                    locator.orchestrator.refreshAndroidTransferProgressNotification(forceUpdate = true)
+                                }
+                            }
                         }
                         locator.engineScope.launch(Dispatchers.IO) {
                             runCatching { locator.logger.flushPendingLogsToTelegram() }
@@ -6783,7 +6986,7 @@ class BackupSyncWorker(
                         if (BackupForegroundService.isServiceCurrentlyForeground &&
                             BackupForegroundService.shouldKeepStandbyServiceAlive(appCtx)
                         ) {
-                            BackupForegroundService.enterStandbyMonitoringMode(appCtx)
+                            BackupForegroundService.enterStandbyMonitoringMode(appCtx, forceUpdate = true)
                         } else if (!BackupForegroundService.isServiceCurrentlyForeground) {
                             BackupForegroundService.cancelStandbyNotificationIfStandbyOff(appCtx)
                         }
