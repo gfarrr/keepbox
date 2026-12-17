@@ -503,8 +503,48 @@ abstract class BackupDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Indeks performa yang dibuat runtime di [runtimeIndexCallback.onOpen],
+         * bukan bagian skema entitas Room. Indeks ini harus dibuang di awal
+         * migrasi 3->4: Room memvalidasi TableInfo (termasuk indeks) tepat
+         * setelah migrate() selesai, dan indeks ekstra pada tabel entitas
+         * membuat validasi gagal pada setiap percobaan membuka database.
+         * Setelah validasi lolos, onOpen membuatnya lagi dan memasang marker.
+         */
+        internal val RUNTIME_INDEX_NAMES = listOf(
+            "index_backup_items_sourceUri",
+            "index_backup_items_createdAt",
+            "index_backup_items_name_size",
+            "index_backup_items_status_updatedAt",
+            "index_backup_items_status_createdAt",
+            "index_activity_logs_forwarded"
+        )
+
+        private val RUNTIME_INDEX_SQL = listOf(
+            "CREATE INDEX IF NOT EXISTS index_backup_items_sourceUri ON backup_items(sourceUri)",
+            "CREATE INDEX IF NOT EXISTS index_backup_items_createdAt ON backup_items(createdAt DESC)",
+            "CREATE INDEX IF NOT EXISTS index_backup_items_name_size ON backup_items(displayName, sizeBytes)",
+            "CREATE INDEX IF NOT EXISTS index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)",
+            "CREATE INDEX IF NOT EXISTS index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)",
+            "CREATE INDEX IF NOT EXISTS index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)"
+        )
+
         val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // Beta.16 akar ANR upgrade: buang enam indeks runtime yang
+                // tidak dikenal skema entitas SEBELUM Room memvalidasi hasil
+                // migrasi. Marker direset agar onOpen membuat ulang indeks
+                // setelah validasi, bukan mengira pekerjaan sudah selesai.
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
                 db.execSQL("""
                     CREATE TABLE IF NOT EXISTS queued_notifications (
                         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -533,6 +573,35 @@ abstract class BackupDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Membuat indeks runtime setelah Room selesai memvalidasi skema.
+         * Marker persisten membuat enam CREATE INDEX hanya berjalan sekali,
+         * bukan di setiap open. Migrasi 3->4 mereset marker karena indeks
+         * sengaja dibuang sebelum validasi dan harus dibuat ulang di sini.
+         */
+        internal val runtimeIndexCallback = object : RoomDatabase.Callback() {
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                super.onOpen(db)
+                runCatching {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                            "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                    )
+                    val alreadyDone = db.query(
+                        "SELECT done FROM runtime_index_marker WHERE id = 1"
+                    ).use { cursor ->
+                        cursor.moveToFirst() && cursor.getInt(0) == 1
+                    }
+                    if (!alreadyDone) {
+                        RUNTIME_INDEX_SQL.forEach { sql -> db.execSQL(sql) }
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 1)"
+                        )
+                    }
+                }
+            }
+        }
+
         fun getInstance(context: Context): BackupDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -542,37 +611,7 @@ abstract class BackupDatabase : RoomDatabase() {
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .addCallback(object : RoomDatabase.Callback() {
-                        override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                            super.onOpen(db)
-                            // Beta.15 pengaman ANR: index runtime dibuat
-                            // sekali saja, ditandai tabel penanda persisten,
-                            // bukan enam CREATE INDEX di setiap open yang
-                            // menahan query lain di belakangnya.
-                            runCatching {
-                                db.execSQL(
-                                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
-                                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
-                                )
-                                val alreadyDone = db.query(
-                                    "SELECT done FROM runtime_index_marker WHERE id = 1"
-                                ).use { cursor ->
-                                    cursor.moveToFirst() && cursor.getInt(0) == 1
-                                }
-                                if (!alreadyDone) {
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_sourceUri ON backup_items(sourceUri)")
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_createdAt ON backup_items(createdAt DESC)")
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_name_size ON backup_items(displayName, sizeBytes)")
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)")
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)")
-                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)")
-                                    db.execSQL(
-                                        "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 1)"
-                                    )
-                                }
-                            }
-                        }
-                    })
+                    .addCallback(runtimeIndexCallback)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
