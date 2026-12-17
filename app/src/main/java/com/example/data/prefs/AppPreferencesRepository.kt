@@ -197,7 +197,14 @@ data class BackupSettingsState(
     val deletedHiddenUris: Set<String> = emptySet(),
     val deletedLocalOnlyUris: Set<String> = emptySet(),
     val activityHistoryClearedAtMillis: Long = 0L,
-    val dismissedActivityItemKeys: Set<String> = emptySet()
+    val dismissedActivityItemKeys: Set<String> = emptySet(),
+    // Beta.14: teruskan notifikasi ke Bot Notifikasi. Mati secara bawaan,
+    // daftar aplikasi kosong sampai pengguna memilih sendiri.
+    val notificationForwardingEnabled: Boolean = false,
+    val notificationSelectedPackages: Set<String> = emptySet(),
+    val notificationIncludeKeywords: String = "",
+    val notificationExcludeKeywords: String = "",
+    val notificationEmergencyStopped: Boolean = false
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -223,19 +230,31 @@ class AppPreferencesRepository(private val context: Context) {
         }
         return BackupSettingsState(
             autoBackupEnabled = prefs.getBoolean("auto_backup_enabled", true),
-            standby24x7Enabled = prefs.getBoolean("standby_24x7_enabled", true)
+            standby24x7Enabled = prefs.getBoolean("standby_24x7_enabled", true),
+            notificationForwardingEnabled = prefs.getBoolean("notification_forwarding_enabled", false),
+            notificationSelectedPackages = prefs.getStringSet("notification_selected_packages", emptySet()) ?: emptySet(),
+            notificationEmergencyStopped = prefs.getBoolean("notification_emergency_stopped", false)
         )
     }
 
     @Volatile private var lastMirrorAuto: Boolean? = null
     @Volatile private var lastMirrorStandby: Boolean? = null
+    @Volatile private var lastMirrorNotification: String? = null
     private fun writeLifecycleMirror(state: BackupSettingsState) {
-        if (lastMirrorAuto == state.autoBackupEnabled && lastMirrorStandby == state.standby24x7Enabled) return
+        val notificationKey = "${state.notificationForwardingEnabled}|${state.notificationEmergencyStopped}|" +
+            state.notificationSelectedPackages.sorted().joinToString(",")
+        if (lastMirrorAuto == state.autoBackupEnabled && lastMirrorStandby == state.standby24x7Enabled &&
+            lastMirrorNotification == notificationKey
+        ) return
         lastMirrorAuto = state.autoBackupEnabled; lastMirrorStandby = state.standby24x7Enabled
+        lastMirrorNotification = notificationKey
         runCatching {
             lifecycleMirror.edit()
                 .putBoolean("auto_backup_enabled", state.autoBackupEnabled)
                 .putBoolean("standby_24x7_enabled", state.standby24x7Enabled)
+                .putBoolean("notification_forwarding_enabled", state.notificationForwardingEnabled)
+                .putStringSet("notification_selected_packages", state.notificationSelectedPackages)
+                .putBoolean("notification_emergency_stopped", state.notificationEmergencyStopped)
                 .apply()
         }
     }
@@ -271,6 +290,11 @@ class AppPreferencesRepository(private val context: Context) {
         val DELETED_LOCAL_ONLY_URIS = stringSetPreferencesKey("deleted_local_only_uris")
         val ACTIVITY_HISTORY_CLEARED_AT = longPreferencesKey("activity_history_cleared_at")
         val DISMISSED_ACTIVITY_ITEM_KEYS = stringSetPreferencesKey("dismissed_activity_item_keys")
+        val NOTIFICATION_FORWARDING_ENABLED = booleanPreferencesKey("notification_forwarding_enabled_v1")
+        val NOTIFICATION_SELECTED_PACKAGES = stringSetPreferencesKey("notification_selected_packages_v1")
+        val NOTIFICATION_INCLUDE_KEYWORDS = stringPreferencesKey("notification_include_keywords_v1")
+        val NOTIFICATION_EXCLUDE_KEYWORDS = stringPreferencesKey("notification_exclude_keywords_v1")
+        val NOTIFICATION_EMERGENCY_STOPPED = booleanPreferencesKey("notification_emergency_stopped_v1")
         val PERSISTED_PENDING_MEDIA_URIS = stringSetPreferencesKey("persisted_pending_media_uris_v3")
         val PERSISTED_DIRTY_MEDIA_EVENT = booleanPreferencesKey("persisted_dirty_media_event_v4")
         val PERSISTED_DIRTY_SAF_TREES = stringSetPreferencesKey("persisted_dirty_saf_trees_v4")
@@ -315,7 +339,12 @@ class AppPreferencesRepository(private val context: Context) {
             deletedHiddenUris = prefs[Keys.DELETED_HIDDEN_URIS] ?: emptySet(),
             deletedLocalOnlyUris = prefs[Keys.DELETED_LOCAL_ONLY_URIS] ?: emptySet(),
             activityHistoryClearedAtMillis = prefs[Keys.ACTIVITY_HISTORY_CLEARED_AT] ?: 0L,
-            dismissedActivityItemKeys = prefs[Keys.DISMISSED_ACTIVITY_ITEM_KEYS] ?: emptySet()
+            dismissedActivityItemKeys = prefs[Keys.DISMISSED_ACTIVITY_ITEM_KEYS] ?: emptySet(),
+            notificationForwardingEnabled = prefs[Keys.NOTIFICATION_FORWARDING_ENABLED] ?: false,
+            notificationSelectedPackages = prefs[Keys.NOTIFICATION_SELECTED_PACKAGES] ?: emptySet(),
+            notificationIncludeKeywords = prefs[Keys.NOTIFICATION_INCLUDE_KEYWORDS] ?: "",
+            notificationExcludeKeywords = prefs[Keys.NOTIFICATION_EXCLUDE_KEYWORDS] ?: "",
+            notificationEmergencyStopped = prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] ?: false
         )
     }
 
@@ -420,6 +449,53 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.FORWARD_LOGS_TO_TELEGRAM] = enabled
             latestCachedSnapshot = mapPreferences(prefs)
         }
+    }
+
+    suspend fun setNotificationForwardingEnabled(enabled: Boolean) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(
+            notificationForwardingEnabled = enabled,
+            notificationEmergencyStopped = if (enabled) false else latestCachedSnapshot.notificationEmergencyStopped
+        )
+        writeLifecycleMirror(latestCachedSnapshot)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_FORWARDING_ENABLED] = enabled
+            if (enabled) prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] = false
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+        writeLifecycleMirror(latestCachedSnapshot)
+    }
+
+    suspend fun setNotificationSelectedPackages(packages: Set<String>) {
+        val clean = packages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        latestCachedSnapshot = latestCachedSnapshot.copy(notificationSelectedPackages = clean)
+        writeLifecycleMirror(latestCachedSnapshot)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_SELECTED_PACKAGES] = clean
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+        writeLifecycleMirror(latestCachedSnapshot)
+    }
+
+    suspend fun setNotificationKeywords(include: String, exclude: String) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(
+            notificationIncludeKeywords = include,
+            notificationExcludeKeywords = exclude
+        )
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_INCLUDE_KEYWORDS] = include
+            prefs[Keys.NOTIFICATION_EXCLUDE_KEYWORDS] = exclude
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setNotificationEmergencyStopped(stopped: Boolean) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(notificationEmergencyStopped = stopped)
+        writeLifecycleMirror(latestCachedSnapshot)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] = stopped
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+        writeLifecycleMirror(latestCachedSnapshot)
     }
 
     suspend fun setChunkSizeMiB(sizeMiB: Int) {
