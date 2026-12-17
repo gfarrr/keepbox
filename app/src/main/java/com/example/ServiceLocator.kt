@@ -3,7 +3,10 @@ package com.example
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.os.UserManagerCompat
@@ -194,6 +197,57 @@ class ServiceLocator private constructor(context: Context) {
 
     private val engineStarted = AtomicBoolean(false)
     private val networkCallbackRegistered = AtomicBoolean(false)
+    private val dynamicTriggerReceiverRegistered = AtomicBoolean(false)
+    @Volatile
+    private var dynamicTriggerReceiver: BroadcastReceiver? = null
+
+    /**
+     * Beta.13 pemicu dinamis saat proses hidup: POWER_CONNECTED,
+     * USER_PRESENT, SCREEN_ON tidak dikirim ke manifest receiver sejak
+     * Android 8, jadi didaftarkan dinamis di sini dan diarahkan ke
+     * gerbang pemicu bersama. Saat proses mati, jalur charging
+     * JobScheduler/WorkManager + USER_UNLOCKED manifest yang menutup.
+     */
+    fun registerDynamicTriggerReceiver() {
+        if (!dynamicTriggerReceiverRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    val action = intent?.action ?: return
+                    BackupSyncWorker.enqueueTriggerScanAndQueue(
+                        appContext, "DYNAMIC:$action"
+                    )
+                    if (action == Intent.ACTION_POWER_CONNECTED) {
+                        MediaTriggerJobService.scheduleNativeRecoveryJobs(
+                            appContext, autoBackupEnabled = true
+                        )
+                        BackupSyncWorker.scheduleChargingTriggerWork(appContext)
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(receiver, filter)
+            }
+            dynamicTriggerReceiver = receiver
+        }.onFailure {
+            dynamicTriggerReceiverRegistered.set(false)
+        }
+    }
+
+    fun unregisterDynamicTriggerReceiver() {
+        val receiver = dynamicTriggerReceiver ?: return
+        dynamicTriggerReceiver = null
+        dynamicTriggerReceiverRegistered.set(false)
+        runCatching { appContext.unregisterReceiver(receiver) }
+    }
 
     @field:Volatile
     var isDatabaseInitialized: Boolean = false
@@ -429,6 +483,7 @@ class ServiceLocator private constructor(context: Context) {
 
         engineScope.launch {
             runCatching {
+                registerDynamicTriggerReceiver()
                 if (networkCallbackRegistered.compareAndSet(false, true)) {
                     networkPolicyManager.registerNetworkChangeCallback {
                         engineScope.launch {
@@ -442,6 +497,11 @@ class ServiceLocator private constructor(context: Context) {
                                         autoBackupEnabled = true,
                                         policyMode = snap.networkPolicy,
                                         triggerSource = "NetworkCallback.onAvailable"
+                                    )
+                                    // Beta.13: jaringan tersedia = pemicu
+                                    // bangun juga (scan + antrean, dedup).
+                                    BackupSyncWorker.enqueueTriggerScanAndQueue(
+                                        appContext, "NETWORK_AVAILABLE"
                                     )
                                     if (orchestrator.hasRunnablePendingItems(isManualTrigger = false)) {
                                         orchestrator.triggerQueueProcessing(isManualTrigger = false)
