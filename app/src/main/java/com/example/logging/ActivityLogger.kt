@@ -43,7 +43,7 @@ class ActivityLogger(
         // Pemantau berkala di latar belakang untuk memastikan tidak ada log yang tertinggal jika sempat offline
         scope.launch {
             while (isActive) {
-                delay(25_000L)
+                delay(5 * 60_000L)
                 runCatching {
                     flushPendingLogsToTelegram()
                 }
@@ -239,7 +239,8 @@ class ActivityLogger(
      */
     suspend fun flushPendingLogsToTelegram(): Boolean {
         return dispatchMutex.withLock {
-            val settings = preferences.getSnapshot()
+            if (dao.getUnforwardedLogs().isEmpty()) return@withLock false
+            val settings = preferences.getCachedSnapshot()
             if (!settings.forwardLogsToTelegram) return@withLock false
 
             val logBot = tokenStore.getLoggingBotConfig() ?: return@withLock false
