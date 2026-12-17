@@ -26,4 +26,5 @@
     <string name="standby_24x7_title">Mode Siaga 24/7 Nonstop</string>
     <string name="standby_24x7_subtitle">Menjaga pemantau file baru tetap aktif 24/7 di latar belakang dengan notifikasi siaga tanpa dibekukan sistem.</string>
     <string name="standby_24x7_pill">Siaga 24/7</string>
+    <string name="notification_listener_label">Teruskan Notifikasi ke Telegram</string>
 </resources>
