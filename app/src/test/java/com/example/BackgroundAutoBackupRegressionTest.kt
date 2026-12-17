@@ -1148,7 +1148,7 @@ class BackgroundAutoBackupRegressionTest {
             "Native persisted + content-trigger jobs must stay armed as independent revival path",
             MediaTriggerJobService.hasNativeRecoveryJobs(context)
         )
-        assertEquals(15 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
+        assertEquals(60 * 60_000L, BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
 
         // isLegacyJob dan cancelAllLegacySystemJobs tetap utuh dan tidak membatalkan WorkManager.
         assertFalse(
@@ -1732,5 +1732,19 @@ class BackgroundAutoBackupRegressionTest {
         )
         assertEquals(70_000L, part.sizeBytes)
         assertTrue(part.sha256.isNotBlank())
+    }
+
+    @Test
+    fun beta11QuietWakeIntervalsAndSharedScanGate() {
+        // Satu jalur utama native 30 menit, watchdog cadangan 60 menit.
+        assertEquals(30 * 60_000L, com.example.worker.MediaTriggerJobService.NATIVE_RECOVERY_PERIOD_MS)
+        assertEquals(60 * 60_000L, com.example.worker.BootRecoveryReceiver.WATCHDOG_INTERVAL_MS)
+        // Gerbang scan bersama: klaim pertama lolos, klaim berdekatan
+        // dari jalur lain ditolak, setelah interval lolos lagi.
+        prefs.resetSafScanThrottleForTesting()
+        val t0 = 1_000_000_000L
+        assertTrue(prefs.tryClaimBackgroundScan(25 * 60_000L, t0))
+        org.junit.Assert.assertFalse(prefs.tryClaimBackgroundScan(25 * 60_000L, t0 + 60_000L))
+        assertTrue(prefs.tryClaimBackgroundScan(25 * 60_000L, t0 + 26 * 60_000L))
     }
 }
