@@ -545,13 +545,31 @@ abstract class BackupDatabase : RoomDatabase() {
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                             super.onOpen(db)
+                            // Beta.15 pengaman ANR: index runtime dibuat
+                            // sekali saja, ditandai tabel penanda persisten,
+                            // bukan enam CREATE INDEX di setiap open yang
+                            // menahan query lain di belakangnya.
                             runCatching {
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_sourceUri ON backup_items(sourceUri)")
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_createdAt ON backup_items(createdAt DESC)")
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_name_size ON backup_items(displayName, sizeBytes)")
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)")
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)")
-                                db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)")
+                                db.execSQL(
+                                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                                )
+                                val alreadyDone = db.query(
+                                    "SELECT done FROM runtime_index_marker WHERE id = 1"
+                                ).use { cursor ->
+                                    cursor.moveToFirst() && cursor.getInt(0) == 1
+                                }
+                                if (!alreadyDone) {
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_sourceUri ON backup_items(sourceUri)")
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_createdAt ON backup_items(createdAt DESC)")
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_name_size ON backup_items(displayName, sizeBytes)")
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)")
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)")
+                                    db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)")
+                                    db.execSQL(
+                                        "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 1)"
+                                    )
+                                }
                             }
                         }
                     })
