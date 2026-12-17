@@ -1232,12 +1232,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val sinceFullMs = System.currentTimeMillis() - lastGalleryRefreshAtMs
             if (_deviceMediaCandidates.value.isEmpty() || sinceFullMs >= 10 * 60_000L) {
                 galleryDirty.set(false)
-                refreshDeviceGalleryItems(force = true)
+                refreshDeviceGalleryItems(force = false)
             } else if (galleryDirty.get()) {
                 // Scan penuh tertunda sampai throttle lewat, dirty tetap tercatat.
                 kotlinx.coroutines.delay(10 * 60_000L - sinceFullMs)
                 if (galleryDirty.getAndSet(false)) {
-                    refreshDeviceGalleryItems(force = true)
+                    refreshDeviceGalleryItems(force = false)
                 }
             }
         }
@@ -1270,7 +1270,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         locator.orchestrator.deduplicateQueueItemsIfNeeded()
         val scanned = runCatching {
             locator.mediaScanner.requestManualCollectionScan(
-                limitPerCategory = 5_000,
+                limitPerCategory = 600,
                 source = com.example.backup.ScanTriggerSource.MANUAL
             )
         }.onFailure { err ->
