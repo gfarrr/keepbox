@@ -16,6 +16,13 @@ import org.json.JSONObject
  * Empat status keamanan eksplisit sesuai spesifikasi audit:
  * BELUM DIKONFIGURASI, BELUM DIVERIFIKASI, BERHASIL, dan GAGAL.
  */
+/** Tiga peran bot terpisah: backup, log, dan notifikasi (beta.14). */
+enum class BotRole(val vaultKey: String, val displayName: String) {
+    BACKUP("backup_bot", "Backup Bot"),
+    LOGGING("logging_bot", "Logging Bot"),
+    NOTIFICATION("notification_bot", "Bot Notifikasi")
+}
+
 enum class BotConfigStatus(val displayLabel: String) {
     BELUM_DIKONFIGURASI("BELUM DIKONFIGURASI"),
     BELUM_DIVERIFIKASI("BELUM DIVERIFIKASI"),
@@ -105,12 +112,22 @@ class SecureTokenStore(private val context: Context) {
     @Volatile
     private var cachedLoggingBotConfig: VerifiedBotConfig? = null
     @Volatile
+    private var cachedNotificationBotConfig: VerifiedBotConfig? = null
+    @Volatile
     var isVaultLoadedInMemory: Boolean = false
         private set
 
     fun getCachedBackupBotConfigOrNull(): VerifiedBotConfig? = cachedBackupBotConfig
 
     fun getCachedLoggingBotConfigOrNull(): VerifiedBotConfig? = cachedLoggingBotConfig
+
+    fun getCachedNotificationBotConfigOrNull(): VerifiedBotConfig? = cachedNotificationBotConfig
+
+    fun getCachedBotConfigOrNull(role: BotRole): VerifiedBotConfig? = when (role) {
+        BotRole.BACKUP -> cachedBackupBotConfig
+        BotRole.LOGGING -> cachedLoggingBotConfig
+        BotRole.NOTIFICATION -> cachedNotificationBotConfig
+    }
 
     private fun getOrCreateSecretKey(): SecretKey {
         cachedSecretKey?.let { return it }
@@ -167,6 +184,7 @@ class SecureTokenStore(private val context: Context) {
     private fun updateParsedConfigsFromRoot(root: JSONObject) {
         cachedBackupBotConfig = parseBotConfigFromRoot(root, "backup_bot")
         cachedLoggingBotConfig = parseBotConfigFromRoot(root, "logging_bot")
+        cachedNotificationBotConfig = parseBotConfigFromRoot(root, "notification_bot")
         isVaultLoadedInMemory = true
     }
 
@@ -179,6 +197,7 @@ class SecureTokenStore(private val context: Context) {
                 cachedVaultLength = -1L
                 cachedBackupBotConfig = null
                 cachedLoggingBotConfig = null
+                cachedNotificationBotConfig = null
                 isVaultLoadedInMemory = true
                 return JSONObject()
             }
@@ -233,6 +252,32 @@ class SecureTokenStore(private val context: Context) {
         clearBotConfig("logging_bot")
     }
 
+    fun getNotificationBotConfig(): VerifiedBotConfig? = readBotConfig("notification_bot")
+
+    fun saveNotificationBotConfig(config: VerifiedBotConfig) {
+        saveBotConfig("notification_bot", config)
+    }
+
+    fun clearNotificationBotConfig() {
+        clearBotConfig("notification_bot")
+    }
+
+    fun getBotConfig(role: BotRole): VerifiedBotConfig? = readBotConfig(role.vaultKey)
+
+    fun saveBotConfig(role: BotRole, config: VerifiedBotConfig) {
+        saveBotConfig(role.vaultKey, config)
+    }
+
+    fun clearBotConfig(role: BotRole) {
+        clearBotConfig(role.vaultKey)
+    }
+
+    /** Konfigurasi bot peran lain, untuk cek konflik token/tujuan antar tiga bot. */
+    fun getOtherBotConfigs(role: BotRole): List<Pair<BotRole, VerifiedBotConfig>> =
+        BotRole.values().toList().filter { it != role }.mapNotNull { other ->
+            readBotConfig(other.vaultKey)?.let { other to it }
+        }
+
     /**
      * Jika pengguna mengubah token atau ID tujuan di UI sebelum melakukan verifikasi ulang,
      * simpan sebagai BELUM_DIVERIFIKASI (atau BELUM_DIKONFIGURASI jika kosong)
@@ -242,8 +287,16 @@ class SecureTokenStore(private val context: Context) {
         isBackupBot: Boolean,
         newToken: String,
         newTargetChatId: Long?
+    ) = markTargetChangedRequiresVerification(
+        if (isBackupBot) BotRole.BACKUP else BotRole.LOGGING, newToken, newTargetChatId
+    )
+
+    fun markTargetChangedRequiresVerification(
+        role: BotRole,
+        newToken: String,
+        newTargetChatId: Long?
     ) {
-        val key = if (isBackupBot) "backup_bot" else "logging_bot"
+        val key = role.vaultKey
         val cleanToken = newToken.trim()
         if (cleanToken.isBlank() || newTargetChatId == null || newTargetChatId == 0L) {
             clearBotConfig(key)
@@ -282,8 +335,17 @@ class SecureTokenStore(private val context: Context) {
         isOk: Boolean,
         errorMessage: String? = null,
         explicitStatus: BotConfigStatus? = null
+    ) = updateBotHealthStatus(
+        if (isBackupBot) BotRole.BACKUP else BotRole.LOGGING, isOk, errorMessage, explicitStatus
+    )
+
+    fun updateBotHealthStatus(
+        role: BotRole,
+        isOk: Boolean,
+        errorMessage: String? = null,
+        explicitStatus: BotConfigStatus? = null
     ) {
-        val key = if (isBackupBot) "backup_bot" else "logging_bot"
+        val key = role.vaultKey
         val current = readBotConfig(key) ?: return
         val nextStatus = explicitStatus ?: if (isOk) {
             BotConfigStatus.BERHASIL
