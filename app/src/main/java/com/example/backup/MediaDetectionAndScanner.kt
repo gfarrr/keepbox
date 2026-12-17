@@ -910,15 +910,91 @@ class MediaDetectionAndScanner(
 
         val candidates = mutableListOf<MediaCandidateSummary>()
         var unresolved = 0
+        // Beta.10 gate stabilitas kamera: foto sangat baru bisa terdeteksi
+        // <2 dtk saat kamera Vivo masih menulis ulang EXIF, sehingga SIZE
+        // MediaStore membeku di ukuran lama. Kandidat berumur <=10 dtk
+        // (atau yang sebelumnya tertunda sebagai pending-write) wajib sama
+        // pada dua pembacaan berjarak 2 dtk: size + mtime + IS_PENDING
+        // (IS_PENDING membuat querySingleMediaCandidate mengembalikan null).
+        // File lama & pemicu MANUAL tidak digate.
+        val firstReads = mutableListOf<Pair<Uri, MediaCandidateSummary>>()
+        val wasPendingWrite = HashSet<String>()
         for (uri in freshUris) {
             coroutineContext.ensureActive()
+            if (uri.toString() in pendingWriteUris) wasPendingWrite.add(uri.toString())
             val single = querySingleMediaCandidate(uri)
             if (single != null) {
                 pendingWriteUris.remove(uri.toString())
-                candidates.add(single)
+                firstReads.add(uri to single)
             } else if (uri.toString() !in pendingWriteUris) {
                 unresolved++
             }
+        }
+        val deferredUnstableUris = mutableListOf<Uri>()
+        val needsStabilityGate = firstReads.filter { (uri, candidate) ->
+            if (source == ScanTriggerSource.MANUAL) {
+                false
+            } else {
+                val newestStampMs = maxOf(candidate.dateAddedMillis, candidate.providerLastModifiedMillis)
+                val ageMs = System.currentTimeMillis() - newestStampMs
+                uri.toString() in wasPendingWrite || ageMs in -60_000L..10_000L
+            }
+        }
+        if (needsStabilityGate.isNotEmpty()) {
+            if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                delay(2_000L)
+            }
+            val gatedUriStrings = needsStabilityGate.map { it.first.toString() }.toHashSet()
+            for ((uri, first) in firstReads) {
+                if (uri.toString() !in gatedUriStrings) {
+                    candidates.add(first)
+                    continue
+                }
+                coroutineContext.ensureActive()
+                val second = querySingleMediaCandidate(uri)
+                val mtimeStable = if (first.providerLastModifiedMillis > 0L &&
+                    second != null && second.providerLastModifiedMillis > 0L
+                ) {
+                    first.providerLastModifiedMillis == second.providerLastModifiedMillis
+                } else {
+                    second != null && first.dateAddedMillis == second.dateAddedMillis
+                }
+                if (second != null && second.sizeBytes == first.sizeBytes && mtimeStable) {
+                    pendingWriteUris.remove(uri.toString())
+                    candidates.add(second)
+                } else {
+                    // Belum stabil: jangan enqueue ukuran basi. Tunda lewat
+                    // mekanisme pending-write/dirty yang sudah ada.
+                    pendingWriteUris.add(uri.toString())
+                    deferredUnstableUris.add(uri)
+                    recordSkippedFile(uri.toString(), first.displayName, "IS_PENDING_WRITING")
+                    com.example.logging.BackgroundEventLog.append(
+                        context,
+                        eventType = "CAMERA_SIZE_STABILITY_GATE",
+                        component = "MediaScanner",
+                        status = "DEFERRED_UNSTABLE",
+                        details = "name=${first.displayName} expectedBytes=${first.sizeBytes} " +
+                            "actualBytes=${second?.sizeBytes ?: -1L} " +
+                            "firstMtimeMs=${first.providerLastModifiedMillis} " +
+                            "secondMtimeMs=${second?.providerLastModifiedMillis ?: -1L}"
+                    )
+                }
+            }
+            if (deferredUnstableUris.isNotEmpty()) {
+                preferences.updatePersistedPendingMediaUris(pendingWriteUris.toSet())
+                com.example.worker.BackupSyncWorker.markMediaEventDirty(
+                    context = context,
+                    changedUris = deferredUnstableUris,
+                    triggerSource = "CameraSizeStabilityGate"
+                )
+                com.example.worker.BackupSyncWorker.schedulePendingWriteFollowUpWork(
+                    context = context,
+                    attempt = 0,
+                    triggerSource = "CameraSizeStabilityGate"
+                )
+            }
+        } else {
+            for ((_, candidate) in firstReads) candidates.add(candidate)
         }
 
         var queued = 0
@@ -958,7 +1034,14 @@ class MediaDetectionAndScanner(
         }
 
         val handledAtMs = System.currentTimeMillis()
-        for (uri in freshUris) recentTargetedUriHandledAt[uri.toString()] = handledAtMs
+        // URI tertunda gate stabilitas jangan ditandai handled, agar
+        // follow-up 5 dtk tidak tertahan dedup 10 dtk jalur cepat.
+        val deferredUriStrings = deferredUnstableUris.map { it.toString() }.toHashSet()
+        for (uri in freshUris) {
+            if (uri.toString() !in deferredUriStrings) {
+                recentTargetedUriHandledAt[uri.toString()] = handledAtMs
+            }
+        }
         if (recentTargetedUriHandledAt.size > 1_000) {
             val cutoff = handledAtMs - 60_000L
             recentTargetedUriHandledAt.entries.removeIf { it.value < cutoff }
@@ -990,7 +1073,7 @@ class MediaDetectionAndScanner(
             component = "MediaScanner",
             status = "TARGETED_FAST_PATH",
             details = "source=${source.name} uris=${freshUris.size} candidates=${candidates.size} " +
-                "queued=$queued unresolved=$unresolved durationMs=$durationMs"
+                "queued=$queued unresolved=$unresolved deferredUnstable=${deferredUnstableUris.size} durationMs=$durationMs"
         )
         queued
     }
@@ -3147,7 +3230,8 @@ class MediaDetectionAndScanner(
                 displayName = descriptor.preservedFileName,
                 sizeBytes = size,
                 mimeType = descriptor.resolvedMimeType,
-                dateAddedMillis = diskFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+                dateAddedMillis = diskFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+                providerLastModifiedMillis = diskFile.lastModified().takeIf { it > 0L } ?: -1L
             )
         }
         val lastSeg = targetUri.lastPathSegment ?: return null
@@ -3238,12 +3322,18 @@ class MediaDetectionAndScanner(
                     takenMillis > 0L -> takenMillis
                     else -> System.currentTimeMillis()
                 }
+                val modMillis = when {
+                    modRaw > 100_000_000_000L -> modRaw
+                    modRaw > 0L -> modRaw * 1000L
+                    else -> -1L
+                }
                 MediaCandidateSummary(
                     uri = targetUri,
                     displayName = descriptor.preservedFileName,
                     sizeBytes = size,
                     mimeType = descriptor.resolvedMimeType,
-                    dateAddedMillis = effectiveMillis
+                    dateAddedMillis = effectiveMillis,
+                    providerLastModifiedMillis = modMillis
                 )
             }
         } catch (se: SecurityException) {
