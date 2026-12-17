@@ -1983,7 +1983,7 @@ class BackupForegroundService : Service() {
                     title = "Auto-Recovery Aktif • Aplikasi Hidup Kembali",
                     content = "Sistem memulihkan layanan Auto Backup, memindai file baru & melanjutkan antrean.",
                     bypassCooldown = true,
-                    timeoutMs = 0L
+                    timeoutMs = 60_000L
                 )
             }
         }
@@ -2481,8 +2481,11 @@ class BackupForegroundService : Service() {
         }
         standbyMonitorJob = serviceScope.launch {
             val locator = ServiceLocator.getInstance(applicationContext)
-            var lastIncrementalCheckAtMs = 0L
+            // Beta.9: cek rutin pertama setelah 10 menit, bukan langsung
+            // saat service bangkit (media tetap instan via observer).
+            var lastIncrementalCheckAtMs = System.currentTimeMillis()
             var lastScheduleEnsureAtMs = 0L
+            var lastStandbyScanFoundZero = false
             var tick = 0L
             while (isActive) {
                 delay(STANDBY_WATCH_INTERVAL_MS)
@@ -2490,8 +2493,7 @@ class BackupForegroundService : Service() {
                 // Seluruh tick dibungkus: exception snapshot/scan tidak boleh
                 // membunuh loop permanen (single point of failure beta.5).
                 runCatching {
-                    val snap = runCatching { locator.preferences.getSnapshot() }
-                        .getOrElse { locator.preferences.getOrHydrateCachedSnapshot() }
+                    val snap = locator.preferences.getCachedSnapshot()
                     if (!snap.autoBackupEnabled || !snap.standby24x7Enabled) {
                         setStandbyWatchSessionRequested(applicationContext, false)
                         val stillBusy = queueExecutionJob?.isActive == true ||
@@ -2536,7 +2538,7 @@ class BackupForegroundService : Service() {
                         )
                     }
 
-                    if (tick % 20L == 0L) {
+                    if (tick % 30L == 0L) {
                         BackgroundEventLog.append(
                             applicationContext,
                             "STANDBY_HEARTBEAT",
@@ -2562,7 +2564,7 @@ class BackupForegroundService : Service() {
                     // IPC jadwal cukup 15 menit sekali; tiap 15 dtk hanya
                     // mengundang kill Vivo.
                     val nowForSchedulesMs = System.currentTimeMillis()
-                    if (nowForSchedulesMs - lastScheduleEnsureAtMs >= 15 * 60_000L) {
+                    if (nowForSchedulesMs - lastScheduleEnsureAtMs >= 60 * 60_000L) {
                         lastScheduleEnsureAtMs = nowForSchedulesMs
                         runCatching {
                             BackupSyncWorker.ensurePersistentSchedulesRegistered(
@@ -2588,10 +2590,15 @@ class BackupForegroundService : Service() {
                     }
 
                     val nowMs = System.currentTimeMillis()
-                    val hasUrgentDirty = BackupSyncWorker.hasPendingDirtyEvents(applicationContext) ||
+                    // Beta.9: dirty SAF saja tidak urgent tiap tick; SAF dicek
+                    // berkala 10 menit. Media tetap instan.
+                    val hasUrgentDirty = BackupSyncWorker.hasDirtyMediaEventPending() ||
                         locator.mediaScanner.pendingWriteUris.isNotEmpty()
-                    if (hasUrgentDirty || (nowMs - lastIncrementalCheckAtMs) >= 5 * 60_000L) {
+                    val scanThrottleMs = if (lastStandbyScanFoundZero) 5 * 60_000L else 2 * 60_000L
+                    if ((hasUrgentDirty && nowMs - lastIncrementalCheckAtMs >= scanThrottleMs) ||
+                        (nowMs - lastIncrementalCheckAtMs) >= 10 * 60_000L) {
                         lastIncrementalCheckAtMs = nowMs
+                        BackupSyncWorker.clearDirtyMediaEventForStandbyScan()
                         // Scan/flush diberi timeout agar tidak menggantung tick.
                         val newlyFound = withTimeoutOrNull(90_000L) {
                             runCatching {
@@ -2601,6 +2608,7 @@ class BackupForegroundService : Service() {
                                 )
                             }.getOrDefault(0)
                         } ?: 0
+                        lastStandbyScanFoundZero = newlyFound == 0
                         val hasSafFolders = runCatching {
                             locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                         }.getOrDefault(false)
@@ -2624,7 +2632,7 @@ class BackupForegroundService : Service() {
                             )
                         }
                     }
-                    withTimeoutOrNull(30_000L) {
+                    if (tick % 10L == 0L) withTimeoutOrNull(30_000L) {
                         runCatching { locator.logger.flushPendingLogsToTelegram() }
                     }
                 }.onFailure { err ->
@@ -3119,10 +3127,12 @@ class BackupForegroundService : Service() {
         const val EXTRA_MANUAL_TRIGGER = "extra_manual_trigger"
         const val EXTRA_TRIGGER_REASON = "extra_trigger_reason"
         const val EXTRA_STOP_REASON = "extra_stop_reason"
-        const val STANDBY_WATCH_INTERVAL_MS = 15_000L
+        const val STANDBY_WATCH_INTERVAL_MS = 60_000L
         private const val STANDBY_PREFS_NAME = "backup_fgs_standby_prefs"
         private const val KEY_STANDBY_WATCH_REQUESTED = "standby_watch_requested"
-        private const val MIN_PROGRESS_NOTIFY_INTERVAL_MS = 900L
+        private const val MIN_PROGRESS_NOTIFY_INTERVAL_MS = 2_000L
+        @Volatile private var lastProgressGateKey: String? = null
+        @Volatile private var lastStandbyGateKey: String? = null
         private val notificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
 
         @Volatile
@@ -3721,9 +3731,12 @@ class BackupForegroundService : Service() {
             val iconChanged = iconMode != lastNotifiedIconMode
             val countsChanged = completedFilesCount != lastNotifiedCompletedCount ||
                 remainingFilesCount != lastNotifiedRemainingCount
-            if (!forceUpdate && !countsChanged && !iconChanged && (now - lastProgressNotifyAtMs) < MIN_PROGRESS_NOTIFY_INTERVAL_MS) {
+            val gateKey = "$title|$content|${overallProgressPercent ?: -1}|$iconMode"
+            if (!forceUpdate && gateKey == lastProgressGateKey && isStandbyNotificationActiveInSystem(context)) return
+            if (!forceUpdate && (now - lastProgressNotifyAtMs) < MIN_PROGRESS_NOTIFY_INTERVAL_MS) {
                 return
             }
+            lastProgressGateKey = gateKey
             lastProgressNotifyAtMs = now
             lastNotifiedCompletedCount = completedFilesCount
             lastNotifiedRemainingCount = remainingFilesCount
@@ -3835,6 +3848,9 @@ class BackupForegroundService : Service() {
             val now = System.currentTimeMillis()
             val standbyTitle = STANDBY_NOTIFICATION_TITLE
             val standbyContent = STANDBY_NOTIFICATION_CONTENT
+            val standbyKey = "$standbyTitle|$standbyContent|STANDBY"
+            if (standbyKey == lastStandbyGateKey && isStandbyNotificationActiveInSystem(appCtx)) return
+            lastStandbyGateKey = standbyKey
             lastNotifiedCompletedCount = -1
             lastNotifiedRemainingCount = -1
             lastNotifiedIconMode = NotificationIconMode.STANDBY_SCAN_BOX
@@ -5237,7 +5253,10 @@ class BackupSyncWorker(
         const val PERIODIC_RECONCILIATION_FLEX_MINUTES = 10L
         const val MAX_TRANSIENT_RETRY_ATTEMPTS = 5
         private const val MAX_DIRTY_DRAIN_ITERATIONS = 3
-        private const val MAX_PENDING_WRITE_FOLLOWUP_ATTEMPTS = 5
+        private const val MAX_PENDING_WRITE_FOLLOWUP_ATTEMPTS = 4
+        private val pendingFollowUpCapLock = Any()
+        private var pendingFollowUpWindowStartMs = 0L
+        private var pendingFollowUpCountInWindow = 0
 
         const val KEY_TRIGGER_SOURCE = "key_trigger_source"
         const val KEY_CHANGED_URIS = "key_changed_uris"
@@ -5321,6 +5340,7 @@ class BackupSyncWorker(
         fun hasDirtyMediaEventPending(): Boolean {
             return dirtyMediaEventFlag.get() || pendingDirtyMediaUris.isNotEmpty()
         }
+        fun clearDirtyMediaEventForStandbyScan() { dirtyMediaEventFlag.set(false) }
 
         fun isWorkerCurrentlyActiveInMemory(uniqueWorkName: String): Boolean {
             return uniqueWorkName in activeWorkerNames
@@ -5747,7 +5767,7 @@ class BackupSyncWorker(
                             recoveredCount = if (recoveredViaPendingFollowUp) totalNewlyQueued else 0,
                             pendingCount = remainingPendingCount,
                             bypassCooldown = recoveredViaPendingFollowUp || !netAllowedForCatchUp,
-                            timeoutMs = 0L
+                            timeoutMs = 60_000L
                         )
                     }
                     scheduleDelayedRetryRecoveryIfNeeded(
@@ -6148,7 +6168,7 @@ class BackupSyncWorker(
                         recoveredCount = totalRecoveredNow,
                         pendingCount = remainingQueue,
                         bypassCooldown = totalRecoveredNow > 0 || totalEnqueued > 0,
-                        timeoutMs = 0L
+                        timeoutMs = 60_000L
                     )
                 }
 
@@ -6678,7 +6698,7 @@ class BackupSyncWorker(
                         recoveredCount = totalRecoveredInPass,
                         pendingCount = remainingPending,
                         bypassCooldown = totalRecoveredInPass > 0 || totalScannedInPass > 0,
-                        timeoutMs = 0L
+                        timeoutMs = 60_000L
                     )
                 }
 
@@ -6865,7 +6885,7 @@ class BackupSyncWorker(
             if (autoBackupEnabled && !forceUpdate && !criticalSource &&
                 !Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
                 lastScheduleEnsureSignature == ensureSignature &&
-                nowEnsureMs - lastScheduleEnsureAtMs < 45_000L
+                nowEnsureMs - lastScheduleEnsureAtMs < 10 * 60_000L
             ) {
                 return
             }
@@ -7378,11 +7398,19 @@ class BackupSyncWorker(
                 if (!snap.autoBackupEnabled) return@runCatching
 
                 val delayMs = when (attempt) {
-                    0 -> 2_000L
-                    1 -> 5_000L
-                    2 -> 12_000L
-                    3 -> 30_000L
-                    else -> 60_000L
+                    0 -> 5_000L
+                    1 -> 15_000L
+                    2 -> 45_000L
+                    else -> 120_000L
+                }
+                // Cap global rantai follow-up: maks 4 jadwal per 10 menit.
+                val nowCapMs = System.currentTimeMillis()
+                synchronized(pendingFollowUpCapLock) {
+                    if (nowCapMs - pendingFollowUpWindowStartMs > 10 * 60_000L) {
+                        pendingFollowUpWindowStartMs = nowCapMs; pendingFollowUpCountInWindow = 0
+                    }
+                    if (pendingFollowUpCountInWindow >= 4) return@runCatching
+                    pendingFollowUpCountInWindow++
                 }
                 val wm = getWorkManagerSafe(appCtx)
                 val existing = runCatching {
@@ -7498,10 +7526,20 @@ class BackupSyncWorker(
                     .putString(KEY_SAF_TREE_URI, treeUri?.toString() ?: "")
                     .build()
 
-                val request = OneTimeWorkRequestBuilder<SafReconciliationWorker>()
+                // Beta.9: boot menunda SAF 10 menit (media dulu); enqueue saat
+                // throttle SAF masih berjalan ditunda sisa throttle-nya agar
+                // notifikasi "Memeriksa Folder Terpantau" tidak muncul tiap menit.
+                val safDelayMs = when {
+                    triggerSource.contains("BOOT", ignoreCase = true) -> 10 * 60_000L
+                    else -> ServiceLocator.getInstance(appCtx).preferences
+                        .safIncrementalThrottleRemainingMs()
+                }
+                val requestBuilder = OneTimeWorkRequestBuilder<SafReconciliationWorker>()
                     .setInputData(data)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.NOT_REQUIRED).build())
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                if (safDelayMs > 0L) requestBuilder.setInitialDelay(safDelayMs, TimeUnit.MILLISECONDS)
+                // Tanpa expedited: satu jalur promosi foreground saja.
+                val request = requestBuilder
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, TimeUnit.SECONDS)
                     .addTag(WORK_SAF_RECONCILIATION)
                     .build()
