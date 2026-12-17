@@ -2011,3 +2011,21 @@ open class TelegramLoggingClient : BaseTelegramBotClient() {
         return sendMessage(token, chatId, safeText)
     }
 }
+
+/**
+ * Klien khusus Bot Notifikasi (beta.14) untuk meneruskan notifikasi
+ * aplikasi terpilih ke chat/grup tujuan bot ketiga.
+ */
+open class TelegramNotificationClient : BaseTelegramBotClient() {
+
+    override val httpClient: OkHttpClient = SharedTelegramHttp.loggingClient
+
+    open suspend fun sendNotificationMessage(
+        token: String,
+        chatId: Long,
+        formattedText: String
+    ): TelegramApiResult<Long> {
+        val safeText = SecureTokenStore.redactSecrets(formattedText).take(3900)
+        return sendMessage(token, chatId, safeText)
+    }
+}

@@ -1,6 +1,7 @@
 package com.example.network
 
 import com.example.security.BotConfigStatus
+import com.example.security.BotRole
 import com.example.security.SecureTokenStore
 import com.example.security.VerifiedBotConfig
 import java.security.SecureRandom
@@ -46,8 +47,15 @@ sealed class PairingStepResult {
 class TelegramPairingManager(
     private val tokenStore: SecureTokenStore,
     private val backupClient: TelegramBackupClient,
-    private val loggingClient: TelegramLoggingClient
+    private val loggingClient: TelegramLoggingClient,
+    private val notificationClient: TelegramNotificationClient = TelegramNotificationClient()
 ) {
+
+    private fun clientFor(role: BotRole): BaseTelegramBotClient = when (role) {
+        BotRole.BACKUP -> backupClient
+        BotRole.LOGGING -> loggingClient
+        BotRole.NOTIFICATION -> notificationClient
+    }
 
     fun generateVerificationPin(): String {
         val random = SecureRandom()
@@ -80,6 +88,13 @@ class TelegramPairingManager(
     suspend fun validateBotToken(
         rawToken: String,
         isForBackupBot: Boolean
+    ): PairingStepResult = validateBotToken(
+        rawToken, if (isForBackupBot) BotRole.BACKUP else BotRole.LOGGING
+    )
+
+    suspend fun validateBotToken(
+        rawToken: String,
+        role: BotRole
     ): PairingStepResult {
         val cleanToken = rawToken.trim()
         if (cleanToken.isBlank()) {
@@ -95,22 +110,17 @@ class TelegramPairingManager(
             )
         }
 
-        // Pastikan Backup Bot != Logging Bot
-        val otherConfig = if (isForBackupBot) {
-            tokenStore.getLoggingBotConfig()
-        } else {
-            tokenStore.getBackupBotConfig()
-        }
-
-        if (otherConfig != null && otherConfig.token == cleanToken) {
-            val conflictRole = if (isForBackupBot) "Logging Bot" else "Backup Bot"
+        // Pastikan tiga bot saling berbeda
+        val otherConfigs = tokenStore.getOtherBotConfigs(role)
+        val tokenConflict = otherConfigs.firstOrNull { it.second.token == cleanToken }
+        if (tokenConflict != null) {
             return PairingStepResult.ValidationFailed(
-                reason = "Token ini sudah digunakan untuk $conflictRole. Backup Bot dan Logging Bot wajib menggunakan dua bot Telegram yang berbeda.",
+                reason = "Token ini sudah digunakan untuk ${tokenConflict.first.displayName}. Backup Bot, Logging Bot, dan Bot Notifikasi wajib menggunakan bot Telegram yang berbeda.",
                 status = BotConfigStatus.GAGAL
             )
         }
 
-        val client = if (isForBackupBot) backupClient else loggingClient
+        val client = clientFor(role)
         val meResult = client.getMe(cleanToken)
         val identity = when (meResult) {
             is TelegramApiResult.Success -> meResult.data
@@ -122,9 +132,9 @@ class TelegramPairingManager(
             }
         }
 
-        if (otherConfig != null && otherConfig.botId != 0L && otherConfig.botId == identity.id) {
+        if (otherConfigs.any { it.second.botId != 0L && it.second.botId == identity.id }) {
             return PairingStepResult.ValidationFailed(
-                reason = "Identitas bot (@${identity.username}) sama dengan bot satunya. Gunakan bot kedua yang terpisah.",
+                reason = "Identitas bot (@${identity.username}) sama dengan bot lain. Gunakan bot terpisah untuk ${role.displayName}.",
                 status = BotConfigStatus.GAGAL
             )
         }
@@ -159,7 +169,16 @@ class TelegramPairingManager(
         rawToken: String,
         rawTargetChatId: String,
         isForBackupBot: Boolean
+    ): PairingStepResult = verifyConfiguredTarget(
+        rawToken, rawTargetChatId, if (isForBackupBot) BotRole.BACKUP else BotRole.LOGGING
+    )
+
+    suspend fun verifyConfiguredTarget(
+        rawToken: String,
+        rawTargetChatId: String,
+        role: BotRole
     ): PairingStepResult {
+        val isForBackupBot = role == BotRole.BACKUP
         val cleanToken = rawToken.trim()
         if (cleanToken.isBlank() && rawTargetChatId.isBlank()) {
             return PairingStepResult.ValidationFailed(
@@ -175,12 +194,12 @@ class TelegramPairingManager(
         }
         if (rawTargetChatId.isBlank()) {
             // Token diisi tetapi ID tujuan kosong -> tandai BELUM_DIKONFIGURASI dan jangan izinkan pengiriman
-            tokenStore.markTargetChangedRequiresVerification(isForBackupBot, cleanToken, null)
+            tokenStore.markTargetChangedRequiresVerification(role, cleanToken, null)
             return PairingStepResult.ValidationFailed(
-                reason = if (isForBackupBot) {
-                    "Telegram User ID / Chat ID tujuan backup wajib diisi. Pengiriman tidak diizinkan tanpa ID tujuan."
-                } else {
-                    "Telegram Group ID tujuan log wajib diisi. Pengiriman log tidak diizinkan tanpa Group ID."
+                reason = when (role) {
+                    BotRole.BACKUP -> "Telegram User ID / Chat ID tujuan backup wajib diisi. Pengiriman tidak diizinkan tanpa ID tujuan."
+                    BotRole.LOGGING -> "Telegram Group ID tujuan log wajib diisi. Pengiriman log tidak diizinkan tanpa Group ID."
+                    BotRole.NOTIFICATION -> "Telegram Chat ID / Group ID tujuan notifikasi wajib diisi. Penerusan tidak diizinkan tanpa ID tujuan."
                 },
                 status = BotConfigStatus.BELUM_DIKONFIGURASI
             )
@@ -192,21 +211,18 @@ class TelegramPairingManager(
                 status = BotConfigStatus.GAGAL
             )
 
-        // Pastikan tujuan backup != tujuan logging
-        val otherConfig = if (isForBackupBot) {
-            tokenStore.getLoggingBotConfig()
-        } else {
-            tokenStore.getBackupBotConfig()
-        }
-        if (otherConfig != null && otherConfig.verifiedChatId == targetChatId) {
+        // Pastikan tujuan tiga bot saling berbeda
+        val targetConflict = tokenStore.getOtherBotConfigs(role)
+            .firstOrNull { it.second.verifiedChatId == targetChatId }
+        if (targetConflict != null) {
             return PairingStepResult.ValidationFailed(
-                reason = "ID Tujuan ($targetChatId) sudah digunakan pada bot satunya. Tujuan Backup Bot dan Grup Logging Bot wajib berbeda.",
+                reason = "ID Tujuan ($targetChatId) sudah digunakan pada ${targetConflict.first.displayName}. Tujuan Backup Bot, Logging Bot, dan Bot Notifikasi wajib berbeda.",
                 status = BotConfigStatus.GAGAL
             )
         }
 
         // Validasi token & identitas bot terlebih dahulu
-        val tokenStep = validateBotToken(cleanToken, isForBackupBot)
+        val tokenStep = validateBotToken(cleanToken, role)
         val identity = when (tokenStep) {
             is PairingStepResult.BotValidated -> tokenStep.identity
             is PairingStepResult.WebhookConflict -> tokenStep.identity
@@ -214,7 +230,7 @@ class TelegramPairingManager(
             else -> return PairingStepResult.ValidationFailed("Validasi token gagal.", BotConfigStatus.GAGAL)
         }
 
-        val client = if (isForBackupBot) backupClient else loggingClient
+        val client = clientFor(role)
 
         // Periksa keterjangkauan Chat / Grup via getChat
         val chatRes = client.getChat(cleanToken, targetChatId)
@@ -222,7 +238,7 @@ class TelegramPairingManager(
             is TelegramApiResult.Success -> chatRes.data
             is TelegramApiResult.Error -> {
                 val errMsg = "Tujuan ID $targetChatId tidak dapat dijangkau oleh @${identity.username}: ${SecureTokenStore.redactSecrets(chatRes.description)}"
-                saveFailedAttempt(isForBackupBot, cleanToken, identity, targetChatId, errMsg)
+                saveFailedAttempt(role, cleanToken, identity, targetChatId, errMsg)
                 return PairingStepResult.ValidationFailed(errMsg, BotConfigStatus.GAGAL)
             }
         }
@@ -234,26 +250,33 @@ class TelegramPairingManager(
                     val perms = permRes.data
                     if (!perms.canSendMessages) {
                         val errMsg = "Bot @${identity.username} berada di '${chatInfo.title}' dengan status '${perms.status}', tetapi TIDAK memiliki izin mengirim pesan."
-                        saveFailedAttempt(isForBackupBot, cleanToken, identity, targetChatId, errMsg)
+                        saveFailedAttempt(role, cleanToken, identity, targetChatId, errMsg)
                         return PairingStepResult.ValidationFailed(errMsg, BotConfigStatus.GAGAL)
                     }
                     if (isForBackupBot && !perms.canSendDocuments) {
                         val errMsg = "Bot @${identity.username} tidak memiliki izin mengirim dokumen (can_send_documents) pada tujuan '${chatInfo.title}'."
-                        saveFailedAttempt(isForBackupBot, cleanToken, identity, targetChatId, errMsg)
+                        saveFailedAttempt(role, cleanToken, identity, targetChatId, errMsg)
                         return PairingStepResult.ValidationFailed(errMsg, BotConfigStatus.GAGAL)
                     }
                 }
                 is TelegramApiResult.Error -> {
                     val errMsg = "Bot @${identity.username} tidak memiliki akses/izin anggota di grup $targetChatId: ${SecureTokenStore.redactSecrets(permRes.description)}"
-                    saveFailedAttempt(isForBackupBot, cleanToken, identity, targetChatId, errMsg)
+                    saveFailedAttempt(role, cleanToken, identity, targetChatId, errMsg)
                     return PairingStepResult.ValidationFailed(errMsg, BotConfigStatus.GAGAL)
                 }
             }
         }
 
         // Kirim pesan verifikasi tujuan / log tes hanya ke targetChatId yang dikonfigurasi pengguna
-        val roleTitle = if (isForBackupBot) "Backup Bot" else "Logging Bot"
-        val testMessage = if (isForBackupBot) {
+        val roleTitle = role.displayName
+        val testMessage = if (role == BotRole.NOTIFICATION) {
+            buildString {
+                appendLine("🔔 VERIFIKASI BOT NOTIFIKASI BERHASIL")
+                appendLine("Bot: @${identity.username} (ID: ${identity.id})")
+                appendLine("Tujuan Terkonfigurasi: ${chatInfo.title} (ID: $targetChatId)")
+                appendLine("Notifikasi dari aplikasi yang dipilih akan diteruskan hanya ke tujuan ini.")
+            }
+        } else if (isForBackupBot) {
             buildString {
                 appendLine("🔒 VERIFIKASI TUJUAN BACKUP BERHASIL")
                 appendLine("Bot: @${identity.username} (ID: ${identity.id})")
@@ -272,12 +295,12 @@ class TelegramPairingManager(
         val sendRes = client.sendMessage(cleanToken, targetChatId, testMessage)
         if (sendRes is TelegramApiResult.Error) {
             val errMsg = "Gagal mengirim pesan verifikasi ke tujuan $targetChatId: ${SecureTokenStore.redactSecrets(sendRes.description)}"
-            saveFailedAttempt(isForBackupBot, cleanToken, identity, targetChatId, errMsg)
+            saveFailedAttempt(role, cleanToken, identity, targetChatId, errMsg)
             return PairingStepResult.ValidationFailed(errMsg, BotConfigStatus.GAGAL)
         }
 
         // Pertahankan status ownerIdentityPaired hanya jika sebelumnya sudah di-pair untuk pasangan (token, targetChatId) yang sama
-        val previous = if (isForBackupBot) tokenStore.getBackupBotConfig() else tokenStore.getLoggingBotConfig()
+        val previous = tokenStore.getBotConfig(role)
         val preserveOwnerPaired = previous != null &&
             previous.token == cleanToken &&
             previous.verifiedChatId == targetChatId &&
@@ -300,13 +323,11 @@ class TelegramPairingManager(
             ownerIdentityPaired = preserveOwnerPaired
         )
 
-        if (isForBackupBot) {
-            tokenStore.saveBackupBotConfig(verifiedConfig)
-        } else {
-            tokenStore.saveLoggingBotConfig(verifiedConfig)
-        }
+        tokenStore.saveBotConfig(role, verifiedConfig)
 
-        val note = if (isForBackupBot) {
+        val note = if (role == BotRole.NOTIFICATION) {
+            "Tujuan Notifikasi ID $targetChatId (${chatInfo.title}) terverifikasi dan pesan tes berhasil dikirim."
+        } else if (isForBackupBot) {
             if (preserveOwnerPaired) {
                 "Tujuan ID $targetChatId (${chatInfo.title}) dapat dijangkau & identitas pemilik telah tervalidasi."
             } else {
@@ -323,7 +344,7 @@ class TelegramPairingManager(
     }
 
     private fun saveFailedAttempt(
-        isForBackupBot: Boolean,
+        role: BotRole,
         cleanToken: String,
         identity: TelegramBotIdentity,
         targetChatId: Long,
@@ -345,11 +366,7 @@ class TelegramPairingManager(
             verificationStatus = BotConfigStatus.GAGAL.name,
             ownerIdentityPaired = false
         )
-        if (isForBackupBot) {
-            tokenStore.saveBackupBotConfig(failedCfg)
-        } else {
-            tokenStore.saveLoggingBotConfig(failedCfg)
-        }
+        tokenStore.saveBotConfig(role, failedCfg)
     }
 
     /**
@@ -411,8 +428,8 @@ class TelegramPairingManager(
         }
 
         // Pastikan tidak berkonflik dengan tujuan bot satunya
-        val otherConfig = if (isForBackupBot) tokenStore.getLoggingBotConfig() else tokenStore.getBackupBotConfig()
-        if (otherConfig != null && otherConfig.verifiedChatId == matchedUpdate.chatId) {
+        val pairRole = if (isForBackupBot) BotRole.BACKUP else BotRole.LOGGING
+        if (tokenStore.getOtherBotConfigs(pairRole).any { it.second.verifiedChatId == matchedUpdate.chatId }) {
             return PairingStepResult.ValidationFailed(
                 reason = "Chat ID (${matchedUpdate.chatId}) sudah digunakan untuk bot satunya. Tujuan Backup dan Logging wajib berbeda.",
                 status = BotConfigStatus.GAGAL
