@@ -227,12 +227,16 @@ class AppPreferencesRepository(private val context: Context) {
         )
     }
 
+    @Volatile private var lastMirrorAuto: Boolean? = null
+    @Volatile private var lastMirrorStandby: Boolean? = null
     private fun writeLifecycleMirror(state: BackupSettingsState) {
+        if (lastMirrorAuto == state.autoBackupEnabled && lastMirrorStandby == state.standby24x7Enabled) return
+        lastMirrorAuto = state.autoBackupEnabled; lastMirrorStandby = state.standby24x7Enabled
         runCatching {
             lifecycleMirror.edit()
                 .putBoolean("auto_backup_enabled", state.autoBackupEnabled)
                 .putBoolean("standby_24x7_enabled", state.standby24x7Enabled)
-                .commit()
+                .apply()
         }
     }
 
@@ -320,7 +324,6 @@ class AppPreferencesRepository(private val context: Context) {
             mapPreferences(prefs).also {
                 latestCachedSnapshot = it
                 hasHydratedSnapshot.set(true)
-                writeLifecycleMirror(it)
             }
         }
         .distinctUntilChanged()
@@ -617,5 +620,45 @@ class AppPreferencesRepository(private val context: Context) {
                 prefs[Keys.PERSISTED_DIRTY_SAF_TREES] = bounded
             }
         }
+    }
+
+    // Beta.9: throttle scan SAF latar belakang. Timestamp persisten di
+    // SharedPreferences device-protected agar selamat dari process death
+    // (dibunuh Vivo) dan bisa dibaca sinkron sebelum enqueue worker.
+    private fun safThrottlePrefs() =
+        context.createDeviceProtectedStorageContext()
+            .getSharedPreferences("saf_scan_throttle", Context.MODE_PRIVATE)
+
+    fun getLastSafIncrementalScanAtMs(): Long =
+        safThrottlePrefs().getLong("last_saf_incremental_at_ms", 0L)
+
+    fun getLastSafFullScanAtMs(): Long =
+        safThrottlePrefs().getLong("last_saf_full_at_ms", 0L)
+
+    fun recordSafIncrementalScanAtMs(timestampMs: Long) {
+        safThrottlePrefs().edit().putLong("last_saf_incremental_at_ms", timestampMs).apply()
+    }
+
+    fun recordSafFullScanAtMs(timestampMs: Long) {
+        safThrottlePrefs().edit()
+            .putLong("last_saf_full_at_ms", timestampMs)
+            .putLong("last_saf_incremental_at_ms", timestampMs)
+            .apply()
+    }
+
+    /** Sisa throttle incremental SAF (ms); 0 bila sudah boleh scan. */
+    fun safIncrementalThrottleRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val last = getLastSafIncrementalScanAtMs()
+        if (last <= 0L) return 0L
+        return (SAF_INCREMENTAL_THROTTLE_MS - (nowMs - last)).coerceAtLeast(0L)
+    }
+
+    fun resetSafScanThrottleForTesting() {
+        safThrottlePrefs().edit().clear().commit()
+    }
+
+    companion object {
+        const val SAF_INCREMENTAL_THROTTLE_MS = 10 * 60_000L
+        const val SAF_FULL_THROTTLE_MS = 60 * 60_000L
     }
 }
