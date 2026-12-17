@@ -653,6 +653,23 @@ class AppPreferencesRepository(private val context: Context) {
         return (SAF_INCREMENTAL_THROTTLE_MS - (nowMs - last)).coerceAtLeast(0L)
     }
 
+    // Beta.11: satu gerbang scan latar belakang bersama untuk native job,
+    // watchdog, WorkManager periodik, dan loop siaga. Persisten agar
+    // selamat dari process death; jalur yang bangun berdekatan tidak
+    // mengulang scan berat yang sama.
+    fun tryClaimBackgroundScan(minIntervalMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = safThrottlePrefs()
+        synchronized(BACKGROUND_SCAN_GATE_LOCK) {
+            val last = prefs.getLong("last_background_scan_at_ms", 0L)
+            if (last > 0L && nowMs - last < minIntervalMs) return false
+            prefs.edit().putLong("last_background_scan_at_ms", nowMs).apply()
+            return true
+        }
+    }
+
+    fun getLastBackgroundScanAtMs(): Long =
+        safThrottlePrefs().getLong("last_background_scan_at_ms", 0L)
+
     fun resetSafScanThrottleForTesting() {
         safThrottlePrefs().edit().clear().commit()
     }
@@ -660,5 +677,7 @@ class AppPreferencesRepository(private val context: Context) {
     companion object {
         const val SAF_INCREMENTAL_THROTTLE_MS = 10 * 60_000L
         const val SAF_FULL_THROTTLE_MS = 60 * 60_000L
+        const val BACKGROUND_SCAN_GATE_MS = 25 * 60_000L
+        private val BACKGROUND_SCAN_GATE_LOCK = Any()
     }
 }
