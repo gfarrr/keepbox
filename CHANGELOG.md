@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.9 (Build 147)
+
+- **Folder SAF:** Pemeriksaan folder terpantau di latar belakang kini paling sering sepuluh menit sekali dan pemindaian penuh paling sering sejam sekali, sehingga aplikasi tidak lagi memeriksa ribuan file setiap menit.
+- **Efisiensi Latar Belakang:** Loop siaga kini bangun jauh lebih jarang, scan dan flush log tidak lagi berputar tanpa hasil, dan notifikasi yang isinya sama tidak lagi diposting ulang, sehingga aplikasi benar-benar diam saat tidak ada file baru.
+- **Deteksi Media:** Foto, video, dan musik dari galeri tetap terdeteksi instan seperti sebelumnya, terpisah dari jadwal pemeriksaan folder SAF.
+
 ### v1.3.11-beta.8 (Build 146)
 
 - **Dedup File Lama:** File lama yang sudah terbackup tidak lagi terkirim berulang; pengecekan isi file kini selalu berjalan untuk file kecil dan dedup mengenali konten identik dari hash-nya.
