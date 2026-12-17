@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.12 (Build 150)
+
+- **Scan Koleksi Ringan:** Pemindaian Koleksi saat aplikasi dibuka kini dibatasi jumlah kandidatnya dan tidak lagi memeriksa ribuan file dari semua kategori sekaligus, sementara item terbaru tetap muncul melalui refresh targeted.
+- **Memori Scan:** Ringkasan status backup kini dibaca per halaman dan dilepas setelah pemindaian selesai, sehingga proses siaga tidak lagi membawa seluruh tabel backup di RAM.
+- **Cache Gambar:** Batas cache sampul dan konkurensi thumbnail diturunkan dan cache dibersihkan saat aplikasi ke latar belakang, agar memori proses siaga tetap kecil.
+
 ### v1.3.11-beta.11 (Build 149)
 
 - **Mode Diam:** Jalur bangun latar belakang kini tunggal dan jauh lebih jarang, sehingga aplikasi tidak lagi membangunkan dirinya setiap lima belas menit dan memicu penghentian oleh penghemat baterai.
