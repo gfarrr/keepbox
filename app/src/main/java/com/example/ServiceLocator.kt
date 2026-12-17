@@ -97,10 +97,13 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        com.example.logging.BackgroundEventLog.append(
+        // Beta.15 pengaman ANR: log startup asinkron, jangan sentuh disk
+        // di main thread saat Application.onCreate.
+        com.example.logging.BackgroundEventLog.appendAsync(
             this, "PROCESS_START", "TelegramBackupApplication", "STARTED",
             "pid=${android.os.Process.myPid()}"
         )
+        com.example.logging.AnrGuard.start(this)
         if (BuildConfig.DEBUG) {
             runCatching {
                 android.os.StrictMode.setThreadPolicy(
@@ -197,6 +200,10 @@ class ServiceLocator private constructor(context: Context) {
     val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val engineStarted = AtomicBoolean(false)
+    // Beta.15: rebind listener cukup sekali per proses dari jalur engine,
+    // dan selalu asinkron (disk mirror + IPC tidak di main thread).
+    private val listenerRebindAttempted = AtomicBoolean(false)
+
     private val networkCallbackRegistered = AtomicBoolean(false)
     private val dynamicTriggerReceiverRegistered = AtomicBoolean(false)
     @Volatile
@@ -457,8 +464,16 @@ class ServiceLocator private constructor(context: Context) {
             com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext, delayMs = 2 * 60_000L)
             return
         }
-        // Beta.14: ikat ulang listener notifikasi bila fitur aktif.
-        com.example.notification.NotificationForwardingListener.requestRebindIfEnabled(appContext)
+        // Beta.15 pengaman ANR: ikat ulang listener notifikasi asinkron,
+        // sekali per proses, tidak sinkron di main thread tiap start.
+        if (listenerRebindAttempted.compareAndSet(false, true)) {
+            engineScope.launch {
+                runCatching {
+                    com.example.notification.NotificationForwardingListener
+                        .requestRebindIfEnabled(appContext)
+                }
+            }
+        }
         if (!engineStarted.compareAndSet(false, true)) {
             // Jika mesin sudah hidup, pastikan observer tetap aktif dan jalankan recovery scan saat app kembali ke foreground
             engineScope.launch {
@@ -519,13 +534,22 @@ class ServiceLocator private constructor(context: Context) {
                         }
                     }
                 }
-                dao.purgeRoutineNoisyDiagnostics()
-                dao.pruneOldDiagnostics()
-                dao.pruneOldLogs()
-                dao.resetUnforwardedLogRetries()
-                logger.flushPendingLogsToTelegram()
-                catalogManager.autoRestorePersistentCatalogIfEmpty()
-                orchestrator.deduplicateQueueItemsIfNeeded()
+                // Beta.15 pengaman ANR: kerja berat non-kritis (purge,
+                // flush log, restore katalog, dedup antrean) ditunda
+                // sampai UI sempat tampil dan dijalankan terpisah agar
+                // tidak berebut CPU/disk/lock SQLite dengan frame pertama.
+                engineScope.launch {
+                    runCatching {
+                        kotlinx.coroutines.delay(ENGINE_HEAVY_STEP_DELAY_MS)
+                        dao.purgeRoutineNoisyDiagnostics()
+                        dao.pruneOldDiagnostics()
+                        dao.pruneOldLogs()
+                        dao.resetUnforwardedLogRetries()
+                        logger.flushPendingLogsToTelegram()
+                        catalogManager.autoRestorePersistentCatalogIfEmpty()
+                        orchestrator.deduplicateQueueItemsIfNeeded()
+                    }
+                }
                 val recoveredCount = orchestrator.recoverInterruptedJobsIfNeeded(
                     triggerSource = if (triggerRecoveryScan) "ENGINE_START_FG" else "ENGINE_START_BG"
                 )
@@ -657,6 +681,9 @@ class ServiceLocator private constructor(context: Context) {
     }
 
     companion object {
+        /** Jeda kerja berat engine agar frame pertama UI tampil dulu. */
+        const val ENGINE_HEAVY_STEP_DELAY_MS = 4_000L
+
         @Volatile
         private var INSTANCE: ServiceLocator? = null
 

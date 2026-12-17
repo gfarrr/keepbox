@@ -49,7 +49,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -136,6 +135,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleMusicNotificationIntent(intent)
+        // Beta.15: penanda waktu frame pertama untuk log startup.
+        window.decorView.post {
+            com.example.logging.AnrGuard.markStartup(this, "FIRST_FRAME")
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -170,8 +173,12 @@ class MainActivity : ComponentActivity() {
                 ViewModelProvider(this)[MainBackupViewModel::class.java].onAppResumedFromBackground()
             }
         } else if (isInitialActivityResume) {
+            // Beta.15 pengaman ANR: resume pertama TIDAK memaksa scan
+            // galeri penuh. Kandidat cache + refresh targeted dulu;
+            // scan penuh menyusul setelah frame pertama tampil.
             runCatching {
-                ViewModelProvider(this)[MainBackupViewModel::class.java].refreshDeviceGalleryItems(force = true)
+                ViewModelProvider(this)[MainBackupViewModel::class.java]
+                    .refreshGalleryOnFirstResumeDeferred()
             }
         }
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
@@ -207,15 +214,11 @@ private val ALL_MAIN_ROUTES = listOf(ROUTE_HOME, ROUTE_COLLECTION, ROUTE_ACTIVIT
 fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    var currentRoute by rememberSaveable { mutableStateOf(ROUTE_HOME) }
-    var visitedRoutes by rememberSaveable(
-        stateSaver = listSaver(
-            save = { it.toList() },
-            restore = { it.toSet() }
-        )
-    ) {
-        mutableStateOf(setOf(ROUTE_HOME))
-    }
+    // Beta.15 pengaman ANR: selalu mulai dari Beranda. Rute terakhir
+    // (mis. Pengaturan berat) tidak dipulihkan dan tab ter-cache tidak
+    // di-compose sekaligus saat app dibuka.
+    var currentRoute by remember { mutableStateOf(ROUTE_HOME) }
+    var visitedRoutes by remember { mutableStateOf(setOf(ROUTE_HOME)) }
 
     val hasMediaPermissions by viewModel.hasMediaPermissions.collectAsStateWithLifecycle()
     val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
@@ -718,7 +721,8 @@ private fun SettingsRoute(
     val notificationBot by viewModel.notificationBotStatus.collectAsStateWithLifecycle()
     val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
     val notificationAccessGranted by viewModel.notificationListenerAccessGranted.collectAsStateWithLifecycle()
-    var showNotificationForwarding by rememberSaveable { mutableStateOf(false) }
+    // Beta.15: sub-layar berat tidak dipulihkan otomatis setelah ANR.
+    var showNotificationForwarding by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     if (showNotificationForwarding) {
