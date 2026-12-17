@@ -1759,4 +1759,35 @@ class BackgroundAutoBackupRegressionTest {
         assertEquals(1, dao.getLightweightUriSummariesPage(limit = 2, offset = 4).size)
         assertTrue(dao.getLightweightUriSummariesPage(limit = 2, offset = 5).isEmpty())
     }
+
+    @Test
+    fun beta13ChargingAndWakeTriggersArmed() {
+        // Job charging native terdaftar bersama job pemulihan lain.
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = true)
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        val chargingJob = scheduler.allPendingJobs.firstOrNull {
+            it.id == MediaTriggerJobService.JOB_ID_NATIVE_CHARGING_TRIGGER
+        }
+        assertNotNull("charging job 14214 must be armed", chargingJob)
+        assertTrue(chargingJob!!.isRequireCharging)
+        assertTrue(chargingJob.isPersisted)
+        assertTrue(MediaTriggerJobService.hasNativeRecoveryJobs(context))
+        // Pendamping WorkManager charging ter-enqueue.
+        BackupSyncWorker.scheduleChargingTriggerWork(context)
+        val wmInfos = WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWork(BackupSyncWorker.WORK_CHARGING_TRIGGER)
+            .get(5, TimeUnit.SECONDS)
+        assertTrue(wmInfos.any {
+            it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING
+        })
+        // Gerbang dedup pemicu bersama: klaim pertama lolos, kedua ditolak.
+        prefs.resetSafScanThrottleForTesting()
+        assertTrue(prefs.tryClaimBackgroundScan(BackupSyncWorker.TRIGGER_SCAN_GATE_MS))
+        assertFalse(prefs.tryClaimBackgroundScan(BackupSyncWorker.TRIGGER_SCAN_GATE_MS))
+        // Auto Backup OFF membatalkan job charging.
+        MediaTriggerJobService.scheduleNativeRecoveryJobs(context, autoBackupEnabled = false)
+        assertFalse(scheduler.allPendingJobs.any {
+            it.id == MediaTriggerJobService.JOB_ID_NATIVE_CHARGING_TRIGGER
+        })
+    }
 }
