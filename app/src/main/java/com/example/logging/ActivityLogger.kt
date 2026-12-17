@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -123,6 +124,20 @@ class ActivityLogger(
     }
 
     private suspend fun log(
+        level: String,
+        category: String,
+        title: String,
+        message: String,
+        expectedGeneration: Long
+    ) {
+        // Beta.16: pemanggil dari UI/main tidak boleh menyentuh Room,
+        // vault, atau jaringan di utas pemanggil.
+        withContext(Dispatchers.IO) {
+            logOnIo(level, category, title, message, expectedGeneration)
+        }
+    }
+
+    private suspend fun logOnIo(
         level: String,
         category: String,
         title: String,
@@ -238,7 +253,10 @@ class ActivityLogger(
      * pada Logging Bot. Tidak pernah menggunakan fallback ke Backup Bot atau chat lain.
      */
     suspend fun flushPendingLogsToTelegram(): Boolean {
-        return dispatchMutex.withLock {
+        // Seluruh baca Room/vault + kirim jaringan selalu di IO, siapa pun
+        // pemanggilnya (UI, engine, worker, atau timer logger).
+        return withContext(Dispatchers.IO) {
+            dispatchMutex.withLock {
             if (dao.getUnforwardedLogs().isEmpty()) return@withLock false
             val settings = preferences.getCachedSnapshot()
             if (!settings.forwardLogsToTelegram) return@withLock false
@@ -352,7 +370,8 @@ class ActivityLogger(
             if (allBatchesSucceeded) {
                 runCatching { dao.pruneOldLogs() }
             }
-            allBatchesSucceeded
+                allBatchesSucceeded
+            }
         }
     }
 }
