@@ -1716,4 +1716,21 @@ class BackgroundAutoBackupRegressionTest {
     fun beta9StandbyTickIsSixtySeconds() {
         org.junit.Assert.assertEquals(60_000L, com.example.worker.BackupForegroundService.STANDBY_WATCH_INTERVAL_MS)
     }
+
+    @Test
+    fun beta10SinglePartUsesActualEofSizeNotStaleSpec() = runBlocking {
+        val photo = File(tempRootDir, "IMG_camera.jpg").apply {
+            writeBytes(ByteArray(70_000) { (it % 251).toByte() })
+        }
+        // Spec basi 54.300 byte seperti SIZE MediaStore yang membeku saat
+        // kamera menulis ulang file; hasil harus ukuran aktual sampai EOF.
+        val staleSpec = com.example.backup.PartSplitSpec(
+            partIndex = 1, totalParts = 1, offsetBytes = 0L, lengthBytes = 54_300L
+        )
+        val part = com.example.backup.FileSplitter.materializeSinglePart(
+            context, Uri.fromFile(photo), "beta10-test", photo.name, staleSpec
+        )
+        assertEquals(70_000L, part.sizeBytes)
+        assertTrue(part.sha256.isNotBlank())
+    }
 }
