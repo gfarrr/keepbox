@@ -4577,7 +4577,7 @@ class MediaTriggerJobService : JobService() {
         }
 
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER ||
-            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B || jobId == JOB_ID_NATIVE_CHARGING_TRIGGER
         ) {
             BackgroundEventLog.append(
                 appCtx, "NATIVE_JOB_START", "MediaTriggerJobService", "STARTED",
@@ -4683,6 +4683,11 @@ class MediaTriggerJobService : JobService() {
             val locator = ServiceLocator.getInstance(appCtx)
             val snap = locator.preferences.getSnapshot()
             if (!snap.autoBackupEnabled) return
+            // Beta.13: catat pemicu charging agar re-arm tidak berputar
+            // saat charger masih terpasang (job langsung jalan lagi).
+            if (jobId == JOB_ID_NATIVE_CHARGING_TRIGGER) {
+                markChargingTriggerRun(appCtx)
+            }
 
             scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
             BackupSyncWorker.ensurePersistentSchedulesRegistered(
@@ -4810,7 +4815,7 @@ class MediaTriggerJobService : JobService() {
             return false
         }
         if (jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY || jobId == JOB_ID_NATIVE_CONTENT_TRIGGER ||
-            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B
+            jobId == JOB_ID_NATIVE_CONTENT_TRIGGER_B || jobId == JOB_ID_NATIVE_CHARGING_TRIGGER
         ) {
             BackgroundEventLog.append(
                 applicationContext, "NATIVE_JOB_STOP", "MediaTriggerJobService", "STOPPED",
@@ -4845,6 +4850,12 @@ class MediaTriggerJobService : JobService() {
         // Ping-pong: trigger yang sedang jalan meng-arm ID pasangannya di awal
         // onStartJob, jadi re-arm tidak no-op dan trigger tak mati sekali jalan.
         const val JOB_ID_NATIVE_CONTENT_TRIGGER_B = 14213
+        // Beta.13 pemicu charging resmi sistem: JobScheduler menjalankan
+        // job ini saat charger terpasang walau proses mati, pengganti
+        // ACTION_POWER_CONNECTED yang tidak dikirim ke manifest sejak
+        // Android 8. Persisted agar selamat dari reboot.
+        const val JOB_ID_NATIVE_CHARGING_TRIGGER = 14214
+        const val CHARGING_TRIGGER_COOLDOWN_MS = 30 * 60_000L
         const val JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD = 4211
         const val JOB_ID_NATIVE_CONTENT_TRIGGER_OLD = 4212
         const val NATIVE_RECOVERY_PERIOD_MS = 30 * 60_000L
@@ -4916,6 +4927,7 @@ class MediaTriggerJobService : JobService() {
                     it.service?.className == MediaTriggerJobService::class.java.name
                 }.map { it.id }.toSet()
                 JOB_ID_NATIVE_PERSISTED_RECOVERY in pending &&
+                    JOB_ID_NATIVE_CHARGING_TRIGGER in pending &&
                     (JOB_ID_NATIVE_CONTENT_TRIGGER in pending ||
                         JOB_ID_NATIVE_CONTENT_TRIGGER_B in pending)
             }.getOrDefault(false)
@@ -4932,6 +4944,7 @@ class MediaTriggerJobService : JobService() {
                     JOB_ID_NATIVE_PERSISTED_RECOVERY,
                     JOB_ID_NATIVE_CONTENT_TRIGGER,
                     JOB_ID_NATIVE_CONTENT_TRIGGER_B,
+                    JOB_ID_NATIVE_CHARGING_TRIGGER,
                     JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD,
                     JOB_ID_NATIVE_CONTENT_TRIGGER_OLD
                 )
@@ -5000,7 +5013,61 @@ class MediaTriggerJobService : JobService() {
                 ) {
                     scheduleNativeContentTrigger(appCtx, JOB_ID_NATIVE_CONTENT_TRIGGER)
                 }
+                if (JOB_ID_NATIVE_CHARGING_TRIGGER !in pendingIds) {
+                    // Bila charger sudah terpasang dan pemicu baru saja
+                    // jalan, tunda re-arm sisa cooldown agar tidak loop;
+                    // bila belum charging, tanpa latency agar colok
+                    // charger langsung membangunkan scan + antrean.
+                    val sinceLastMs = System.currentTimeMillis() -
+                        lastChargingTriggerRunAtMs(appCtx)
+                    val latencyMs = if (isDeviceCharging(appCtx) &&
+                        sinceLastMs in 0 until CHARGING_TRIGGER_COOLDOWN_MS
+                    ) {
+                        CHARGING_TRIGGER_COOLDOWN_MS - sinceLastMs
+                    } else {
+                        0L
+                    }
+                    val charging = JobInfo.Builder(JOB_ID_NATIVE_CHARGING_TRIGGER, component)
+                        .setRequiresCharging(true)
+                        .setPersisted(true)
+                        .setMinimumLatency(latencyMs)
+                        .setBackoffCriteria(10_000L, JobInfo.BACKOFF_POLICY_LINEAR)
+                        .build()
+                    val result = scheduler.schedule(charging)
+                    BackgroundEventLog.append(
+                        appCtx, "CHARGING_TRIGGER_ARMED", "MediaTriggerJobService",
+                        if (result == JobScheduler.RESULT_SUCCESS) "SUCCESS" else "FAILED",
+                        "jobId=$JOB_ID_NATIVE_CHARGING_TRIGGER latencyMs=$latencyMs result=$result"
+                    )
+                }
             }
+            }
+        }
+
+        private const val TRIGGER_PREFS = "native_trigger_prefs"
+        private const val KEY_LAST_CHARGING_TRIGGER_AT_MS = "last_charging_trigger_at_ms"
+
+        internal fun isDeviceCharging(context: Context): Boolean = runCatching {
+            val status = context.applicationContext.registerReceiver(
+                null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            )?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+            status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        }.getOrDefault(false)
+
+        private fun lastChargingTriggerRunAtMs(context: Context): Long = runCatching {
+            context.applicationContext
+                .getSharedPreferences(TRIGGER_PREFS, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_CHARGING_TRIGGER_AT_MS, 0L)
+        }.getOrDefault(0L)
+
+        private fun markChargingTriggerRun(context: Context) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(TRIGGER_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_LAST_CHARGING_TRIGGER_AT_MS, System.currentTimeMillis())
+                    .apply()
             }
         }
 
@@ -5296,6 +5363,36 @@ class MediaContentTriggerWorker(
  *   tetap masuk ke antrean Room meskipun perangkat sedang offline.
  * - Hanya memicu worker upload (`WORK_PENDING_RECOVERY`) apabila ditemukan item yang menunggu diunggah.
  */
+/**
+ * Beta.13 pendamping pemicu charging: one-time work ber-constraint
+ * charging. Sistem menjalankannya saat charger terpasang walau proses
+ * mati; worker lalu enqueue scan + antrean dan memasang ulang dirinya
+ * dengan delay cooldown agar tidak berputar selama charger terpasang.
+ * Toggle "Hanya Saat Mengisi Daya" tetap gerbang upload saja; pemicu
+ * ini jalan apa pun posisi toggle selama Auto Backup aktif.
+ */
+class ChargingTriggerWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val appCtx = applicationContext
+        val snap = ServiceLocator.getInstance(appCtx).preferences.getOrHydrateCachedSnapshot()
+        if (!snap.autoBackupEnabled) return Result.success()
+        BackgroundEventLog.append(
+            appCtx, "CHARGING_TRIGGER_FIRED", "ChargingTriggerWorker", "STARTED",
+            "source=WORK_MANAGER"
+        )
+        BackupSyncWorker.enqueueTriggerScanAndQueue(appCtx, "WM_CHARGING_TRIGGER")
+        BackupSyncWorker.scheduleChargingTriggerWork(
+            appCtx,
+            initialDelayMs = MediaTriggerJobService.CHARGING_TRIGGER_COOLDOWN_MS,
+            appendOrReplace = true
+        )
+        return Result.success()
+    }
+}
+
 class PeriodicReconciliationWorker(
     appContext: Context,
     params: WorkerParameters
@@ -5447,6 +5544,9 @@ class BackupSyncWorker(
         const val WORK_PERIODIC_RECONCILIATION = "gfar_telegram_periodic_reconcile"
         const val WORK_SAF_RECONCILIATION = "gfar_telegram_saf_reconcile"
         const val WORK_PENDING_RECOVERY = "gfar_telegram_immediate_queue"
+        const val WORK_CHARGING_TRIGGER = "gfar_telegram_charging_trigger"
+        /** Gerbang dedup bersama semua pemicu bangun (cas/layar/jaringan). */
+        const val TRIGGER_SCAN_GATE_MS = 3 * 60_000L
         const val TAG_IS_PENDING_FOLLOWUP_DELAYED = "gfar_telegram_is_pending_followup_delayed"
         const val TAG_PENDING_RECOVERY_DELAYED = "gfar_telegram_pending_recovery_delayed"
 
@@ -5510,6 +5610,7 @@ class BackupSyncWorker(
                     wm.cancelUniqueWork(WORK_PERIODIC_RECONCILIATION).result.get(2, java.util.concurrent.TimeUnit.SECONDS)
                     wm.cancelUniqueWork(WORK_SAF_RECONCILIATION).result.get(2, java.util.concurrent.TimeUnit.SECONDS)
                     wm.cancelUniqueWork(WORK_PENDING_RECOVERY).result.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                    wm.cancelUniqueWork(WORK_CHARGING_TRIGGER).result.get(2, java.util.concurrent.TimeUnit.SECONDS)
                     wm.cancelAllWork().result.get(2, java.util.concurrent.TimeUnit.SECONDS)
                     wm.pruneWork().result.get(2, java.util.concurrent.TimeUnit.SECONDS)
                 }
@@ -7193,6 +7294,7 @@ class BackupSyncWorker(
                     workManager.cancelUniqueWork(WORK_MEDIA_EVENT)
                     workManager.cancelUniqueWork(WORK_MEDIA_IMMEDIATE_SCAN)
                     workManager.cancelUniqueWork(WORK_SAF_RECONCILIATION)
+                    workManager.cancelUniqueWork(WORK_CHARGING_TRIGGER)
                     BackupForegroundService.stopQueueTransferService(appCtx)
 
                     SystemDiagnosticTracker.record(
@@ -7315,6 +7417,7 @@ class BackupSyncWorker(
                     BootRecoveryReceiver.scheduleWatchdogAlarm(appCtx)
                 }
                 MediaTriggerJobService.scheduleNativeRecoveryJobs(appCtx, autoBackupEnabled = true)
+                scheduleChargingTriggerWork(appCtx)
 
                 // Perbaikan satu kali untuk instalasi yang job JobScheduler-nya sudah
                 // terlanjur dibatalkan versi lama (tabrakan ID legacy vs WorkManager):
@@ -7565,6 +7668,73 @@ class BackupSyncWorker(
          * Menjadwalkan pemindaian MediaStore one-time (`WORK_MEDIA_IMMEDIATE_SCAN`) dengan kebijakan `KEEP`
          * serta menandai dirty-state agar tidak bertabrakan dengan listener persisten `WORK_MEDIA_EVENT`.
          */
+        /**
+         * Pasang pendamping WorkManager pemicu charging (idempoten KEEP).
+         * Constraint charging membuat sistem menjalankannya saat charger
+         * terpasang walau proses mati, apa pun toggle requireCharging.
+         */
+        fun scheduleChargingTriggerWork(
+            context: Context,
+            initialDelayMs: Long = 0L,
+            appendOrReplace: Boolean = false
+        ) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val snap = ServiceLocator.getInstance(appCtx).preferences
+                    .getOrHydrateCachedSnapshot()
+                if (!snap.autoBackupEnabled) return@runCatching
+                val builder = OneTimeWorkRequestBuilder<ChargingTriggerWorker>()
+                    .setConstraints(
+                        Constraints.Builder().setRequiresCharging(true).build()
+                    )
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .addTag(WORK_CHARGING_TRIGGER)
+                if (initialDelayMs > 0L) {
+                    builder.setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+                }
+                getWorkManagerSafe(appCtx).enqueueUniqueWork(
+                    WORK_CHARGING_TRIGGER,
+                    if (appendOrReplace) {
+                        ExistingWorkPolicy.APPEND_OR_REPLACE
+                    } else {
+                        ExistingWorkPolicy.KEEP
+                    },
+                    builder.build()
+                )
+            }
+        }
+
+        /**
+         * Satu pintu semua pemicu bangun beta.13 (charger, layar menyala,
+         * buka kunci, jaringan tersedia, WM charging): enqueue scan media
+         * + SAF + antrean pending, didedup gerbang bersama agar pemicu
+         * yang datang berdekatan tidak mengulang scan berat yang sama.
+         * Antrean pending selalu di-enqueue walau scan terdedup.
+         */
+        fun enqueueTriggerScanAndQueue(context: Context, triggerSource: String) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val locator = ServiceLocator.getInstance(appCtx)
+                val snap = locator.preferences.getOrHydrateCachedSnapshot()
+                if (!snap.autoBackupEnabled) return@runCatching
+                val claimed = locator.preferences.tryClaimBackgroundScan(TRIGGER_SCAN_GATE_MS)
+                BackgroundEventLog.append(
+                    appCtx, "TRIGGER_WAKE", "BackupSyncWorker",
+                    if (claimed) "SCAN_ENQUEUED" else "DEDUPED",
+                    "source=$triggerSource"
+                )
+                if (claimed) {
+                    enqueueMediaEventScan(appCtx, emptyList(), "TRIGGER:$triggerSource")
+                    enqueueSafReconciliation(appCtx, null, "TRIGGER:$triggerSource")
+                }
+                enqueuePendingRecoveryWork(
+                    appCtx,
+                    policyMode = snap.networkPolicy,
+                    triggerSource = "TRIGGER:$triggerSource"
+                )
+            }
+        }
+
         fun enqueueMediaEventScan(
             context: Context,
             changedUris: Collection<android.net.Uri> = emptyList(),
@@ -8138,6 +8308,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_POWER_CONNECTED,
+            Intent.ACTION_SCREEN_ON,
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON",
             ACTION_KEEP_ALIVE_ALARM,
@@ -8252,9 +8423,10 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         )
 
         val isWatchdogCycle = action == ACTION_WATCHDOG_ALARM
-        val isCriticalBootOrUpdate = !isWatchdogCycle &&
-            action != Intent.ACTION_USER_PRESENT &&
-            action != Intent.ACTION_POWER_CONNECTED
+        val isTriggerWake = action == Intent.ACTION_USER_PRESENT ||
+            action == Intent.ACTION_POWER_CONNECTED ||
+            action == Intent.ACTION_SCREEN_ON
+        val isCriticalBootOrUpdate = !isWatchdogCycle && !isTriggerWake
 
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             val resolvedSettings = runCatching {
@@ -8355,6 +8527,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                             com.example.data.prefs.AppPreferencesRepository.BACKGROUND_SCAN_GATE_MS
                         )
                     if (!quietWatchdogWake && settings.standby24x7Enabled &&
+                        (isCriticalBootOrUpdate || pendingBeforeWake > 0) &&
                         !isLockedBootBroadcast &&
                         !BackupForegroundService.isServiceCurrentlyForeground &&
                         BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
@@ -8365,13 +8538,29 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     val hasSafFolders = runCatching {
                         locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                     }.getOrDefault(false)
-                    if (!quietWatchdogWake || recovered > 0) {
+                    // Beta.13: pemicu cas/layar/buka-kunci selalu enqueue
+                    // scan + antrean (dedup gerbang bersama), apa pun
+                    // toggle requireCharging; toggle hanya gerbang upload.
+                    val triggerScanClaimed = !isTriggerWake ||
+                        locator.preferences.tryClaimBackgroundScan(
+                            BackupSyncWorker.TRIGGER_SCAN_GATE_MS
+                        )
+                    if (isTriggerWake) {
+                        BackgroundEventLog.append(
+                            appCtx, "TRIGGER_WAKE", "BootRecoveryReceiver",
+                            if (triggerScanClaimed) "SCAN_ENQUEUED" else "DEDUPED",
+                            "action=$action"
+                        )
+                    }
+                    if ((!quietWatchdogWake && triggerScanClaimed) || recovered > 0) {
                         BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
                         if (hasSafFolders) {
                             BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
                         }
                     }
-                    if (pendingBeforeWake > 0 || recovered > 0 || isCriticalBootOrUpdate) {
+                    if (pendingBeforeWake > 0 || recovered > 0 || isCriticalBootOrUpdate ||
+                        isTriggerWake
+                    ) {
                         BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
                     }
                     BackupSyncWorker.scheduleDelayedRetryRecoveryIfNeeded(
