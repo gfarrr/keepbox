@@ -60,6 +60,11 @@ interface BackupDao {
     @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items ORDER BY CASE WHEN status IN ('COMPLETED','RESTORED','RESTORING','DOWNLOADING','ASSEMBLING') THEN 0 WHEN status IN ('QUEUED','WAITING','UPLOADING','VERIFYING','PARTIAL','PAUSED','WAITING_NETWORK','RETRY_WAIT') THEN 1 ELSE 2 END, updatedAt DESC")
     suspend fun getLightweightUriSummaries(): List<BackupUriStatusSummary>
 
+    // Beta.12: summary map dibaca per halaman agar seluruh tabel tidak
+    // pernah sekaligus berada di RAM sebagai satu List.
+    @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items ORDER BY CASE WHEN status IN ('COMPLETED','RESTORED','RESTORING','DOWNLOADING','ASSEMBLING') THEN 0 WHEN status IN ('QUEUED','WAITING','UPLOADING','VERIFYING','PARTIAL','PAUSED','WAITING_NETWORK','RETRY_WAIT') THEN 1 ELSE 2 END, updatedAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getLightweightUriSummariesPage(limit: Int, offset: Int): List<BackupUriStatusSummary>
+
     /** Jalur cepat beta.7: ringkasan hanya untuk URI yang berubah (index sourceUri). */
     @Query("SELECT id, sourceUri, status, sizeBytes, createdAt FROM backup_items WHERE sourceUri IN (:sourceUris) ORDER BY CASE WHEN status IN ('COMPLETED','RESTORED','RESTORING','DOWNLOADING','ASSEMBLING') THEN 0 WHEN status IN ('QUEUED','WAITING','UPLOADING','VERIFYING','PARTIAL','PAUSED','WAITING_NETWORK','RETRY_WAIT') THEN 1 ELSE 2 END, updatedAt DESC")
     suspend fun getUriSummariesBySourceUris(sourceUris: List<String>): List<BackupUriStatusSummary>
