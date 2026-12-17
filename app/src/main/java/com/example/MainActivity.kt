@@ -81,6 +81,7 @@ import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.InAppMediaPreviewDialog
 import com.example.ui.screens.LiquidMusicMiniPlayerBar
 import com.example.ui.screens.OldFilesApprovalDialog
+import com.example.ui.screens.NotificationForwardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.TelegramAutoBackupTheme
 import java.text.SimpleDateFormat
@@ -714,6 +715,37 @@ private fun SettingsRoute(
     val monitoredFolders by viewModel.monitoredFolders.collectAsStateWithLifecycle()
     val previewCacheSizeBytes by viewModel.previewCacheSizeBytes.collectAsStateWithLifecycle()
     val isBatteryOptimized by viewModel.isBatteryOptimized.collectAsStateWithLifecycle()
+    val notificationBot by viewModel.notificationBotStatus.collectAsStateWithLifecycle()
+    val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
+    val notificationAccessGranted by viewModel.notificationListenerAccessGranted.collectAsStateWithLifecycle()
+    var showNotificationForwarding by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    if (showNotificationForwarding) {
+        BackHandler { showNotificationForwarding = false }
+        NotificationForwardingScreen(
+            settings = settings,
+            listenerAccessGranted = notificationAccessGranted,
+            onBack = { showNotificationForwarding = false },
+            onToggleEnabled = viewModel::setNotificationForwardingEnabled,
+            onSelectedPackagesChange = viewModel::setNotificationSelectedPackages,
+            onSaveKeywords = viewModel::setNotificationKeywords,
+            onEmergencyStop = { viewModel.setNotificationEmergencyStopped(true) },
+            onClearQueue = viewModel::clearNotificationQueue,
+            onOpenAccessSettings = {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                        )
+                    )
+                }
+                viewModel.refreshNotificationListenerAccess()
+            },
+            bottomContentPadding = bottomContentPadding
+        )
+        return
+    }
 
     SettingsScreen(
         settings = settings,
@@ -732,6 +764,17 @@ private fun SettingsRoute(
         onTestLoggingBotConnection = { viewModel.testBotConnectionOnly(false) },
         onSendTestLogToGroup = { viewModel.verifyTargetAndSendTest(false) },
         onDisconnectBot = viewModel::disconnectBot,
+        notificationBot = notificationBot,
+        notificationBotForm = notificationBotForm,
+        onNotificationBotTokenChange = viewModel::onNotificationBotTokenChange,
+        onNotificationBotTargetIdChange = viewModel::onNotificationBotTargetIdChange,
+        onTestNotificationBotConnection = viewModel::testNotificationBotConnection,
+        onVerifyNotificationBotTarget = viewModel::verifyNotificationBotTarget,
+        onDisconnectNotificationBot = viewModel::disconnectNotificationBot,
+        onOpenNotificationForwarding = {
+            viewModel.refreshNotificationListenerAccess()
+            showNotificationForwarding = true
+        },
         onToggleAutoBackup = viewModel::setAutoBackupEnabled,
         onToggleStandby24x7 = viewModel::setStandby24x7Enabled,
         isBatteryOptimized = isBatteryOptimized,

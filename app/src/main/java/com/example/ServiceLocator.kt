@@ -26,6 +26,7 @@ import com.example.logging.ActivityLogger
 import com.example.network.NetworkPolicyManager
 import com.example.network.TelegramBackupClient
 import com.example.network.TelegramLoggingClient
+import com.example.network.TelegramNotificationClient
 import com.example.network.TelegramPairingManager
 import com.example.security.SecureTokenStore
 import com.example.worker.BackupForegroundService
@@ -310,11 +311,16 @@ class ServiceLocator private constructor(context: Context) {
         TelegramLoggingClient()
     }
 
+    val notificationClient: TelegramNotificationClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        TelegramNotificationClient()
+    }
+
     val pairingManager: TelegramPairingManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         TelegramPairingManager(
             tokenStore = tokenStore,
             backupClient = backupClient,
-            loggingClient = loggingClient
+            loggingClient = loggingClient,
+            notificationClient = notificationClient
         )
     }
 
@@ -451,6 +457,8 @@ class ServiceLocator private constructor(context: Context) {
             com.example.worker.BootRecoveryReceiver.scheduleWatchdogAlarm(appContext, delayMs = 2 * 60_000L)
             return
         }
+        // Beta.14: ikat ulang listener notifikasi bila fitur aktif.
+        com.example.notification.NotificationForwardingListener.requestRebindIfEnabled(appContext)
         if (!engineStarted.compareAndSet(false, true)) {
             // Jika mesin sudah hidup, pastikan observer tetap aktif dan jalankan recovery scan saat app kembali ke foreground
             engineScope.launch {
