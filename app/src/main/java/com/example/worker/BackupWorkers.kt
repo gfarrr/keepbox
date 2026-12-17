@@ -2646,8 +2646,11 @@ class BackupForegroundService : Service() {
                     val hasUrgentDirty = BackupSyncWorker.hasDirtyMediaEventPending() ||
                         locator.mediaScanner.pendingWriteUris.isNotEmpty()
                     val scanThrottleMs = if (lastStandbyScanFoundZero) 5 * 60_000L else 2 * 60_000L
+                    val routineDue = (nowMs - lastIncrementalCheckAtMs) >= 30 * 60_000L
                     if ((hasUrgentDirty && nowMs - lastIncrementalCheckAtMs >= scanThrottleMs) ||
-                        (nowMs - lastIncrementalCheckAtMs) >= 10 * 60_000L) {
+                        (routineDue && locator.preferences.tryClaimBackgroundScan(
+                            com.example.data.prefs.AppPreferencesRepository.BACKGROUND_SCAN_GATE_MS, nowMs
+                        ))) {
                         lastIncrementalCheckAtMs = nowMs
                         BackupSyncWorker.clearDirtyMediaEventForStandbyScan()
                         // Scan/flush diberi timeout agar tidak menggantung tick.
@@ -3995,7 +3998,12 @@ class BackupForegroundService : Service() {
             val standbyKey = "STANDBY|$standbyTitle|$standbyContent"
             // Gerbang hanya berlaku bila yang terakhir diposting ke 4109
             // memang siaga ini; forceUpdate (transisi drained) melewatinya.
-            if (!forceUpdate && standbyKey == lastPostedNotificationKey &&
+            // Beta.11: siaga yang sudah tampil tidak diposting ulang hanya
+            // untuk menyegarkan timestamp ("14 menit lalu" -> "Sekarang"
+            // memicu kill Vivo), termasuk saat forceUpdate dari jalur
+            // bangun berkala. Transisi dari progres tetap jalan karena
+            // kunci terakhirnya PROGRESS, bukan STANDBY.
+            if (standbyKey == lastPostedNotificationKey &&
                 isStandbyNotificationActiveInSystem(appCtx)
             ) return
             notificationCallSeq.incrementAndGet()
@@ -4684,7 +4692,25 @@ class MediaTriggerJobService : JobService() {
                 triggerSource = "NATIVE_JOB_$jobId"
             )
             locator.mediaScanner.registerObserversIfNeeded()
-            locator.orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "NATIVE_JOB_$jobId")
+            val recoveredInterrupted = locator.orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "NATIVE_JOB_$jobId")
+
+            // Beta.11 mode diam: bangun periodik tanpa URI pemicu dan
+            // tanpa antrean hanya scan bila gerbang bersama 25 menit
+            // lolos; selain itu cukup pasang ulang jadwal lalu tidur,
+            // tanpa scan berat, tanpa notifikasi, tanpa flush log.
+            val isPeriodicWake = jobId == JOB_ID_NATIVE_PERSISTED_RECOVERY && triggeredUris.isEmpty()
+            val pendingBefore = runCatching { locator.dao.getPendingItemsForWorker().size }.getOrDefault(0)
+            if (isPeriodicWake && pendingBefore == 0 && recoveredInterrupted == 0 &&
+                !locator.preferences.tryClaimBackgroundScan(
+                    com.example.data.prefs.AppPreferencesRepository.BACKGROUND_SCAN_GATE_MS
+                )
+            ) {
+                BackgroundEventLog.append(
+                    appCtx, "NATIVE_JOB_QUIET_SKIP", "MediaTriggerJobService", "SKIPPED",
+                    "jobId=$jobId gate=background_scan"
+                )
+                return
+            }
 
             val scannedCount = locator.mediaScanner.requestMediaScan(
                 source = com.example.backup.ScanTriggerSource.CONTENT_OBSERVER,
@@ -4703,7 +4729,11 @@ class MediaTriggerJobService : JobService() {
                 0
             }
 
-            if (snap.standby24x7Enabled &&
+            // Bangun kosong tidak menyalakan layanan siaga/notifikasi;
+            // hanya bila ada file baru atau antrean menunggu.
+            val hasWorkAfterScan = scannedCount + safCount > 0 ||
+                runCatching { locator.dao.getPendingItemsForWorker().isNotEmpty() }.getOrDefault(false)
+            if (hasWorkAfterScan && snap.standby24x7Enabled &&
                 !BackupForegroundService.isServiceCurrentlyForeground &&
                 BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
             ) {
@@ -4759,7 +4789,7 @@ class MediaTriggerJobService : JobService() {
                 appCtx, "NATIVE_JOB_DONE", "MediaTriggerJobService", "SUCCESS",
                 "jobId=$jobId scanned=$scannedCount saf=$safCount"
             )
-            locator.logger.flushPendingLogsToTelegram()
+            if (queuedTotal > 0) locator.logger.flushPendingLogsToTelegram()
         }.onFailure { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
             BackgroundEventLog.append(
@@ -4817,8 +4847,8 @@ class MediaTriggerJobService : JobService() {
         const val JOB_ID_NATIVE_CONTENT_TRIGGER_B = 14213
         const val JOB_ID_NATIVE_PERSISTED_RECOVERY_OLD = 4211
         const val JOB_ID_NATIVE_CONTENT_TRIGGER_OLD = 4212
-        const val NATIVE_RECOVERY_PERIOD_MS = 15 * 60_000L
-        const val NATIVE_RECOVERY_FLEX_MS = 5 * 60_000L
+        const val NATIVE_RECOVERY_PERIOD_MS = 30 * 60_000L
+        const val NATIVE_RECOVERY_FLEX_MS = 10 * 60_000L
 
         private val nativeScheduleLock = Any()
 
@@ -4943,7 +4973,21 @@ class MediaTriggerJobService : JobService() {
                     it.service?.className == MediaTriggerJobService::class.java.name
                 }.map { it.id }.toSet()
                 val component = ComponentName(appCtx, MediaTriggerJobService::class.java)
-                if (JOB_ID_NATIVE_PERSISTED_RECOVERY !in pendingIds) {
+                // Job periodik lama 15 menit tidak berubah sendiri: jadwal
+                // ulang bila interval terdaftar bukan 30 menit beta.11.
+                val existingPeriodic = scheduler.allPendingJobs.firstOrNull {
+                    it.id == JOB_ID_NATIVE_PERSISTED_RECOVERY &&
+                        it.service?.className == MediaTriggerJobService::class.java.name
+                }
+                if (existingPeriodic != null &&
+                    existingPeriodic.intervalMillis != NATIVE_RECOVERY_PERIOD_MS
+                ) {
+                    scheduler.cancel(JOB_ID_NATIVE_PERSISTED_RECOVERY)
+                }
+                if (JOB_ID_NATIVE_PERSISTED_RECOVERY !in pendingIds ||
+                    (existingPeriodic != null &&
+                        existingPeriodic.intervalMillis != NATIVE_RECOVERY_PERIOD_MS)
+                ) {
                     val periodic = JobInfo.Builder(JOB_ID_NATIVE_PERSISTED_RECOVERY, component)
                         .setPeriodic(NATIVE_RECOVERY_PERIOD_MS, NATIVE_RECOVERY_FLEX_MS)
                         .setPersisted(true)
@@ -6238,6 +6282,32 @@ class BackupSyncWorker(
                 }
 
                 val (_, dirtyUris) = takeAndClearDirtyMediaBatch(appCtx)
+                // Beta.11 gerbang bersama: periodik tanpa dirty dan tanpa
+                // antrean tidak mengulang scan yang baru dijalankan jalur
+                // lain dalam 25 menit.
+                val pendingBeforePeriodic = runCatching {
+                    locator.dao.getPendingItemsForWorker().size
+                }.getOrDefault(0)
+                if (!hadPersistedDirty && dirtyUris.isEmpty() && pendingBeforePeriodic == 0 &&
+                    recoveredInterrupted == 0 &&
+                    !locator.preferences.tryClaimBackgroundScan(
+                        com.example.data.prefs.AppPreferencesRepository.BACKGROUND_SCAN_GATE_MS, nowScanMs
+                    )
+                ) {
+                    SystemDiagnosticTracker.recordSchedulerEvent(
+                        context = appCtx,
+                        eventType = "SCHEDULER_FINISHED",
+                        uniqueWorkName = WORK_PERIODIC_RECONCILIATION,
+                        workId = workId,
+                        schedulerType = "WORK_MANAGER",
+                        triggerSource = triggerSource,
+                        workState = "SUCCEEDED",
+                        runAttemptCount = runAttemptCount,
+                        resultStatus = "QUIET_SKIP",
+                        constraintsSummary = "interval=${PERIODIC_RECONCILIATION_INTERVAL_MINUTES}m,gate=background_scan"
+                    )
+                    return Result.success()
+                }
                 val fastQueued = locator.mediaScanner.requestMediaScan(
                     source = com.example.backup.ScanTriggerSource.WORK_MANAGER,
                     changedUris = dirtyUris,
@@ -6281,11 +6351,10 @@ class BackupSyncWorker(
                         includeAllUnbackedUp = true
                     )
                 } else {
-                    locator.mediaScanner.requestFullReconciliation(
-                        source = com.example.backup.ScanTriggerSource.WORK_MANAGER,
-                        sinceTimestampMillis = (nowScanMs - 2 * 60 * 60_000L).coerceAtLeast(0L),
-                        includeAllUnbackedUp = false
-                    )
+                    // Beta.11: rekonsiliasi penuh jendela 2 jam tiap 30
+                    // menit dihapus; delta checkpoint di atas sudah
+                    // mencakup file baru. Full sweep tetap 2 jam sekali.
+                    0
                 }
 
                 val totalEnqueued = fastQueued + safQueued + reconcileQueued
@@ -8275,7 +8344,17 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     // membuat standby tidak pernah menyala setelah restart.
                     // Jalur terkunci sudah ditangani gate isUserUnlocked di atas.
                     val isLockedBootBroadcast = action == Intent.ACTION_LOCKED_BOOT_COMPLETED
-                    if (settings.standby24x7Enabled &&
+                    val pendingBeforeWake = runCatching {
+                        locator.dao.getPendingItemsForWorker().size
+                    }.getOrDefault(0)
+                    // Beta.11: siklus watchdog rutin yang kosong tidak
+                    // menyalakan siaga, tidak enqueue scan, tidak posting
+                    // notifikasi. Boot/update kritis tetap memulihkan penuh.
+                    val quietWatchdogWake = isWatchdogCycle && pendingBeforeWake == 0 &&
+                        !locator.preferences.tryClaimBackgroundScan(
+                            com.example.data.prefs.AppPreferencesRepository.BACKGROUND_SCAN_GATE_MS
+                        )
+                    if (!quietWatchdogWake && settings.standby24x7Enabled &&
                         !isLockedBootBroadcast &&
                         !BackupForegroundService.isServiceCurrentlyForeground &&
                         BackupForegroundService.canStartForegroundServiceFromBackground(appCtx)
@@ -8286,11 +8365,15 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     val hasSafFolders = runCatching {
                         locator.dao.getEnabledMonitoredFolders().isNotEmpty()
                     }.getOrDefault(false)
-                    BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
-                    if (hasSafFolders) {
-                        BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+                    if (!quietWatchdogWake || recovered > 0) {
+                        BackupSyncWorker.enqueueMediaEventScan(appCtx, emptyList(), "BOOT_RECOVERY:$action")
+                        if (hasSafFolders) {
+                            BackupSyncWorker.enqueueSafReconciliation(appCtx, null, "BOOT_RECOVERY:$action")
+                        }
                     }
-                    BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                    if (pendingBeforeWake > 0 || recovered > 0 || isCriticalBootOrUpdate) {
+                        BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "BOOT_RECEIVER:$action")
+                    }
                     BackupSyncWorker.scheduleDelayedRetryRecoveryIfNeeded(
                         context = appCtx,
                         fromWorkerWorkId = null,
@@ -8304,7 +8387,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         )
                     }
                     val pendingCount = locator.dao.getPendingItemsForWorker().size
-                    if (isCriticalBootOrUpdate || recovered > 0 || pendingCount > 0) {
+                    if (recovered > 0 || pendingCount > 0) {
                         BackupForegroundService.postTransientAutoRecoveryNotification(
                             context = appCtx,
                             triggerSource = "BOOT_RECEIVER:$action",
@@ -8316,7 +8399,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                             },
                             recoveredCount = recovered,
                             pendingCount = pendingCount,
-                            bypassCooldown = isCriticalBootOrUpdate || recovered > 0,
+                            bypassCooldown = recovered > 0,
                             timeoutMs = if (isWatchdogCycle) 60_000L else 0L
                         )
                     }
@@ -8353,11 +8436,12 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         private const val WATCHDOG_REQUEST_CODE = 4214
 
         /** Interval watchdog pemulihan independen (bukan heartbeat menit-an). */
-        const val WATCHDOG_INTERVAL_MS = 15 * 60_000L
-        private const val WATCHDOG_WINDOW_MS = 10 * 60_000L
+        const val WATCHDOG_INTERVAL_MS = 60 * 60_000L
+        private const val WATCHDOG_WINDOW_MS = 15 * 60_000L
         private const val WATCHDOG_PREFS_NAME = "boot_recovery_watchdog_prefs"
         private const val KEY_WATCHDOG_NEXT_TRIGGER_AT_MS = "watchdog_next_trigger_at_ms"
-        private const val WATCHDOG_EXPIRED_GRACE_MS = 10 * 60_000L
+        private const val WATCHDOG_EXPIRED_GRACE_MS = 20 * 60_000L
+        private const val KEY_WATCHDOG_INTERVAL_MS = "watchdog_interval_ms"
 
         private fun watchdogPrefs(context: Context): android.content.SharedPreferences {
             val appCtx = context.applicationContext
@@ -8382,7 +8466,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
          * dan dari WorkManager: bila proses dibunuh OS/Vivo, watchdog membangunkan
          * receiver untuk mendaftarkan ulang jadwal WorkManager, observer media,
          * dan memindai file yang terlewat, tanpa pengguna membuka aplikasi.
-         * Interval 15 menit sejajar job native periodik; di Android 12+ tanpa izin
+         * Beta.11: interval rutin 60 menit (jalur utama native periodik 30 menit);
+         * watchdog hanya cadangan boot/terkunci/pemulihan singkat. Di Android 12+ tanpa izin
          * exact alarm digunakan jendela inexact.
          */
         fun scheduleWatchdogAlarm(context: Context, delayMs: Long = WATCHDOG_INTERVAL_MS) {
@@ -8406,7 +8491,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                     else -> am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
                 }
-                watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs).commit()
+                watchdogPrefs(appCtx).edit().putLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, triggerAtMs)
+                    .putLong(KEY_WATCHDOG_INTERVAL_MS, delayMs).commit()
                 BackgroundEventLog.append(
                     appCtx, "WATCHDOG_ARMED", "BootRecoveryReceiver", "ARMED",
                     "nextAt=$triggerAtMs delayMs=${delayMs.coerceAtLeast(60_000L)}"
@@ -8446,6 +8532,12 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 if (watchdogPendingIntent(appCtx, flags) == null) return false
                 val nextTriggerAtMs = watchdogPrefs(appCtx).getLong(KEY_WATCHDOG_NEXT_TRIGGER_AT_MS, 0L)
                 if (nextTriggerAtMs <= 0L) return false
+                // Alarm rutin versi lama (15 menit) dianggap tidak aktif agar
+                // jalur ensure menggantinya dengan interval 60 menit beta.11.
+                val armedIntervalMs = watchdogPrefs(appCtx).getLong(KEY_WATCHDOG_INTERVAL_MS, 0L)
+                if (armedIntervalMs in 1 until WATCHDOG_INTERVAL_MS &&
+                    nextTriggerAtMs - System.currentTimeMillis() > 2 * 60_000L
+                ) return false
                 System.currentTimeMillis() <= nextTriggerAtMs + WATCHDOG_EXPIRED_GRACE_MS
             }.getOrDefault(false)
         }
