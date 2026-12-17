@@ -2546,6 +2546,26 @@ class BackupAndRestoreOrchestrator(
         }.getOrDefault(false)
     }
 
+    /**
+     * Beta.10: ukuran asli sumber saat ini. ParcelFileDescriptor.statSize
+     * (fstat inode) diutamakan karena SIZE/AFD MediaStore bisa membeku di
+     * ukuran lama saat kamera masih menulis ulang EXIF.
+     */
+    private fun resolveRealSourceSizeBytes(uri: Uri): Long? {
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val len = runCatching { File(uri.path!!).length() }.getOrNull()
+            if (len != null && len > 0L) return len
+        }
+        val stat = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        }.getOrNull()
+        if (stat != null && stat > 0L) return stat
+        val afd = runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull()
+        return afd?.takeIf { it > 0L }
+    }
+
     private fun isMissingLocalSourceThrowable(throwable: Throwable?): Boolean {
         var current = throwable
         var depth = 0
@@ -2812,6 +2832,47 @@ class BackupAndRestoreOrchestrator(
                 return@withContext
             }
 
+            // Beta.10 preflight: stat ukuran asli vs item.sizeBytes sebelum
+            // materialisasi. SIZE MediaStore bisa membeku (kamera menulis
+            // ulang EXIF setelah fast-path <2 dtk); resync DB lebih dulu
+            // agar spec bagian tidak basi. Hanya bila belum ada bagian
+            // terunggah; bila sudah ada, jalur mismatch di bawah yang
+            // menghapus bagian lama dan memulai ulang dengan ukuran segar.
+            val preflightRealSize = resolveRealSourceSizeBytes(sourceUri)
+            if (preflightRealSize != null && preflightRealSize != item.sizeBytes) {
+                logger.log(
+                    level = "WARN",
+                    category = "BACKUP",
+                    title = "Preflight Ukuran Berbeda: ${item.displayName}",
+                    message = "expectedBytes=${item.sizeBytes} actualBytes=$preflightRealSize"
+                )
+                if (existingSavedParts.isEmpty() && item.uploadedParts == 0) {
+                    val limitCheck = UniversalFileFormatResolver.validateSizeAgainstTelegramLimits(
+                        fileSizeBytes = preflightRealSize,
+                        chunkSizeMiB = settings.chunkSizeMiB
+                    )
+                    if (limitCheck.isFailure) {
+                        throw IllegalStateException(
+                            limitCheck.exceptionOrNull()?.message
+                                ?: "Ukuran baru file '${item.displayName}' melebihi batas Telegram Bot API."
+                        )
+                    }
+                    val resynced = item.copy(
+                        status = JobStatus.UPLOADING.name,
+                        sizeBytes = preflightRealSize,
+                        sha256 = "",
+                        totalParts = FileSplitter.calculateParts(preflightRealSize, maxPartBytes).size,
+                        retryCount = 0,
+                        nextRetryAt = null,
+                        lastError = null,
+                        errorPermanent = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    dao.upsertItem(resynced)
+                    item = resynced
+                }
+            }
+
             var sizeResyncAttempt = 0
             var partSpecs = FileSplitter.calculateParts(item.sizeBytes, maxPartBytes)
             val existingParts = dao.getPartsForItem(itemId).associateBy { it.partIndex }
@@ -3010,6 +3071,15 @@ class BackupAndRestoreOrchestrator(
                                         }
                                     )
                                 } catch (sizeErr: SourceFileSizeMismatchException) {
+                                    logger.log(
+                                        level = "WARN",
+                                        category = "BACKUP",
+                                        title = "Ukuran Sumber Berubah: ${item.displayName}",
+                                        message = "part=${spec.partIndex}/${spec.totalParts} " +
+                                            "expectedBytes=${sizeErr.expectedBytes} " +
+                                            "actualBytes=${sizeErr.actualBytes?.toString() ?: "unknown"} " +
+                                            "itemSizeBytes=${item.sizeBytes}"
+                                    )
                                     if (isMediaStoreUriPending(sourceUri)) {
                                         dao.upsertItem(
                                             item.copy(
@@ -3065,6 +3135,8 @@ class BackupAndRestoreOrchestrator(
                                                 totalParts = newSpecs.size,
                                                 uploadedParts = 0,
                                                 uploadedBytes = 0L,
+                                                retryCount = 0,
+                                                nextRetryAt = null,
                                                 lastError = null,
                                                 errorPermanent = false,
                                                 updatedAt = System.currentTimeMillis()
@@ -3077,7 +3149,8 @@ class BackupAndRestoreOrchestrator(
                                                 level = "INFO",
                                                 category = "BACKUP",
                                                 title = "Sinkronisasi Ukuran File: ${item.displayName}",
-                                                message = "Ukuran file diperbarui otomatis menjadi ${formatBytes(newSize)} sebelum upload."
+                                                message = "expectedBytes=${sizeErr.expectedBytes} actualBytes=$newSize; " +
+                                                    "ukuran diperbarui otomatis menjadi ${formatBytes(newSize)} sebelum upload."
                                             )
                                             delayProvider(250L)
                                             needsSizeResyncRestart = true
@@ -3085,14 +3158,119 @@ class BackupAndRestoreOrchestrator(
                                             break
                                         }
                                     }
-                                    throw sizeErr
+                                    // Beta.10: mismatch ukuran bukan kegagalan
+                                    // upload. RETRY_WAIT 3 menit, retryCount
+                                    // direset (tidak menghitung cap), dan
+                                    // ukuran segar disimpan agar percobaan
+                                    // berikut tidak mengulang spec basi.
+                                    val freshSize = resolveRealSourceSizeBytes(sourceUri)
+                                        ?: sizeErr.actualBytes?.takeIf { it > 0L }
+                                            ?.let { spec.offsetBytes + it }
+                                    val retryItem = if (freshSize != null && freshSize > 0L &&
+                                        freshSize != item.sizeBytes
+                                    ) {
+                                        item.copy(
+                                            sizeBytes = freshSize,
+                                            sha256 = "",
+                                            totalParts = FileSplitter.calculateParts(freshSize, maxPartBytes).size,
+                                            uploadedParts = 0,
+                                            uploadedBytes = 0L
+                                        )
+                                    } else {
+                                        item
+                                    }
+                                    if (retryItem.sizeBytes != item.sizeBytes) {
+                                        dao.deletePartsForItem(itemId)
+                                    }
+                                    dao.upsertItem(
+                                        retryItem.copy(
+                                            status = JobStatus.RETRY_WAIT.name,
+                                            retryCount = 0,
+                                            nextRetryAt = System.currentTimeMillis() + 3 * 60_000L,
+                                            lastError = "Ukuran file berubah saat dibaca " +
+                                                "(expectedBytes=${sizeErr.expectedBytes}, " +
+                                                "actualBytes=${sizeErr.actualBytes?.toString() ?: "unknown"}). " +
+                                                "Menunggu file stabil...",
+                                            errorPermanent = false,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                    throw AbortJobEarlyException("SIZE_MISMATCH_RETRY_WAIT")
                                 }
 
                                 if (materialized.isTempStagingFile) {
                                     stagedFilesToCleanup.add(materialized.file)
                                 }
 
-                                if (item.sha256.isBlank()) {
+                                // Beta.10: satu bagian dibaca sampai EOF, jadi
+                                // materialized.sizeBytes/sha256 adalah
+                                // kebenaran. Perbarui item sebelum caption &
+                                // verifikasi akhir memakai ukuran basi.
+                                if (spec.totalParts == 1 && materialized.sizeBytes != item.sizeBytes) {
+                                    logger.log(
+                                        level = "WARN",
+                                        category = "BACKUP",
+                                        title = "Ukuran Aktual Satu Bagian: ${item.displayName}",
+                                        message = "expectedBytes=${item.sizeBytes} actualBytes=${materialized.sizeBytes}"
+                                    )
+                                    if (materialized.sizeBytes > maxPartBytes) {
+                                        // Tumbuh melewati batas satu bagian di
+                                        // antara preflight dan pembacaan:
+                                        // jangan unggah dokumen raksasa satu
+                                        // bagian; resync & restart multi-bagian,
+                                        // atau RETRY_WAIT tanpa hitung cap.
+                                        if (materialized.isTempStagingFile) {
+                                            stagedFilesToCleanup.remove(materialized.file)
+                                            materialized.file.delete()
+                                        }
+                                        val grownSpecs = FileSplitter.calculateParts(
+                                            materialized.sizeBytes, maxPartBytes
+                                        )
+                                        dao.deletePartsForItem(itemId)
+                                        item = item.copy(
+                                            sizeBytes = materialized.sizeBytes,
+                                            sha256 = materialized.sha256,
+                                            totalParts = grownSpecs.size,
+                                            uploadedParts = 0,
+                                            uploadedBytes = 0L,
+                                            retryCount = 0,
+                                            nextRetryAt = null,
+                                            lastError = null,
+                                            errorPermanent = false,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                        if (sizeResyncAttempt < 2) {
+                                            sizeResyncAttempt++
+                                            dao.upsertItem(item)
+                                            partSpecs = grownSpecs
+                                            verifiedPartsByIndex.clear()
+                                            streamingFullFileDigest = null
+                                            needsSizeResyncRestart = true
+                                            partJobs.forEach { it.cancel() }
+                                            break
+                                        }
+                                        dao.upsertItem(
+                                            item.copy(
+                                                status = JobStatus.RETRY_WAIT.name,
+                                                nextRetryAt = System.currentTimeMillis() + 3 * 60_000L,
+                                                lastError = "Ukuran file berubah saat dibaca " +
+                                                    "(expectedBytes=${spec.lengthBytes}, " +
+                                                    "actualBytes=${materialized.sizeBytes}). Menunggu file stabil..."
+                                            )
+                                        )
+                                        throw AbortJobEarlyException("SIZE_MISMATCH_RETRY_WAIT")
+                                    }
+                                    val updatedActual = item.copy(
+                                        sizeBytes = materialized.sizeBytes,
+                                        sha256 = materialized.sha256,
+                                        totalParts = 1,
+                                        retryCount = 0,
+                                        nextRetryAt = null,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                    dao.upsertItem(updatedActual)
+                                    item = updatedActual
+                                } else if (item.sha256.isBlank()) {
                                     if (spec.totalParts == 1) {
                                         val updatedWithSha = item.copy(
                                             sha256 = materialized.sha256,
@@ -3392,6 +3570,36 @@ class BackupAndRestoreOrchestrator(
                         runCatching { onBackupItemCompleted?.invoke(completedItem) }
                     }
                 }
+            } else if (allIndicesPresent && totalPartsBytes > 0L && totalPartsBytes != item.sizeBytes) {
+                // Semua bagian terunggah tetapi total aktual != ukuran basi:
+                // mismatch ukuran, bukan kegagalan. RETRY_WAIT 3 menit,
+                // retryCount direset, ukuran segar = total aktual terunggah
+                // agar putaran berikut menyelesaikan tanpa upload ulang.
+                val incompleteReason = "Ukuran akhir berbeda dari catatan " +
+                    "(expectedBytes=${item.sizeBytes}, actualBytes=$totalPartsBytes). Menunggu file stabil..."
+                logger.log("WARN", "BACKUP", "Mismatch Ukuran Akhir: ${item.displayName}", incompleteReason)
+                dao.upsertItem(
+                    item.copy(
+                        status = JobStatus.RETRY_WAIT.name,
+                        sizeBytes = totalPartsBytes,
+                        sha256 = if (finalParts.size == 1) finalParts.first().partSha256 else "",
+                        retryCount = 0,
+                        nextRetryAt = System.currentTimeMillis() + 3 * 60_000L,
+                        lastError = incompleteReason,
+                        errorPermanent = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                recordStatusTransition(itemId, TransferCanonicalStatus.FAILED.name)
+                if (!isManualTrigger) {
+                    com.example.worker.SystemDiagnosticTracker.record(
+                        context,
+                        eventType = "AUTO_UPLOAD_RETRY_SCHEDULED",
+                        componentName = "BackupOrchestrator",
+                        status = JobStatus.RETRY_WAIT.name,
+                        details = "Auto upload tertunda mismatch ukuran untuk ${item.displayName}: $incompleteReason"
+                    )
+                }
             } else {
                 val incompleteReason = "Validasi akhir belum lengkap (${finalParts.size}/${partSpecs.size} bagian)."
                 val nextRetry = item.retryCount + 1
@@ -3470,6 +3678,53 @@ class BackupAndRestoreOrchestrator(
                     )
                 }
                 logger.log("WARN", "BACKUP", "File Dihapus / Hilang: ${item.displayName}", finalMissingMsg)
+            } else if (isSizeChangeError) {
+                // Beta.10: mismatch ukuran tidak menghitung cap retry.
+                // RETRY_WAIT 3 menit, retryCount direset, ukuran segar
+                // disimpan agar antrean berikut memakai ukuran baru.
+                val sizeErr = e as? SourceFileSizeMismatchException
+                val freshSize = resolveRealSourceSizeBytes(sourceUri)
+                val expectedBytes = sizeErr?.expectedBytes ?: latestSnapshot.sizeBytes
+                val actualBytes = freshSize ?: sizeErr?.actualBytes
+                val finalErrMsg = "Ukuran file berubah saat dibaca " +
+                    "(expectedBytes=$expectedBytes, " +
+                    "actualBytes=${actualBytes?.toString() ?: "unknown"}). Menunggu file stabil..."
+                val retryBase = if (freshSize != null && freshSize > 0L &&
+                    freshSize != latestSnapshot.sizeBytes
+                ) {
+                    dao.deletePartsForItem(itemId)
+                    latestSnapshot.copy(
+                        sizeBytes = freshSize,
+                        sha256 = "",
+                        totalParts = FileSplitter.calculateParts(freshSize, maxPartBytes).size,
+                        uploadedParts = 0,
+                        uploadedBytes = 0L
+                    )
+                } else {
+                    latestSnapshot
+                }
+                dao.upsertItem(
+                    retryBase.copy(
+                        status = JobStatus.RETRY_WAIT.name,
+                        retryCount = 0,
+                        nextRetryAt = now + 3 * 60_000L,
+                        lastError = finalErrMsg,
+                        errorPermanent = false,
+                        updatedAt = now
+                    )
+                )
+                recordStatusTransition(itemId, TransferCanonicalStatus.FAILED.name)
+                if (!isManualTrigger) {
+                    com.example.worker.SystemDiagnosticTracker.record(
+                        context,
+                        eventType = "AUTO_UPLOAD_RETRY_SCHEDULED",
+                        componentName = "BackupOrchestrator",
+                        status = JobStatus.RETRY_WAIT.name,
+                        details = "Auto upload tertunda mismatch ukuran untuk ${item.displayName}: $finalErrMsg",
+                        exceptionClass = e.javaClass.simpleName
+                    )
+                }
+                logger.log("WARN", "BACKUP", "Mismatch Ukuran, Menunggu Stabil: ${item.displayName}", finalErrMsg)
             } else {
                 val canRetryWithinCap = nextRetryCount < maxRetries
                 val nextStatus = if (canRetryWithinCap) JobStatus.RETRY_WAIT.name else JobStatus.FAILED_RETRYABLE.name
