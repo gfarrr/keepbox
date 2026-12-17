@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.15 (Build 153)
+
+- **Pengaman ANR:** Beban saat aplikasi dibuka kini ditunda dan diurutkan ulang: scan galeri penuh tidak lagi dipaksa pada resume pertama, kerja berat mesin latar belakang berjalan setelah tampilan muncul, log proses ditulis asinkron, dan aplikasi selalu mulai dari Beranda agar tidak memulihkan layar berat.
+- **Deteksi Macet:** Pengawas utas utama mencatat ke log diagnostik bila tampilan macet lebih dari tiga detik beserta penanda waktu startup, sehingga penyebab ANR berikutnya dapat dibuktikan dari log.
+- **Pemicu Screenshot:** Notifikasi screenshot dari sistem kini ikut memicu pemindaian backup tanpa dibaca isinya, dan alasan notifikasi yang dilewati dicatat di log.
+
 ### v1.3.11-beta.14 (Build 152)
 
 - **Teruskan Notifikasi ke Telegram:** Fitur opsional baru meneruskan notifikasi hanya dari aplikasi yang dipilih pengguna ke Bot Notifikasi ketiga yang terpisah dari Backup Bot dan Logging Bot, dengan filter kata kunci, anti-duplikat, dan antrean yang dicoba ulang otomatis.
