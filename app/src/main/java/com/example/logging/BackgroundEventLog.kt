@@ -11,6 +11,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Log event latar belakang append-only yang bertahan melewati kematian proses.
@@ -25,6 +26,28 @@ object BackgroundEventLog {
     const val KEEP_LOG_BYTES = 256 * 1024
     private const val MAX_DETAIL_CHARS = 600
     private val lock = Any()
+
+    // Beta.15 pengaman ANR: penulisan log non-kritis tidak boleh menyentuh
+    // disk di main thread (Application.onCreate, startup). Satu thread
+    // daemon menjaga urutan baris.
+    private val asyncExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bg-event-log").apply { isDaemon = true }
+    }
+
+    /** Versi asinkron [append] untuk jalur startup/main thread. */
+    fun appendAsync(
+        context: Context,
+        eventType: String,
+        component: String,
+        status: String,
+        details: String
+    ) {
+        if (!shouldLogEvent(eventType)) return
+        val appCtx = context.applicationContext
+        runCatching {
+            asyncExecutor.execute { append(appCtx, eventType, component, status, details) }
+        }
+    }
 
     /** Event bising yang tidak masuk log file (tetap ada di diagnostik in-memory). */
     private val noisyEventTypes = setOf(
