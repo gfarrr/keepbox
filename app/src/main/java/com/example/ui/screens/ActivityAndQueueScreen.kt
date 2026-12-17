@@ -45,6 +45,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +95,9 @@ import com.example.worker.BootRecoveryReceiver
 import com.example.worker.MediaTriggerJobService
 import com.example.worker.SystemDiagnosticTracker
 import java.text.SimpleDateFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Date
 import java.util.Locale
 
@@ -139,6 +144,17 @@ private data class Tuple5Buckets(
     val waiting: List<BackupItemEntity>,
     val completed: List<BackupItemEntity>,
     val failed: List<BackupItemEntity>
+)
+
+/** Ringkasan log latar belakang; dibaca di IO, ditampilkan apa adanya. */
+private data class BackgroundLogSummary(
+    val logSizeKb: Long = 0L,
+    val lastBoot: String = "-",
+    val lastWatchdog: String = "-",
+    val lastNative: String = "-",
+    val lastScan: String = "-",
+    val watchdogActive: Boolean = false,
+    val nativeJobsRegistered: Boolean = false
 )
 
 @Composable
@@ -626,19 +642,38 @@ private fun SystemDiagnosticsTabContent(
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                val logSizeKb = remember { BackgroundEventLog.logSizeBytes(context) / 1024 }
-                val lastBoot = remember {
-                    BackgroundEventLog.lastEventTimestamp(context, listOf("BOOT_RECEIVED", "BOOT_RECOVERY"))
+                // Beta.16 log Aktivitas IO: membaca file log, prefs watchdog,
+                // dan JobScheduler tidak lagi di main thread saat compose.
+                val backgroundLogSummary by produceState(
+                    initialValue = BackgroundLogSummary(),
+                    key1 = context
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        BackgroundLogSummary(
+                            logSizeKb = BackgroundEventLog.logSizeBytes(context) / 1024,
+                            lastBoot = BackgroundEventLog.lastEventTimestamp(
+                                context, listOf("BOOT_RECEIVED", "BOOT_RECOVERY")
+                            ),
+                            lastWatchdog = BackgroundEventLog.lastEventTimestamp(
+                                context, listOf("WATCHDOG_FIRED")
+                            ),
+                            lastNative = BackgroundEventLog.lastEventTimestamp(
+                                context, listOf("NATIVE_JOB_START")
+                            ),
+                            lastScan = BackgroundEventLog.lastEventTimestamp(
+                                context, listOf("SCAN_FINISH", "SCAN_COMPLETED")
+                            ),
+                            watchdogActive = BootRecoveryReceiver.hasActiveWatchdogAlarm(context),
+                            nativeJobsRegistered = MediaTriggerJobService.hasNativeRecoveryJobs(context)
+                        )
+                    }
                 }
-                val lastWatchdog = remember {
-                    BackgroundEventLog.lastEventTimestamp(context, listOf("WATCHDOG_FIRED"))
-                }
-                val lastNative = remember {
-                    BackgroundEventLog.lastEventTimestamp(context, listOf("NATIVE_JOB_START"))
-                }
-                val lastScan = remember {
-                    BackgroundEventLog.lastEventTimestamp(context, listOf("SCAN_FINISH", "SCAN_COMPLETED"))
-                }
+                val logSizeKb = backgroundLogSummary.logSizeKb
+                val lastBoot = backgroundLogSummary.lastBoot
+                val lastWatchdog = backgroundLogSummary.lastWatchdog
+                val lastNative = backgroundLogSummary.lastNative
+                val lastScan = backgroundLogSummary.lastScan
+                val shareLogScope = rememberCoroutineScope()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "• Ukuran log: $logSizeKb KB",
@@ -666,8 +701,8 @@ private fun SystemDiagnosticsTabContent(
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Watchdog aktif: ${BootRecoveryReceiver.hasActiveWatchdogAlarm(context)}" +
-                            " • Job native terdaftar: ${MediaTriggerJobService.hasNativeRecoveryJobs(context)}" +
+                        text = "• Watchdog aktif: ${backgroundLogSummary.watchdogActive}" +
+                            " • Job native terdaftar: ${backgroundLogSummary.nativeJobsRegistered}" +
                             " • Service foreground: ${BackupForegroundService.isServiceCurrentlyForeground}",
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
@@ -678,23 +713,29 @@ private fun SystemDiagnosticsTabContent(
                     text = "Bagikan Log .txt",
                     icon = Icons.AutoMirrored.Filled.Send,
                     onClick = {
-                        runCatching {
-                            val file = BackgroundEventLog.exportCopy(context)
-                                ?: return@runCatching
-                            val uri = androidx.core.content.FileProvider.getUriForFile(
-                                context,
-                                context.packageName + ".fileprovider",
-                                file
-                            )
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Telegram Auto Backup — Log Latar Belakang")
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        // Ekspor menyalin file: IO dulu, baru chooser di main.
+                        shareLogScope.launch {
+                            runCatching {
+                                val file = withContext(Dispatchers.IO) {
+                                    BackgroundEventLog.exportCopy(context)
+                                } ?: return@runCatching
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".fileprovider",
+                                    file
+                                )
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Telegram Auto Backup — Log Latar Belakang")
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                withContext(Dispatchers.Main) {
+                                    context.startActivity(
+                                        Intent.createChooser(sendIntent, "Bagikan Log Latar Belakang")
+                                    )
+                                }
                             }
-                            context.startActivity(
-                                Intent.createChooser(sendIntent, "Bagikan Log Latar Belakang")
-                            )
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
