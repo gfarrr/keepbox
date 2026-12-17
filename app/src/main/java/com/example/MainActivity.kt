@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.logging.AnrGuard.setForeground(this, true)
         handleMusicNotificationIntent(intent)
         val appCtx = applicationContext
         val locator = ServiceLocator.getInstance(appCtx)
@@ -187,6 +188,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         locator.engineScope.launch {
+            // Beta.16 UI terlebih dahulu: standby/engine setelah tampilan
+            // utama sempat muncul, bukan bersamaan resume pertama.
+            kotlinx.coroutines.delay(ServiceLocator.ENGINE_UI_START_DELAY_MS)
             runCatching {
                 com.example.worker.BackupForegroundService.ensureStandbyNotificationActive(appCtx)
                 locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = true)
@@ -199,6 +203,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        com.example.logging.AnrGuard.setForeground(this, false)
         wasInactiveInBackground = true
         ServiceLocator.getInstance(applicationContext).onAppMovedToBackground()
     }

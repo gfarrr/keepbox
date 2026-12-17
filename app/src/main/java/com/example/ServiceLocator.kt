@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class DevicePerformanceProfile(
@@ -134,6 +135,9 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
             } else {
                 val locator = ServiceLocator.getInstance(this)
                 locator.engineScope.launch {
+                    // Beta.16 UI terlebih dahulu: diagnostik startup tidak
+                    // berebut CPU/disk dengan frame pertama.
+                    delay(ServiceLocator.ENGINE_UI_START_DELAY_MS)
                     runCatching {
                         SystemDiagnosticTracker.recordMemorySnapshot(
                             context = this@TelegramBackupApplication,
@@ -143,7 +147,9 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
                         SystemDiagnosticTracker.inspectAndRecordProcessExits(this@TelegramBackupApplication)
                     }
                 }
-                locator.startBackgroundAutoBackupEngine()
+                locator.startBackgroundAutoBackupEngine(
+                    startupDelayMs = ServiceLocator.ENGINE_UI_START_DELAY_MS
+                )
             }
         } else {
             SystemDiagnosticTracker.recordMemorySnapshot(
@@ -200,6 +206,9 @@ class ServiceLocator private constructor(context: Context) {
     val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val engineStarted = AtomicBoolean(false)
+    private val engineStartScheduled = AtomicBoolean(false)
+    @Volatile
+    private var engineStartJob: kotlinx.coroutines.Job? = null
     // Beta.15: rebind listener cukup sekali per proses dari jalur engine,
     // dan selalu asinkron (disk mirror + IPC tidak di main thread).
     private val listenerRebindAttempted = AtomicBoolean(false)
@@ -453,8 +462,35 @@ class ServiceLocator private constructor(context: Context) {
      * 4. Menjadwalkan WorkManager periodik & ContentUriTrigger MediaStore tingkat OS.
      */
     fun startBackgroundAutoBackupEngine(
-        triggerRecoveryScan: Boolean = BackupForegroundService.isAppProcessInForeground(appContext)
+        triggerRecoveryScan: Boolean = BackupForegroundService.isAppProcessInForeground(appContext),
+        startupDelayMs: Long = 0L
     ) {
+        // Beta.16 UI terlebih dahulu: panggilan dari Application/ViewModel/
+        // Activity dijadwalkan setelah frame pertama. Panggilan latar
+        // belakang kritis (delay 0, mis. boot receiver) membatalkan jadwal
+        // dan langsung berjalan.
+        if (startupDelayMs > 0L &&
+            !Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            !engineStarted.get()
+        ) {
+            if (engineStartScheduled.compareAndSet(false, true)) {
+                engineStartJob = engineScope.launch {
+                    delay(startupDelayMs)
+                    engineStartScheduled.set(false)
+                    engineStartJob = null
+                    startBackgroundAutoBackupEngine(
+                        triggerRecoveryScan = triggerRecoveryScan,
+                        startupDelayMs = 0L
+                    )
+                }
+            }
+            return
+        }
+        if (startupDelayMs == 0L) {
+            engineStartJob?.cancel()
+            engineStartJob = null
+            engineStartScheduled.set(false)
+        }
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
             !UserManagerCompat.isUserUnlocked(appContext)
         ) {
@@ -683,6 +719,9 @@ class ServiceLocator private constructor(context: Context) {
     companion object {
         /** Jeda kerja berat engine agar frame pertama UI tampil dulu. */
         const val ENGINE_HEAVY_STEP_DELAY_MS = 4_000L
+
+        /** Beta.16: engine dimulai setelah UI sempat tampil. */
+        const val ENGINE_UI_START_DELAY_MS = 5_000L
 
         @Volatile
         private var INSTANCE: ServiceLocator? = null
