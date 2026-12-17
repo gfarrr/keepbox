@@ -7712,13 +7712,26 @@ class BackupSyncWorker(
          * Antrean pending selalu di-enqueue walau scan terdedup.
          */
         fun enqueueTriggerScanAndQueue(context: Context, triggerSource: String) {
+            // Beta.16 pengaman utas utama: pemicu dapat datang dari
+            // NotificationListener/dynamic receiver di main thread, padahal
+            // isinya membaca prefs, mengklaim gerbang persisten, menulis log,
+            // dan IPC WorkManager. Lempar ke IO; jangan blokir UI/listener.
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
+                !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+            ) {
+                val appCtx = context.applicationContext
+                ServiceLocator.getInstance(appCtx).engineScope.launch(Dispatchers.IO) {
+                    enqueueTriggerScanAndQueue(appCtx, triggerSource)
+                }
+                return
+            }
             runCatching {
                 val appCtx = context.applicationContext
                 val locator = ServiceLocator.getInstance(appCtx)
                 val snap = locator.preferences.getOrHydrateCachedSnapshot()
                 if (!snap.autoBackupEnabled) return@runCatching
                 val claimed = locator.preferences.tryClaimBackgroundScan(TRIGGER_SCAN_GATE_MS)
-                BackgroundEventLog.append(
+                BackgroundEventLog.appendAsync(
                     appCtx, "TRIGGER_WAKE", "BackupSyncWorker",
                     if (claimed) "SCAN_ENQUEUED" else "DEDUPED",
                     "source=$triggerSource"
@@ -8317,6 +8330,33 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         )
         if (action !in supportedActions) return
 
+        // Beta.16 receiver async: di perangkat nyata onReceive hanya
+        // memvalidasi action lalu goAsync. Log file, prefs watchdog,
+        // requestRebind IPC, pembatalan job lama, diagnostik DB, dan
+        // pemulihan semuanya berjalan di IO, bukan main thread receiver.
+        // Robolectric tetap sinkron agar test lama deterministik.
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            kotlinx.coroutines.runBlocking {
+                handleReceive(context, action, mainStartNs)
+            }
+            return
+        }
+        val appCtx = context.applicationContext
+        val pendingResult = runCatching { goAsync() }.getOrNull()
+        ServiceLocator.getInstance(appCtx).engineScope.launch(Dispatchers.IO) {
+            try {
+                handleReceive(appCtx, action, mainStartNs)
+            } finally {
+                runCatching { pendingResult?.finish() }
+            }
+        }
+    }
+
+    private suspend fun handleReceive(
+        context: Context,
+        action: String,
+        mainStartNs: Long
+    ) {
         val appCtx = context.applicationContext
         BackgroundEventLog.append(
             appCtx,
@@ -8492,9 +8532,9 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             return
         }
 
-        val pendingResult = runCatching { goAsync() }.getOrNull()
-        locator.engineScope.launch {
-            try {
+        // Sudah di IO dari onReceive async; jalankan langsung tanpa
+        // goAsync/launch kedua.
+        try {
                 locator.startBackgroundAutoBackupEngine(triggerRecoveryScan = false)
                 val settings = locator.preferences.getSnapshot()
                 BackupSyncWorker.ensurePersistentSchedulesRegistered(
@@ -8599,24 +8639,13 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     appCtx, "BOOT_RECOVERY_DONE", "BootRecoveryReceiver", "SUCCESS",
                     "action=$action auto=${settings.autoBackupEnabled} standby=${settings.standby24x7Enabled}"
                 )
-            } catch (err: Throwable) {
-                if (err is CancellationException) throw err
-                BackgroundEventLog.append(
-                    appCtx, "BOOT_RECOVERY_FAILED", "BootRecoveryReceiver", "FAILED",
-                    "action=$action error=${err.javaClass.simpleName}: ${err.message}"
-                )
-            } finally {
-                runCatching { pendingResult?.finish() }
-            }
+        } catch (err: Throwable) {
+            if (err is CancellationException) throw err
+            BackgroundEventLog.append(
+                appCtx, "BOOT_RECOVERY_FAILED", "BootRecoveryReceiver", "FAILED",
+                "action=$action error=${err.javaClass.simpleName}: ${err.message}"
+            )
         }
-        val elapsedMs = (System.nanoTime() - mainStartNs) / 1_000_000L
-        SystemDiagnosticTracker.recordAnrAuditStatus(
-            context = appCtx,
-            componentName = "BootRecoveryReceiver",
-            operation = "onReceive($action)",
-            elapsedMs = elapsedMs,
-            isWarning = elapsedMs > 200L
-        )
     }
 
     companion object {
