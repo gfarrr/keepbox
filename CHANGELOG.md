@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.3.11-beta.16 (Build 154)
+
+- **Perbaikan Migrasi Database:** Indeks runtime lama kini dibuang sebelum validasi migrasi Room dan dibuat ulang setelah database terbuka, sehingga upgrade dari versi sebelumnya tidak lagi mengunci aplikasi saat dibuka.
+- **Startup UI Terlebih Dahulu:** Mesin latar belakang dan pemindaian galeri ditunda sampai tampilan utama sempat muncul, pengawas ANR hanya aktif saat startup atau aplikasi di foreground, dan receiver serta pemicu bangun tidak lagi bekerja di utas utama.
+- **Log Aktivitas Ringan:** Pembacaan ringkasan log dan ekspor log diagnostik kini berjalan di latar belakang agar membuka halaman Aktivitas tidak membebani tampilan.
+
 ### v1.3.11-beta.15 (Build 153)
 
 - **Pengaman ANR:** Beban saat aplikasi dibuka kini ditunda dan diurutkan ulang: scan galeri penuh tidak lagi dipaksa pada resume pertama, kerja berat mesin latar belakang berjalan setelah tampilan muncul, log proses ditulis asinkron, dan aplikasi selalu mulai dari Beranda agar tidak memulihkan layar berat.
