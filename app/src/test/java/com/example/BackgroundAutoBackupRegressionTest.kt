@@ -1922,6 +1922,9 @@ class BackgroundAutoBackupRegressionTest {
             )
             raw.execSQL("DROP TABLE IF EXISTS queued_notifications")
             raw.execSQL("DROP TABLE IF EXISTS notification_dedup")
+            raw.execSQL("DROP TABLE IF EXISTS collection_folders")
+            raw.execSQL("DROP TABLE IF EXISTS collection_folder_items")
+            raw.execSQL("DROP TABLE IF EXISTS collection_favorites")
             listOf(
                 "CREATE INDEX index_backup_items_sourceUri ON backup_items(sourceUri)",
                 "CREATE INDEX index_backup_items_createdAt ON backup_items(createdAt DESC)",
@@ -1939,7 +1942,11 @@ class BackgroundAutoBackupRegressionTest {
             // Membuka database menjalankan MIGRATION_3_4 + validasi Room +
             // onOpen. Tanpa drop indeks runtime, validasi TableInfo gagal.
             val migrated = Room.databaseBuilder(context, BackupDatabase::class.java, dbName)
-                .addMigrations(BackupDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    BackupDatabase.MIGRATION_3_4,
+                    BackupDatabase.MIGRATION_4_5,
+                    BackupDatabase.MIGRATION_5_6
+                )
                 .addCallback(BackupDatabase.runtimeIndexCallback)
                 .allowMainThreadQueries()
                 .build()

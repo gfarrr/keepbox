@@ -65,6 +65,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -228,6 +230,8 @@ fun formatMmSs(millis: Long): String {
 @Composable
 fun InAppMediaPreviewDialog(
     state: InAppMediaPreviewState?,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     isCloudOnly: Boolean = false,
     liveTransferProgress: ActiveTransferProgress? = null,
     sharedMusicPlayer: ExoPlayer? = null,
@@ -377,6 +381,24 @@ fun InAppMediaPreviewDialog(
                                     CollectionBackupBadgeState.PROSES_BACKUP -> glass.statusWarning
                                     CollectionBackupBadgeState.BELUM_BACKUP -> glass.badgeInfo
                                 }
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleFavorite,
+                            modifier = Modifier.testTag("btn_toggle_love_media_preview")
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) {
+                                    Icons.Default.Favorite
+                                } else {
+                                    Icons.Default.FavoriteBorder
+                                },
+                                contentDescription = if (isFavorite) {
+                                    "Hapus dari Love"
+                                } else {
+                                    "Tandai Love"
+                                },
+                                tint = if (isFavorite) Color(0xFFF472B6) else glass.textPrimary
                             )
                         }
                         IconButton(
