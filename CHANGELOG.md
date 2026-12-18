@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.4.2-beta.1 (Build 159)
+
+- **Aplikasi Sistem di Teruskan Notifikasi:** Saklar "Tampilkan aplikasi sistem" kini benar-benar menampilkan aplikasi sistem, termasuk yang tidak memiliki ikon peluncur seperti SystemUI, telepon, dan SMS bawaan, dan status saklarnya tersimpan setelah keluar-masuk pengaturan.
+- **Progress Bar Pemutar Mini:** Bilah progres pemutar musik mini di Beranda kini selalu terlihat dan bergerak mengikuti lagu.
+- **Popup Pembaruan:** Catatan rilis pada popup pembaruan kini dapat di-scroll dan ditampilkan bersih tanpa tanda markdown mentah.
+- **Donasi:** Bagian bawah Pengaturan kini memiliki tombol donasi minimalis (Sociabuzz dan kripto berlabel jaringan) dengan tulisan © 2026 gfar · by_gfar.
+
 ### v1.4.1 (Build 158)
 
 - **Antrean Notifikasi Terkuras Sendiri:** Notifikasi dari aplikasi terpilih kini diteruskan langsung saat masuk, dengan worker expedited dan pemeriksaan berkala 15 menit sebagai jaring pengaman, sehingga antrean tidak lagi menunggu aplikasi dibuka atau diverifikasi manual.
