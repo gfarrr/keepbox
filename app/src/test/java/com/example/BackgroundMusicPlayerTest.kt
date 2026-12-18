@@ -1205,5 +1205,58 @@ class BackgroundMusicPlayerTest {
         )
         assertFalse(com.example.media.isFfmpegAudioDecoderAvailableForRuntime(isRobolectric = true))
     }
-}
 
+    @Test
+    fun saneDuration_capsInflatedHeaderOfTruncatedMp3() {
+        // Sampel Far: header mengklaim 279,5 dtk, file 1.998.848 byte
+        // 192 kbps -> isi nyata ~83 dtk.
+        val sane = com.example.media.saneAudioDurationMs(
+            reportedMs = 279_568L,
+            sizeBytes = 1_998_848L,
+            bitrateBps = 192_000
+        )
+        assertTrue("sane=$sane", sane in 83_000L..92_000L)
+        // File sehat: durasi laporan konsisten, tidak diubah.
+        assertEquals(
+            83_285L,
+            com.example.media.saneAudioDurationMs(83_285L, 1_998_848L, 192_000)
+        )
+        // Tanpa data ukuran/bitrate: percaya laporan.
+        assertEquals(279_568L, com.example.media.saneAudioDurationMs(279_568L, 0L, 0))
+        assertEquals(0L, com.example.media.saneAudioDurationMs(0L, 1_998_848L, 192_000))
+    }
+
+    @Test
+    fun playerErrorAdvance_decoderAndParsingAlways_ioOnlyAfterProgress() {
+        assertTrue(
+            com.example.media.shouldAdvanceOnPlayerError(
+                androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED, 0L
+            )
+        )
+        assertTrue(
+            com.example.media.shouldAdvanceOnPlayerError(
+                androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, 60_000L
+            )
+        )
+        assertFalse(
+            com.example.media.shouldAdvanceOnPlayerError(
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, 0L
+            )
+        )
+        assertTrue(
+            com.example.media.shouldAdvanceOnPlayerError(
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED, 60_000L
+            )
+        )
+    }
+
+    @Test
+    fun prematureEnd_onlyWhenBufferExhaustedAtSaneDuration() {
+        // Posisi mencapai durasi masuk akal, buffer habis -> selesai.
+        assertTrue(com.example.media.isPrematureAudioEnd(82_800L, 83_000L, 83_000L))
+        // Masih ada data terbuffer jauh di depan -> bukan akhir.
+        assertFalse(com.example.media.isPrematureAudioEnd(82_800L, 83_000L, 120_000L))
+        // Belum dekat akhir.
+        assertFalse(com.example.media.isPrematureAudioEnd(30_000L, 83_000L, 30_000L))
+    }
+}
