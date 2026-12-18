@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.4.2-beta.4 (Build 162)
+
+- **MP3 Lawas Tidak Lagi Jalan dalam Diam:** Pada file lawas yang isinya sudah habis tetapi header-nya mengklaim durasi lebih panjang, pemutar kini mengenali posisi yang terus maju melewati data terbuffer terakhir tanpa suara, lalu menganggap lagu selesai dan lanjut ke lagu berikutnya. Intro pelan, jeda, dan streaming yang buffernya sedang mengejar tidak terpengaruh.
+
 ### v1.4.2-beta.3 (Build 161)
 
 - **MP3 Rusak/Terpotong Tidak Lagi Bisu:** File audio lawas yang header-nya mengklaim durasi jauh lebih panjang dari isi sebenarnya kini ditoleransi. Durasi seekbar dibatasi estimasi ukuran berkas dan bitrate, error decoder/extractor di tengah lagu membuat pemutar lanjut ke lagu berikutnya, dan akhir file prematur atau posisi membeku terdeteksi sehingga pemutaran tidak berhenti dalam diam.
