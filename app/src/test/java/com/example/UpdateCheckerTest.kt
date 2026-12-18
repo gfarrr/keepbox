@@ -123,4 +123,23 @@ class UpdateCheckerTest {
         assertTrue(update.releaseNotes.length <= 702)
         assertTrue(update.releaseNotes.endsWith("…"))
     }
+
+    @Test
+    fun `catatan rilis dibersihkan dari markdown mentah`() {
+        val body = "### v1.4.1 (Build 158)\n\n- **Antrean Notifikasi:** terkuras `sendiri`.\n" +
+            "- Lihat [rilis](https://example.invalid) untuk detail."
+        val json = org.json.JSONObject()
+            .put("tag_name", "v1.4.1-build.158-29-1")
+            .put("prerelease", false)
+            .put("html_url", "https://example.invalid")
+            .put("body", body)
+            .put("assets", org.json.JSONArray())
+            .toString()
+        val update = UpdateChecker.parseRelease(json)!!
+        assertTrue(!update.releaseNotes.contains("###"))
+        assertTrue(!update.releaseNotes.contains("**"))
+        assertTrue(!update.releaseNotes.contains("`"))
+        assertTrue(update.releaseNotes.contains("Antrean Notifikasi: terkuras sendiri."))
+        assertTrue(update.releaseNotes.contains("Lihat rilis untuk detail."))
+    }
 }
