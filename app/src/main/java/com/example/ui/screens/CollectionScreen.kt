@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +62,13 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
@@ -81,7 +90,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -122,6 +133,8 @@ import com.example.backup.UniversalFileDescriptor
 import com.example.backup.UniversalFileFormatResolver
 import com.example.backup.UniversalFormatFamily
 import com.example.data.db.BackupItemEntity
+import com.example.data.db.CollectionFolderEntity
+import com.example.data.db.collectionItemKey
 import com.example.data.db.CollectionBackupBadgeState
 import com.example.data.db.collectionBadgeState
 import com.example.data.db.effectiveGalleryTimestamp
@@ -509,6 +522,21 @@ fun CollectionScreen(
     onSelectAllClick: (List<BackupItemEntity>) -> Unit = {},
     onExitMultiSelect: () -> Unit = {},
     onBatchDeleteClick: () -> Unit = {},
+    // v1.5.0-beta.1: Love + folder custom (pengelompokan di app saja)
+    folders: List<CollectionFolderEntity> = emptyList(),
+    folderMemberships: Map<Long, Set<String>> = emptyMap(),
+    favoriteItemKeys: Set<String> = emptySet(),
+    openFolderId: Long? = null,
+    onOpenFolder: (Long?) -> Unit = {},
+    onCreateFolder: (String) -> Unit = {},
+    onRenameFolder: (Long, String) -> Unit = { _, _ -> },
+    onDeleteFolder: (Long) -> Unit = {},
+    onAddSelectedToFolder: (Long, String) -> Unit = { _, _ -> },
+    onCreateFolderAndAddSelected: (String) -> Unit = {},
+    onAddItemToFolder: (BackupItemEntity, Long, String) -> Unit = { _, _, _ -> },
+    onCreateFolderAndAddItem: (BackupItemEntity, String) -> Unit = { _, _ -> },
+    onRemoveItemFromFolder: (BackupItemEntity) -> Unit = {},
+    onToggleFavorite: (BackupItemEntity) -> Unit = {},
     bottomContentPadding: Dp = 115.dp
 ) {
     val context = LocalContext.current
@@ -525,6 +553,19 @@ fun CollectionScreen(
     BackHandler(enabled = isMultiSelectMode) {
         onExitMultiSelect()
     }
+
+    val isFolderListVisible = selectedTab == CollectionTab.FOLDER && openFolderId == null
+    val openFolder = folders.firstOrNull { it.id == openFolderId }
+
+    BackHandler(enabled = !isMultiSelectMode && selectedTab == CollectionTab.FOLDER && openFolderId != null) {
+        onOpenFolder(null)
+    }
+
+    // Dialog Love/Folder
+    var showAddSelectedToFolder by remember { mutableStateOf(false) }
+    var addToFolderForItem by remember { mutableStateOf<BackupItemEntity?>(null) }
+    var folderNameDialog by remember { mutableStateOf<FolderNameDialogState?>(null) }
+    var folderPendingDelete by remember { mutableStateOf<CollectionFolderEntity?>(null) }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(true) }
@@ -652,6 +693,23 @@ fun CollectionScreen(
                         )
                     }
 
+                    IconButton(
+                        onClick = { showAddSelectedToFolder = true },
+                        enabled = selectedItemIds.isNotEmpty(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(glass.fieldSurface)
+                            .border(1.dp, glass.fieldBorder, RoundedCornerShape(14.dp))
+                            .testTag("btn_add_selected_to_folder")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CreateNewFolder,
+                            contentDescription = "Masukkan ke Folder",
+                            tint = if (selectedItemIds.isNotEmpty()) glass.accentCyan else glass.textSecondary
+                        )
+                    }
+
                     LiquidGlassButton(
                         text = if (selectedItemIds.isNotEmpty()) "Hapus (${selectedItemIds.size})" else "Hapus",
                         icon = Icons.Default.Delete,
@@ -678,7 +736,14 @@ fun CollectionScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${snapshot.displayedCount} item • Ketuk untuk lihat langsung",
+                        text = when {
+                            isFolderListVisible -> "${folders.size} folder • Album & playlist buatanmu"
+                            selectedTab == CollectionTab.FOLDER && openFolder != null ->
+                                "${snapshot.displayedCount} item di folder ${openFolder.name}"
+                            selectedTab == CollectionTab.LOVE ->
+                                "${snapshot.displayedCount} item bertanda Love"
+                            else -> "${snapshot.displayedCount} item • Ketuk untuk lihat langsung"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = glass.textSecondary,
                         maxLines = 1,
@@ -746,7 +811,11 @@ fun CollectionScreen(
                 .testTag("input_search_collection"),
             placeholder = {
                 Text(
-                    text = "Cari nama file, ekstensi, atau SHA-256...",
+                    text = if (isFolderListVisible) {
+                        "Cari nama folder..."
+                    } else {
+                        "Cari nama file, ekstensi, atau SHA-256..."
+                    },
                     color = glass.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -777,11 +846,13 @@ fun CollectionScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Category Tabs: Semua, Foto, Video, File, Musik
+        // Category Tabs: Semua, Foto, Video, File, Musik, Love, Folder.
+        // Baris dapat digeser kanan-kiri bila tab tidak muat di layar.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(rememberScrollState())
+                .testTag("collection_category_tabs"),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CollectionTab.entries.forEach { tab ->
@@ -796,6 +867,56 @@ fun CollectionScreen(
             }
         }
 
+        if (selectedTab == CollectionTab.FOLDER && openFolder != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(glass.dockSurface)
+                    .border(1.dp, glass.fieldBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag("collection_open_folder_bar"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { onOpenFolder(null) },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("btn_back_to_folder_list")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali ke Daftar Folder",
+                        tint = glass.accentCyan
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = glass.accentCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = openFolder.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = glass.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Putar musik dari sini, antreannya hanya isi folder ini",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
 
         // Indikator & Filter Status Backup:
@@ -803,7 +924,7 @@ fun CollectionScreen(
         // - Awan Centang Cyan: Hanya di Cloud (file lokal sudah tidak ada)
         // - Jam Oranye: Sedang proses
         // - Awan Biru: Belum di-backup
-        Row(
+        if (!isFolderListVisible) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
@@ -879,7 +1000,22 @@ fun CollectionScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (flattenedRows.isEmpty() && isPreparingInitialSnapshot && items.isNotEmpty()) {
+        if (isFolderListVisible) {
+            CollectionFolderList(
+                folders = folders,
+                folderMemberships = folderMemberships,
+                searchQuery = searchQuery,
+                bottomContentPadding = bottomContentPadding,
+                onOpenFolder = { folder -> onOpenFolder(folder.id) },
+                onCreateFolderClick = {
+                    folderNameDialog = FolderNameDialogState.Create
+                },
+                onRenameFolderClick = { folder ->
+                    folderNameDialog = FolderNameDialogState.Rename(folder)
+                },
+                onDeleteFolderClick = { folder -> folderPendingDelete = folder }
+            )
+        } else if (flattenedRows.isEmpty() && isPreparingInitialSnapshot && items.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -911,10 +1047,14 @@ fun CollectionScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = if (searchQuery.isNotBlank() || selectedStatusFilter != CollectionStatusFilter.ALL) {
-                                "Tidak Ada File yang Sesuai Filter"
-                            } else {
-                                "Belum Ada File di Kategori ${selectedTab.label}"
+                            text = when {
+                                searchQuery.isNotBlank() || selectedStatusFilter != CollectionStatusFilter.ALL ->
+                                    "Tidak Ada File yang Sesuai Filter"
+                                selectedTab == CollectionTab.LOVE ->
+                                    "Belum Ada File Bertanda Love"
+                                selectedTab == CollectionTab.FOLDER && openFolder != null ->
+                                    "Folder ${openFolder.name} Masih Kosong"
+                                else -> "Belum Ada File di Kategori ${selectedTab.label}"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             color = glass.textPrimary,
@@ -922,7 +1062,14 @@ fun CollectionScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Semua foto, video, dan file di perangkat akan tampil di sini dari terbaru hingga terlama lengkap dengan tanda status backup.",
+                            text = when (selectedTab) {
+                                CollectionTab.LOVE ->
+                                    "Ketuk tombol love di dekat tombol tutup saat melihat foto, video, atau musik, dan file itu akan terkumpul di sini."
+                                CollectionTab.FOLDER ->
+                                    "Gunakan Pilih Banyak File di Koleksi, lalu ketuk ikon folder di atas untuk memasukkan file ke folder ini. Satu file boleh masuk ke banyak folder."
+                                else ->
+                                    "Semua foto, video, dan file di perangkat akan tampil di sini dari terbaru hingga terlama lengkap dengan tanda status backup."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = glass.textSecondary,
                             textAlign = TextAlign.Center
@@ -1014,7 +1161,12 @@ fun CollectionScreen(
                                                             onBackupNowClick = onBackupNowClick,
                                                             onOpenExternalClick = onOpenExternalClick,
                                                             onViewDetailClick = onViewDetailClick,
-                                                            onDeleteClick = onDeleteClick
+                                                            onDeleteClick = onDeleteClick,
+                                                            isFavorite = collectionItemKey(cell.item) in favoriteItemKeys,
+                                                            isInOpenFolder = selectedTab == CollectionTab.FOLDER && openFolderId != null,
+                                                            onToggleFavorite = onToggleFavorite,
+                                                            onAddToFolderClick = { addToFolderForItem = it },
+                                                            onRemoveFromFolderClick = onRemoveItemFromFolder
                                                         )
                                                     }
                                                 }
@@ -1041,7 +1193,12 @@ fun CollectionScreen(
                                         onBackupNowClick = onBackupNowClick,
                                         onOpenExternalClick = onOpenExternalClick,
                                         onViewDetailClick = onViewDetailClick,
-                                        onDeleteClick = onDeleteClick
+                                        onDeleteClick = onDeleteClick,
+                                        isFavorite = collectionItemKey(row.cell.item) in favoriteItemKeys,
+                                        isInOpenFolder = selectedTab == CollectionTab.FOLDER && openFolderId != null,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onAddToFolderClick = { addToFolderForItem = it },
+                                        onRemoveFromFolderClick = onRemoveItemFromFolder
                                     )
                                 }
                             }
@@ -1070,6 +1227,94 @@ fun CollectionScreen(
             }
         }
     }
+        // --- Dialog Love/Folder ---
+        if (showAddSelectedToFolder) {
+            CollectionFolderPickerDialog(
+                title = "Masukkan ${selectedItemIds.size} File ke Folder",
+                folders = folders,
+                folderMemberships = folderMemberships,
+                onPickFolder = { folder ->
+                    showAddSelectedToFolder = false
+                    onAddSelectedToFolder(folder.id, folder.name)
+                },
+                onCreateFolderClick = {
+                    showAddSelectedToFolder = false
+                    folderNameDialog = FolderNameDialogState.CreateAndAddSelected
+                },
+                onDismiss = { showAddSelectedToFolder = false }
+            )
+        }
+
+        addToFolderForItem?.let { targetItem ->
+            CollectionFolderPickerDialog(
+                title = "Masukkan ke Folder",
+                folders = folders,
+                folderMemberships = folderMemberships,
+                onPickFolder = { folder ->
+                    addToFolderForItem = null
+                    onAddItemToFolder(targetItem, folder.id, folder.name)
+                },
+                onCreateFolderClick = {
+                    addToFolderForItem = null
+                    folderNameDialog = FolderNameDialogState.CreateAndAddItem(targetItem)
+                },
+                onDismiss = { addToFolderForItem = null }
+            )
+        }
+
+        folderNameDialog?.let { dialogState ->
+            CollectionFolderNameDialog(
+                title = when (dialogState) {
+                    is FolderNameDialogState.Rename -> "Ganti Nama Folder"
+                    else -> "Folder Baru"
+                },
+                initialName = (dialogState as? FolderNameDialogState.Rename)?.folder?.name ?: "",
+                confirmLabel = when (dialogState) {
+                    is FolderNameDialogState.Rename -> "Simpan"
+                    is FolderNameDialogState.Create -> "Buat Folder"
+                    else -> "Buat & Masukkan"
+                },
+                onConfirm = { name ->
+                    folderNameDialog = null
+                    when (dialogState) {
+                        is FolderNameDialogState.Create -> onCreateFolder(name)
+                        is FolderNameDialogState.Rename -> onRenameFolder(dialogState.folder.id, name)
+                        is FolderNameDialogState.CreateAndAddSelected -> onCreateFolderAndAddSelected(name)
+                        is FolderNameDialogState.CreateAndAddItem -> onCreateFolderAndAddItem(dialogState.item, name)
+                    }
+                },
+                onDismiss = { folderNameDialog = null }
+            )
+        }
+
+        folderPendingDelete?.let { folder ->
+            AlertDialog(
+                onDismissRequest = { folderPendingDelete = null },
+                title = { Text("Hapus Folder '${folder.name}'?") },
+                text = {
+                    Text(
+                        "Hanya foldernya yang dihapus. File di dalamnya tetap aman " +
+                            "di perangkat dan di backup Telegram."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            folderPendingDelete = null
+                            onDeleteFolder(folder.id)
+                        },
+                        modifier = Modifier.testTag("btn_confirm_delete_folder")
+                    ) {
+                        Text("Hapus Folder", color = glass.statusError)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { folderPendingDelete = null }) {
+                        Text("Batal")
+                    }
+                }
+            )
+        }
 }
 
 @Composable
@@ -1690,7 +1935,12 @@ private fun GalleryGridTile(
     onBackupNowClick: (BackupItemEntity) -> Unit,
     onOpenExternalClick: (BackupItemEntity) -> Unit,
     onViewDetailClick: (BackupItemEntity) -> Unit,
-    onDeleteClick: (BackupItemEntity) -> Unit
+    onDeleteClick: (BackupItemEntity) -> Unit,
+    isFavorite: Boolean = false,
+    isInOpenFolder: Boolean = false,
+    onToggleFavorite: (BackupItemEntity) -> Unit = {},
+    onAddToFolderClick: (BackupItemEntity) -> Unit = {},
+    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     val item = cell.item
@@ -1840,7 +2090,12 @@ private fun GalleryGridTile(
                                 onBackupNowClick = { onBackupNowClick(item) },
                                 onOpenExternalClick = { onOpenExternalClick(item) },
                                 onViewDetailClick = { onViewDetailClick(item) },
-                                onDeleteClick = { onDeleteClick(item) }
+                                onDeleteClick = { onDeleteClick(item) },
+                                isFavorite = isFavorite,
+                                isInOpenFolder = isInOpenFolder,
+                                onToggleFavoriteClick = { onToggleFavorite(item) },
+                                onAddToFolderClick = { onAddToFolderClick(item) },
+                                onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
                             )
                         }
                     }
@@ -1930,7 +2185,12 @@ private fun CollectionItemCard(
     onBackupNowClick: (BackupItemEntity) -> Unit,
     onOpenExternalClick: (BackupItemEntity) -> Unit,
     onViewDetailClick: (BackupItemEntity) -> Unit,
-    onDeleteClick: (BackupItemEntity) -> Unit
+    onDeleteClick: (BackupItemEntity) -> Unit,
+    isFavorite: Boolean = false,
+    isInOpenFolder: Boolean = false,
+    onToggleFavorite: (BackupItemEntity) -> Unit = {},
+    onAddToFolderClick: (BackupItemEntity) -> Unit = {},
+    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     val item = cell.item
@@ -2138,7 +2398,12 @@ private fun CollectionItemCard(
                                 onBackupNowClick = { onBackupNowClick(item) },
                                 onOpenExternalClick = { onOpenExternalClick(item) },
                                 onViewDetailClick = { onViewDetailClick(item) },
-                                onDeleteClick = { onDeleteClick(item) }
+                                onDeleteClick = { onDeleteClick(item) },
+                                isFavorite = isFavorite,
+                                isInOpenFolder = isInOpenFolder,
+                                onToggleFavoriteClick = { onToggleFavorite(item) },
+                                onAddToFolderClick = { onAddToFolderClick(item) },
+                                onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
                             )
                         }
                     }
@@ -2163,7 +2428,12 @@ private fun CollectionItemDropdownMenu(
     onBackupNowClick: () -> Unit,
     onOpenExternalClick: () -> Unit,
     onViewDetailClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    isFavorite: Boolean = false,
+    isInOpenFolder: Boolean = false,
+    onToggleFavoriteClick: () -> Unit = {},
+    onAddToFolderClick: () -> Unit = {},
+    onRemoveFromFolderClick: () -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     DropdownMenu(
@@ -2199,6 +2469,56 @@ private fun CollectionItemDropdownMenu(
             },
             modifier = Modifier.testTag("menu_open_${item.id}")
         )
+
+        DropdownMenuItem(
+            text = { Text(if (isFavorite) "Hapus dari Love" else "Tandai Love") },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = null,
+                    tint = Color(0xFFF472B6)
+                )
+            },
+            onClick = {
+                onDismiss()
+                onToggleFavoriteClick()
+            },
+            modifier = Modifier.testTag("menu_toggle_love_${item.id}")
+        )
+
+        DropdownMenuItem(
+            text = { Text("Masukkan ke Folder...") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.CreateNewFolder,
+                    contentDescription = null,
+                    tint = glass.accentCyan
+                )
+            },
+            onClick = {
+                onDismiss()
+                onAddToFolderClick()
+            },
+            modifier = Modifier.testTag("menu_add_to_folder_${item.id}")
+        )
+
+        if (isInOpenFolder) {
+            DropdownMenuItem(
+                text = { Text("Keluarkan dari Folder Ini") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = glass.statusWarning
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onRemoveFromFolderClick()
+                },
+                modifier = Modifier.testTag("menu_remove_from_folder_${item.id}")
+            )
+        }
 
         DropdownMenuItem(
             text = { Text("Pilih Banyak File") },
@@ -2310,4 +2630,371 @@ private fun CollectionItemDropdownMenu(
             modifier = Modifier.testTag("menu_delete_${item.id}")
         )
     }
+}
+
+// ---------------------------------------------------------------------------
+// v1.5.0-beta.1: Love + folder custom Koleksi
+// Folder hanya pengelompokan di dalam aplikasi (album/playlist): file asli
+// dan backup tidak berubah, satu file boleh masuk ke banyak folder.
+// ---------------------------------------------------------------------------
+
+private sealed class FolderNameDialogState {
+    data object Create : FolderNameDialogState()
+    data class Rename(val folder: CollectionFolderEntity) : FolderNameDialogState()
+    data object CreateAndAddSelected : FolderNameDialogState()
+    data class CreateAndAddItem(val item: BackupItemEntity) : FolderNameDialogState()
+}
+
+@Composable
+private fun CollectionFolderList(
+    folders: List<CollectionFolderEntity>,
+    folderMemberships: Map<Long, Set<String>>,
+    searchQuery: String,
+    bottomContentPadding: Dp,
+    onOpenFolder: (CollectionFolderEntity) -> Unit,
+    onCreateFolderClick: () -> Unit,
+    onRenameFolderClick: (CollectionFolderEntity) -> Unit,
+    onDeleteFolderClick: (CollectionFolderEntity) -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    val visibleFolders = if (searchQuery.isBlank()) {
+        folders
+    } else {
+        folders.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("collection_folder_list"),
+        contentPadding = PaddingValues(bottom = bottomContentPadding),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "create_folder") {
+            LiquidGlassCard(
+                onClick = onCreateFolderClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("btn_create_folder")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.CreateNewFolder,
+                        contentDescription = null,
+                        tint = glass.accentCyan,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Buat Folder Baru",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = glass.textPrimary
+                        )
+                        Text(
+                            text = "Album foto/video atau playlist musik, namanya bebas",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        if (visibleFolders.isEmpty()) {
+            item(key = "folder_empty") {
+                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = glass.accentCyan,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "Belum Ada Folder"
+                            } else {
+                                "Tidak Ada Folder yang Cocok"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = glass.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Buat folder untuk merapikan foto, video, dan musik. " +
+                                "Isi folder lewat Pilih Banyak File, lalu ketuk ikon folder di atas. " +
+                                "Satu file boleh masuk ke banyak folder, dan file aslinya tidak dipindah.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = glass.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        items(
+            items = visibleFolders,
+            key = { folder -> "folder_${folder.id}" }
+        ) { folder ->
+            var menuExpanded by remember(folder.id) { mutableStateOf(false) }
+            val itemCount = folderMemberships[folder.id]?.size ?: 0
+            LiquidGlassCard(
+                onClick = { onOpenFolder(folder) },
+                onLongClick = { menuExpanded = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("collection_folder_${folder.id}")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = glass.accentCyan,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = folder.name,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = glass.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$itemCount item",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("btn_folder_menu_${folder.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Opsi Folder ${folder.name}",
+                                tint = glass.textPrimary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Buka Folder") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        tint = glass.accentCyan
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenFolder(folder)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ganti Nama") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        tint = glass.accentCyan
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRenameFolderClick(folder)
+                                },
+                                modifier = Modifier.testTag("menu_rename_folder_${folder.id}")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Hapus Folder...",
+                                        color = glass.statusError,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = glass.statusError
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteFolderClick(folder)
+                                },
+                                modifier = Modifier.testTag("menu_delete_folder_${folder.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionFolderPickerDialog(
+    title: String,
+    folders: List<CollectionFolderEntity>,
+    folderMemberships: Map<Long, Set<String>>,
+    onPickFolder: (CollectionFolderEntity) -> Unit,
+    onCreateFolderClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("folder_picker_list")
+            ) {
+                if (folders.isEmpty()) {
+                    Text(
+                        text = "Belum ada folder. Buat folder baru di bawah, file langsung masuk ke dalamnya.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = glass.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                folders.forEach { folder ->
+                    val itemCount = folderMemberships[folder.id]?.size ?: 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onPickFolder(folder) }
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .testTag("folder_picker_${folder.id}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = glass.accentCyan,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.name,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = glass.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$itemCount item",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textSecondary
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onCreateFolderClick() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("folder_picker_create_new"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CreateNewFolder,
+                        contentDescription = null,
+                        tint = glass.accentCyan,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Buat Folder Baru...",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = glass.accentCyan
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+@Composable
+private fun CollectionFolderNameDialog(
+    title: String,
+    initialName: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    val cleanName = name.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(60) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_folder_name"),
+                placeholder = {
+                    Text(
+                        text = "Nama folder, misalnya: Liburan",
+                        color = glass.textSecondary
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = glass.accentCyan,
+                    unfocusedBorderColor = glass.fieldBorder,
+                    focusedContainerColor = glass.fieldSurface,
+                    unfocusedContainerColor = glass.fieldSurface,
+                    focusedTextColor = glass.textPrimary,
+                    unfocusedTextColor = glass.textPrimary,
+                    cursorColor = glass.accentCyan
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (cleanName.isNotBlank()) onConfirm(cleanName) },
+                enabled = cleanName.isNotBlank(),
+                modifier = Modifier.testTag("btn_confirm_folder_name")
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
 }
