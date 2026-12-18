@@ -24,6 +24,8 @@ import com.example.data.db.MonitoredFolderEntity
 import com.example.data.db.TransferCanonicalStatus
 import com.example.data.db.canonicalTransferStatus
 import com.example.data.db.collectionBadgeState
+import com.example.data.db.distinctForActivity
+import com.example.data.db.isQueuedBackupWork
 import com.example.data.prefs.AutoClearCacheInterval
 import com.example.data.prefs.BackupSettingsState
 import com.example.data.prefs.NetworkPolicyMode
@@ -3035,6 +3037,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     .filter {
                         it.id !in activeIds &&
                             it.id !in deadIds &&
+                            it.status != com.example.data.db.JobStatus.FAILED_RETRYABLE.name &&
                             it.canonicalTransferStatus == TransferCanonicalStatus.FAILED
                     }
                     .map { "${it.id}@${it.updatedAt}" }
@@ -3059,6 +3062,18 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (item.id in activeTransfersMap.value.keys) {
                 postMessage("Transfer '${item.displayName}' masih berjalan.")
+                return@launch
+            }
+            // Item yang masih dihitung antrean tidak boleh disembunyikan
+            // dari Aktivitas; itu menciptakan antrean hantu yang terhitung
+            // di Beranda/badge/status pemantauan tanpa bisa diaksi.
+            // Batalkan atau ulangi itemnya dari Aktivitas.
+            if (item.isQueuedBackupWork) {
+                postMessage("Item '${item.displayName}' masih dalam antrean.")
+                return@launch
+            }
+            if (item.status == com.example.data.db.JobStatus.FAILED_RETRYABLE.name) {
+                postMessage("Item '${item.displayName}' masih bisa diulang.")
                 return@launch
             }
             val isDeadWithoutBackup = item.backedUpAt == null && item.status in setOf(
@@ -4243,24 +4258,27 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             com.example.data.db.JobStatus.PARTIAL.name,
             com.example.data.db.JobStatus.PAUSED.name,
             com.example.data.db.JobStatus.VERIFYING.name,
-            com.example.data.db.JobStatus.RESTORING.name
+            com.example.data.db.JobStatus.RESTORING.name,
+            // RETRY_WAIT dihitung antrean oleh observeQueuedCount, jadi
+            // tidak boleh diperlakukan riwayat yang bisa dibersihkan /
+            // di-dismiss: itu membuat "1 Antre" hantu tanpa item terlihat
+            // di Aktivitas. Ia tetap tampil di Antrean Menunggu sampai
+            // jadwalnya jalan, diulang manual, atau dibatalkan.
+            com.example.data.db.JobStatus.RETRY_WAIT.name,
+            // FAILED_RETRYABLE memang bukan antrean, tetapi bukan
+            // riwayat juga: ia dipulihkan berkala dan tombol ulangnya
+            // harus tetap terjangkau. Membersihkan/menyembunyikannya
+            // sebagai riwayat membuat pekerjaan yang masih bisa
+            // berjalan hilang dari Aktivitas tanpa cara mengaksi.
+            com.example.data.db.JobStatus.FAILED_RETRYABLE.name
         )
 
         private fun isTerminalOrHistoryActivityItem(item: BackupItemEntity): Boolean {
             if (item.status in ACTIVITY_ALWAYS_VISIBLE_STATUSES) return false
-            if (item.status == com.example.data.db.JobStatus.RETRY_WAIT.name) {
-                if (item.lastError?.contains("dijeda", ignoreCase = true) == true ||
-                    item.lastError?.contains("dimatikan", ignoreCase = true) == true
-                ) {
-                    return false
-                }
-                return item.retryCount > 0 || !item.lastError.isNullOrBlank()
-            }
             return item.status in setOf(
                 com.example.data.db.JobStatus.COMPLETED.name,
                 com.example.data.db.JobStatus.RESTORED.name,
                 com.example.data.db.JobStatus.FAILED.name,
-                com.example.data.db.JobStatus.FAILED_RETRYABLE.name,
                 com.example.data.db.JobStatus.FAILED_PERMANENT.name,
                 com.example.data.db.JobStatus.CANCELED.name
             )
@@ -4273,17 +4291,47 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             dismissedItemKeys: Set<String> = emptySet(),
             maxRecentCompleted: Int = MAX_RECENT_COMPLETED_ACTIVITY_ITEMS
         ): List<BackupItemEntity> {
-            val deduplicated = items.distinctBy { item ->
-                if (item.allowDuplicateOverride) {
-                    item.id
-                } else if (item.sha256.isNotBlank() && item.sizeBytes > 0L) {
-                    "${item.sha256}:${item.sizeBytes}"
-                } else if (item.sourceUri.isNotBlank()) {
-                    item.sourceUri
-                } else {
-                    item.id
+            // Cermin persis pengecualian observeQueuedCount: baris antrean
+            // normal yang kontennya (hash+ukuran) atau URI+ukurannya sudah
+            // COMPLETED/RESTORED/RESTORING adalah duplikat basi, bukan
+            // antrean. Ia tidak dihitung Beranda dan tidak boleh tampil
+            // sebagai Antrean Menunggu di Aktivitas (baris selesainya yang
+            // tampil; baris basi dibersihkan deduplicateQueueItemsIfNeeded).
+            // Sebaliknya baris antrean yang TIDAK memenuhi pengecualian ini
+            // (mis. ukuran berubah / hash belum terisi) tetap dihitung dan
+            // wajib terlihat: kunci distinctForActivity tidak membiarkannya
+            // tertutup baris selesai ber-URI sama.
+            val completedAnchors = items.filter { item ->
+                item.status == com.example.data.db.JobStatus.COMPLETED.name ||
+                    item.status == com.example.data.db.JobStatus.RESTORED.name ||
+                    item.status == com.example.data.db.JobStatus.RESTORING.name
+            }
+            val anchorsByHashSize = completedAnchors
+                .filter { it.sha256.isNotBlank() }
+                .groupBy { "${it.sha256}:${it.sizeBytes}" }
+            val anchorsBySourceUri = completedAnchors
+                .filter { it.sourceUri.isNotBlank() }
+                .groupBy { it.sourceUri }
+            val withoutStaleQueueDuplicates = if (completedAnchors.isEmpty()) {
+                items
+            } else {
+                items.filterNot { item ->
+                    item.isQueuedBackupWork && !item.allowDuplicateOverride && (
+                        (item.sha256.isNotBlank() &&
+                            anchorsByHashSize["${item.sha256}:${item.sizeBytes}"]
+                                .orEmpty().any { it.id != item.id }) ||
+                            (item.sourceUri.isNotBlank() &&
+                                anchorsBySourceUri[item.sourceUri].orEmpty().any { anchor ->
+                                    anchor.id != item.id &&
+                                        anchor.sizeBytes == item.sizeBytes &&
+                                        (item.sha256.isBlank() || anchor.sha256.isBlank() ||
+                                            anchor.sha256 == item.sha256)
+                                })
+                        )
                 }
             }
+
+            val deduplicated = withoutStaleQueueDuplicates.distinctForActivity()
 
             val nonCompleted = ArrayList<BackupItemEntity>()
             val completedHistory = ArrayList<BackupItemEntity>()
