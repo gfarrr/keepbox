@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 /** Info rilis stabil yang lebih baru, siap ditampilkan sebagai popup. */
 data class AvailableUpdate(
     val version: AppVersion,
-    /** Catatan rilis dari body GitHub, sudah dipotong agar popup tidak raksasa. */
+    /** Catatan rilis lengkap dari body GitHub; area popup yang di-scroll, bukan teksnya yang dipotong. */
     val releaseNotes: String,
     /** URL unduhan APK langsung bila ada aset .apk, selain itu halaman rilis. */
     val downloadUrl: String,
@@ -60,7 +60,10 @@ object UpdateChecker {
     private const val SUCCESS_THROTTLE_MS = 24L * 60 * 60 * 1000
     private const val FAILURE_THROTTLE_MS = 60L * 60 * 1000
     private const val DOWNLOAD_SNOOZE_MS = 24L * 60 * 60 * 1000
-    private const val MAX_NOTES_CHARS = 700
+    // Batas pengaman sangat longgar saja: catatan rilis harus tampil LENGKAP
+    // dan dapat di-scroll di popup. Batas lama 700 karakter membuat popup
+    // hanya menampilkan cuplikan yang muat tanpa scroll, sisanya hilang.
+    private const val MAX_NOTES_CHARS = 20_000
 
     private object Keys {
         val NEXT_CHECK_AT = longPreferencesKey("next_check_at")
