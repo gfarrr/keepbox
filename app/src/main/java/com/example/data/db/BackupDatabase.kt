@@ -137,7 +137,15 @@ interface BackupDao {
     @Query("SELECT * FROM backup_items WHERE status IN ('NOT_BACKED_UP', 'DISCOVERED', 'WAITING', 'QUEUED', 'UPLOADING', 'VERIFYING', 'PARTIAL', 'PAUSED', 'RETRY_WAIT', 'WAITING_NETWORK', 'FAILED_RETRYABLE') ORDER BY CASE WHEN status IN ('PARTIAL', 'UPLOADING', 'VERIFYING') THEN 0 ELSE 1 END, createdAt DESC, id DESC")
     suspend fun getPendingItemsForWorker(): List<BackupItemEntity>
 
-    @Query("SELECT COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 || ':' || sizeBytes ELSE sourceUri END) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")
+    // Kunci DISTINCT selaras activityDistinctKey di BackupEntities:
+    // duplikat manual per baris (tampil per baris juga di Aktivitas),
+    // baris normal per hash+ukuran / sourceUri, dan baris tanpa hash
+    // maupun URI per baris — kunci '' akan menggabungkan baris-baris
+    // berbeda jadi satu hitungan padahal tampil terpisah. TRIM agar
+    // hash/URI berisi spasi saja diperlakukan kosong seperti isBlank
+    // di sisi Kotlin, dan prefix cabang mencegah kunci hash/URI/id
+    // saling bertabrakan.
+    @Query("SELECT COUNT(DISTINCT CASE WHEN allowDuplicateOverride = 1 THEN 'id:' || id WHEN TRIM(sha256) != '' THEN 'hash:' || sha256 || ':' || sizeBytes WHEN TRIM(sourceUri) != '' THEN 'uri:' || sourceUri ELSE 'id:' || id END) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")
     fun observeCompletedCount(): Flow<Int>
 
     @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")
@@ -152,12 +160,14 @@ interface BackupDao {
      * normal yang kontennya (hash+ukuran) atau URI-nya sudah COMPLETED juga
      * bukan antrean: itu duplikat basi yang tertutup baris selesai di
      * Aktivitas, dan dibersihkan nyata oleh deduplicateQueueItemsIfNeeded.
-     * Duplikat manual (allowDuplicateOverride) tetap dihitung karena memang
-     * sengaja diantrekan pengguna.
+     * Duplikat manual (allowDuplicateOverride) tetap dihitung per baris
+     * karena memang sengaja diantrekan pengguna dan tampil per baris di
+     * Aktivitas. Daftar status di sini harus sama persis dengan
+     * QUEUED_BACKUP_STATUSES di BackupEntities.
      */
     @Query(
         """
-        SELECT COUNT(DISTINCT CASE WHEN pending.sha256 != '' THEN pending.sha256 || ':' || pending.sizeBytes ELSE pending.sourceUri END)
+        SELECT COUNT(DISTINCT CASE WHEN pending.allowDuplicateOverride = 1 THEN 'id:' || pending.id WHEN TRIM(pending.sha256) != '' THEN 'hash:' || pending.sha256 || ':' || pending.sizeBytes WHEN TRIM(pending.sourceUri) != '' THEN 'uri:' || pending.sourceUri ELSE 'id:' || pending.id END)
         FROM backup_items AS pending
         WHERE pending.status IN (
             'NOT_BACKED_UP', 'DISCOVERED', 'WAITING', 'QUEUED',
@@ -170,11 +180,11 @@ interface BackupDao {
                 WHERE done.id != pending.id
                   AND done.status IN ('COMPLETED', 'RESTORED', 'RESTORING')
                   AND (
-                      (pending.sha256 != '' AND done.sha256 = pending.sha256 AND done.sizeBytes = pending.sizeBytes)
+                      (TRIM(pending.sha256) != '' AND done.sha256 = pending.sha256 AND done.sizeBytes = pending.sizeBytes)
                       OR (
-                          pending.sourceUri != '' AND done.sourceUri = pending.sourceUri
+                          TRIM(pending.sourceUri) != '' AND done.sourceUri = pending.sourceUri
                           AND done.sizeBytes = pending.sizeBytes
-                          AND (pending.sha256 = '' OR done.sha256 = '' OR done.sha256 = pending.sha256)
+                          AND (TRIM(pending.sha256) = '' OR TRIM(done.sha256) = '' OR done.sha256 = pending.sha256)
                       )
                   )
             )
@@ -183,7 +193,7 @@ interface BackupDao {
     )
     fun observeQueuedCount(): Flow<Int>
 
-    @Query("SELECT COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 || ':' || sizeBytes ELSE sourceUri END) FROM backup_items WHERE status IN ('UPLOADING', 'VERIFYING', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING')")
+    @Query("SELECT COUNT(DISTINCT CASE WHEN allowDuplicateOverride = 1 THEN 'id:' || id WHEN TRIM(sha256) != '' THEN 'hash:' || sha256 || ':' || sizeBytes WHEN TRIM(sourceUri) != '' THEN 'uri:' || sourceUri ELSE 'id:' || id END) FROM backup_items WHERE status IN ('UPLOADING', 'VERIFYING', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING')")
     fun observeActiveCount(): Flow<Int>
 
     @Query("SELECT MAX(backedUpAt) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")

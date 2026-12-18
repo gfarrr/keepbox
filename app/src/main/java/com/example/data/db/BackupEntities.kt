@@ -88,12 +88,20 @@ val BackupItemEntity.canonicalTransferStatus: TransferCanonicalStatus
         JobStatus.FAILED_PERMANENT.name,
         JobStatus.CANCELED.name -> TransferCanonicalStatus.FAILED
         JobStatus.RETRY_WAIT.name -> {
+            // RETRY_WAIT adalah antrean terjadwal, bukan kegagalan:
+            // observeQueuedCount menghitungnya sebagai "Antre" di Beranda,
+            // badge Aktivitas, dan status pemantauan QUEUE_PENDING.
+            // Memetakannya ke FAILED (retryCount > 0 / ada lastError, yang
+            // hampir selalu benar) membuatnya hilang dari tab Antrean
+            // Menunggu, tampil sebagai Gagal, dan bisa di-dismiss /
+            // dibersihkan sebagai riwayat padahal masih dihitung antrean
+            // di semua layar lain — antrean hantu "1 menunggu" tanpa item
+            // yang terlihat/teraksi di Aktivitas. Keadaan gagal yang
+            // sebenarnya adalah FAILED_RETRYABLE / FAILED_PERMANENT.
             if (lastError?.contains("dijeda", ignoreCase = true) == true ||
                 lastError?.contains("dimatikan", ignoreCase = true) == true
             ) {
                 TransferCanonicalStatus.PAUSED
-            } else if (retryCount > 0 || !lastError.isNullOrBlank()) {
-                TransferCanonicalStatus.FAILED
             } else {
                 TransferCanonicalStatus.WAITING
             }
@@ -121,6 +129,103 @@ val BackupItemEntity.transferOperationType: TransferOperationType
         JobStatus.DOWNLOADING.name -> TransferOperationType.DOWNLOAD
         else -> TransferOperationType.UPLOAD
     }
+
+/**
+ * Status yang dihitung sebagai antrean menunggu. Daftar ini harus sama
+ * persis dengan klausa status observeQueuedCount di BackupDatabase:
+ * Beranda, badge Aktivitas, status pemantauan, dan tab Antrean Menunggu
+ * semuanya membaca definisi yang sama, jadi tidak ada item yang terhitung
+ * di satu layar tetapi hilang/berbeda kategori di layar lain.
+ */
+val QUEUED_BACKUP_STATUSES: Set<String> = setOf(
+    JobStatus.NOT_BACKED_UP.name,
+    JobStatus.DISCOVERED.name,
+    JobStatus.WAITING.name,
+    JobStatus.QUEUED.name,
+    JobStatus.WAITING_NETWORK.name,
+    JobStatus.PARTIAL.name,
+    JobStatus.PAUSED.name,
+    JobStatus.RETRY_WAIT.name
+)
+
+val BackupItemEntity.isQueuedBackupWork: Boolean
+    get() = status in QUEUED_BACKUP_STATUSES
+
+/**
+ * Kunci dedup tampilan Aktivitas, selaras dengan kunci COUNT DISTINCT
+ * observeQueuedCount / observeActiveCount / observeCompletedCount:
+ * duplikat manual per baris (id), konten ber-hash per hash+ukuran, dan
+ * sisanya per sourceUri. Kelas status (selesai/aktif/menunggu/gagal,
+ * sama dengan kategori hitungan Beranda/badge/pill Aktivitas) ikut pada
+ * kunci hash maupun URI: tanpa itu baris berkonten sama beda kategori
+ * saling menutupi — FAILED_RETRYABLE kehilangan tombol ulangnya di
+ * balik baris QUEUED, UPLOADING terhitung "Aktif" tetapi hilang di
+ * balik baris COMPLETED, dan QUEUED+UPLOADING terhitung dua di badge
+ * tetapi tampil satu. Duplikat antrean basi terhadap baris selesai
+ * tetap disaring filterItemsForTransferActivity sebelum dedup ini,
+ * selaras pengecualian observeQueuedCount.
+ */
+val BackupItemEntity.activityDistinctKey: String
+    get() {
+        if (allowDuplicateOverride) return "id:$id"
+        val statusClass = when (status) {
+            JobStatus.COMPLETED.name,
+            JobStatus.RESTORED.name -> "done"
+            JobStatus.UPLOADING.name,
+            JobStatus.VERIFYING.name,
+            JobStatus.DOWNLOADING.name,
+            JobStatus.ASSEMBLING.name,
+            JobStatus.RESTORING.name -> "active"
+            JobStatus.FAILED.name,
+            JobStatus.FAILED_RETRYABLE.name,
+            JobStatus.FAILED_PERMANENT.name,
+            JobStatus.CANCELED.name -> "failed"
+            else -> "waiting"
+        }
+        return when {
+            sha256.isNotBlank() -> "hash:$sha256:$sizeBytes:$statusClass"
+            sourceUri.isNotBlank() -> "uri:$sourceUri:$statusClass"
+            else -> "id:$id"
+        }
+    }
+
+private fun BackupItemEntity.activityRepresentativeRank(): Int = when (status) {
+    JobStatus.COMPLETED.name,
+    JobStatus.RESTORED.name,
+    JobStatus.RESTORING.name -> 4
+    JobStatus.UPLOADING.name,
+    JobStatus.VERIFYING.name,
+    JobStatus.DOWNLOADING.name,
+    JobStatus.ASSEMBLING.name -> 3
+    in QUEUED_BACKUP_STATUSES -> 2
+    JobStatus.FAILED_RETRYABLE.name,
+    JobStatus.FAILED_PERMANENT.name,
+    JobStatus.FAILED.name,
+    JobStatus.CANCELED.name -> 1
+    else -> 0
+}
+
+/**
+ * Satu wakil per [activityDistinctKey] untuk daftar Aktivitas. Kunci
+ * sudah memisahkan kelas status, jadi wakil hanya dipilih di antara
+ * baris sekategori berkonten sama (mis. RESTORING di atas UPLOADING
+ * untuk kelas aktif) berdasar peringkat status, bukan sekadar baris
+ * pertama. Urutan kemunculan pertama tiap kunci dipertahankan.
+ */
+fun List<BackupItemEntity>.distinctForActivity(): List<BackupItemEntity> {
+    if (size <= 1) return this
+    val representativeByKey = LinkedHashMap<String, BackupItemEntity>()
+    for (item in this) {
+        val key = item.activityDistinctKey
+        val current = representativeByKey[key]
+        if (current == null ||
+            item.activityRepresentativeRank() > current.activityRepresentativeRank()
+        ) {
+            representativeByKey[key] = item
+        }
+    }
+    return representativeByKey.values.toList()
+}
 
 /**
  * Status visual item pada halaman Koleksi Galeri:
