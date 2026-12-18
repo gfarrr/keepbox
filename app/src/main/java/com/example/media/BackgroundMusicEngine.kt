@@ -116,6 +116,22 @@ internal fun isPrematureAudioEnd(positionMs: Long, saneDurationMs: Long, buffere
         bufferedPositionMs <= positionMs + 1_500L
 
 /**
+ * Clock bisu file lawas/rusak: isi file sebenarnya sudah habis
+ * (mis. frame MP3 terakhir di ~83 detik) tetapi header mengklaim
+ * durasi jauh lebih panjang, sehingga ExoPlayer tidak pernah
+ * STATE_ENDED dan tidak melempar error — posisi terus maju dalam
+ * diam melewati data terbuffer terakhir. Posisi yang sudah jauh
+ * melewati bufferedPosition saat benar-benar bermain adalah bukti
+ * tidak ada lagi audio yang dirender, apa pun durasi header-nya.
+ * Intro pelan yang sehat tidak terpengaruh karena data terbuffer
+ * selalu berada di depan posisi.
+ */
+internal fun isPositionBeyondBufferedData(positionMs: Long, bufferedPositionMs: Long): Boolean =
+    positionMs > 5_000L &&
+        bufferedPositionMs > 0L &&
+        positionMs > bufferedPositionMs + 3_000L
+
+/**
  * Mesin pemutar musik persisten milik ServiceLocator + MediaSessionService.
  * Bertahan saat dialog pratinjau ditutup, aplikasi ditutup/diswipe, dan saat layar dimatikan,
  * mendukung mode acak (shuffle), auto-advance antrean, sinkronisasi durasi FLAC/progresif,
@@ -177,6 +193,18 @@ class BackgroundMusicEngine(
 
     @Volatile
     private var stallHandledGeneration: Long = -1L
+
+    @Volatile
+    private var silentOverrunSinceElapsedMs: Long = 0L
+
+    @Volatile
+    private var silentOverrunBufferedMs: Long = -1L
+
+    @Volatile
+    private var cachedLocalFileUri: String = ""
+
+    @Volatile
+    private var cachedLocalFileBytes: Long = 0L
 
     private val playGeneration = AtomicLong(0L)
     private val navScanToken = AtomicLong(0L)
@@ -924,6 +952,8 @@ class BackgroundMusicEngine(
         lastProgressPositionMs = -1L
         lastProgressAtElapsedMs = 0L
         stallHandledGeneration = -1L
+        silentOverrunSinceElapsedMs = 0L
+        silentOverrunBufferedMs = -1L
         currentGenDesiredPlayWhenReady = autoPlay
         currentStreamItemId = item.id
 
@@ -1433,8 +1463,28 @@ class BackgroundMusicEngine(
             player.duration.coerceAtLeast(0L),
             _previewStateFlow.value?.audioDurationMs ?: 0L
         ).takeIf { it > 0L } ?: _musicState.value.durationMs
-        val sizeBytes = _musicState.value.activeItem?.sizeBytes ?: 0L
+        val declaredBytes = _musicState.value.activeItem?.sizeBytes ?: 0L
+        // Ukuran di database bisa ukuran file utuh sebelum terpotong;
+        // ukuran berkas lokal sebenarnya yang menentukan isi nyata.
+        val localBytes = actualLocalFileBytes()
+        val sizeBytes = when {
+            declaredBytes > 0L && localBytes > 0L -> minOf(declaredBytes, localBytes)
+            localBytes > 0L -> localBytes
+            else -> declaredBytes
+        }
         return saneAudioDurationMs(reported, sizeBytes, playerAudioBitrateBps(player))
+    }
+
+    private fun actualLocalFileBytes(): Long {
+        val uri = _previewStateFlow.value?.mediaUri ?: return 0L
+        if (uri.scheme != "file") return 0L
+        val key = uri.toString()
+        if (key == cachedLocalFileUri) return cachedLocalFileBytes
+        val bytes = runCatching { uri.path?.let { File(it).length() } ?: 0L }
+            .getOrDefault(0L)
+        cachedLocalFileUri = key
+        cachedLocalFileBytes = bytes
+        return bytes
     }
 
     private fun syncStateFromExoPlayer(player: ExoPlayer) {
@@ -1518,6 +1568,29 @@ class BackgroundMusicEngine(
             lastProgressAtElapsedMs = nowElapsed
         }
 
+        // Clock bisu: posisi maju melewati data terbuffer terakhir
+        // tanpa error/STATE_ENDED. Hanya dihitung saat benar-benar
+        // bermain (STATE_READY + isPlaying, bukan jeda/buffering/
+        // tertekan fokus audio) dan harus bertahan sesaat dengan
+        // buffered yang tidak ikut maju, agar seek/streaming sehat
+        // yang buffernya sedang mengejar tidak ikut terpotong.
+        val silentOverrun = state == Player.STATE_READY &&
+            player.isPlaying &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            isPositionBeyondBufferedData(positionMs, bufferedMs)
+        if (!silentOverrun) {
+            silentOverrunSinceElapsedMs = 0L
+            silentOverrunBufferedMs = -1L
+        } else if (silentOverrunSinceElapsedMs == 0L ||
+            bufferedMs > silentOverrunBufferedMs + 500L
+        ) {
+            silentOverrunSinceElapsedMs = nowElapsed
+            silentOverrunBufferedMs = bufferedMs
+        }
+        val silentClock = silentOverrun &&
+            silentOverrunSinceElapsedMs > 0L &&
+            nowElapsed - silentOverrunSinceElapsedMs >= SILENT_OVERRUN_TIMEOUT_MS
+
         val prematureEnd = isPrematureAudioEnd(positionMs, saneDurationMs, bufferedMs)
         val previewCompleted = _previewStateFlow.value?.isCompleted == true
         val stalled = previewCompleted &&
@@ -1525,7 +1598,7 @@ class BackgroundMusicEngine(
             bufferedMs <= positionMs + 1_500L &&
             lastProgressAtElapsedMs > 0L &&
             nowElapsed - lastProgressAtElapsedMs >= STALL_TIMEOUT_MS
-        if (!prematureEnd && !stalled) return false
+        if (!prematureEnd && !stalled && !silentClock) return false
         if (stallHandledGeneration == gen) return true
         stallHandledGeneration = gen
         onTrackPlaybackEnded(gen)
@@ -1776,5 +1849,6 @@ class BackgroundMusicEngine(
         const val NOTIFICATION_HEARTBEAT_MS = 5_000L
         const val MAX_CONSECUTIVE_ERROR_SKIPS = 10
         const val STALL_TIMEOUT_MS = 10_000L
+        const val SILENT_OVERRUN_TIMEOUT_MS = 2_500L
     }
 }
