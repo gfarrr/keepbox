@@ -439,6 +439,50 @@ interface BackupDao {
     @Query("DELETE FROM notification_dedup")
     suspend fun clearNotificationDedup()
 
+    // v1.5.0-beta.1: Love + folder custom Koleksi (pengelompokan di app saja)
+    @Query("SELECT * FROM collection_folders ORDER BY name COLLATE NOCASE ASC, id ASC")
+    fun observeCollectionFolders(): Flow<List<CollectionFolderEntity>>
+
+    @Query("SELECT * FROM collection_folder_items ORDER BY addedAt ASC")
+    fun observeCollectionFolderItems(): Flow<List<CollectionFolderItemEntity>>
+
+    @Query("SELECT * FROM collection_favorites ORDER BY addedAt DESC")
+    fun observeCollectionFavorites(): Flow<List<CollectionFavoriteEntity>>
+
+    @Insert
+    suspend fun insertCollectionFolder(folder: CollectionFolderEntity): Long
+
+    @Query("UPDATE collection_folders SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renameCollectionFolder(id: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM collection_folders WHERE id = :id")
+    suspend fun deleteCollectionFolderRow(id: Long)
+
+    @Query("DELETE FROM collection_folder_items WHERE folderId = :folderId")
+    suspend fun deleteCollectionFolderItems(folderId: Long)
+
+    /** Menghapus folder saja; file asli dan backup tidak disentuh. */
+    @Transaction
+    suspend fun deleteCollectionFolder(folderId: Long) {
+        deleteCollectionFolderItems(folderId)
+        deleteCollectionFolderRow(folderId)
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionFolderItems(items: List<CollectionFolderItemEntity>)
+
+    @Query("DELETE FROM collection_folder_items WHERE folderId = :folderId AND itemKey = :itemKey")
+    suspend fun deleteCollectionFolderItem(folderId: Long, itemKey: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM collection_favorites WHERE itemKey = :itemKey)")
+    suspend fun isCollectionFavorite(itemKey: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionFavorite(favorite: CollectionFavoriteEntity)
+
+    @Query("DELETE FROM collection_favorites WHERE itemKey = :itemKey")
+    suspend fun deleteCollectionFavorite(itemKey: String)
+
 }
 
 @Database(
@@ -450,9 +494,12 @@ interface BackupDao {
         ActivityLogEntity::class,
         SystemDiagnosticEntity::class,
         QueuedNotificationEntity::class,
-        NotificationDedupEntity::class
+        NotificationDedupEntity::class,
+        CollectionFolderEntity::class,
+        CollectionFolderItemEntity::class,
+        CollectionFavoriteEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class BackupDatabase : RoomDatabase() {
@@ -609,6 +656,50 @@ abstract class BackupDatabase : RoomDatabase() {
         }
 
         /**
+         * v1.5.0-beta.1: tabel Love + folder custom Koleksi. Sama seperti
+         * migrasi 3->4 dan 4->5, enam indeks runtime yang tidak dikenal
+         * skema entitas dibuang SEBELUM Room memvalidasi hasil migrasi dan
+         * marker direset agar onOpen membuatnya ulang setelah validasi.
+         * SQL di bawah harus persis sama dengan skema yang dihasilkan Room
+         * dari entitas di CollectionGroups.kt.
+         */
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `collection_folders` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `collection_folder_items` " +
+                        "(`folderId` INTEGER NOT NULL, `itemKey` TEXT NOT NULL, " +
+                        "`addedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`folderId`, `itemKey`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_collection_folder_items_itemKey` " +
+                        "ON `collection_folder_items` (`itemKey`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `collection_favorites` " +
+                        "(`itemKey` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`itemKey`))"
+                )
+            }
+        }
+
+        /**
          * Membuat indeks runtime setelah Room selesai memvalidasi skema.
          * Marker persisten membuat enam CREATE INDEX hanya berjalan sekali,
          * bukan di setiap open. Migrasi 3->4 mereset marker karena indeks
@@ -645,7 +736,7 @@ abstract class BackupDatabase : RoomDatabase() {
                     "telegram_auto_backup.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .addCallback(runtimeIndexCallback)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
