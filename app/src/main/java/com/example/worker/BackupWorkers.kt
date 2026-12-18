@@ -1671,7 +1671,7 @@ object SystemDiagnosticTracker {
         }.getOrNull()
 
         sb.appendLine("========================================================")
-        sb.appendLine("TELEGRAM AUTO BACKUP — STAGE 1 FORENSIC DIAGNOSTIC REPORT")
+        sb.appendLine("KEEPBOX — STAGE 1 FORENSIC DIAGNOSTIC REPORT")
         sb.appendLine("========================================================")
         sb.appendLine("Generated At     : ${dateFormat.format(java.util.Date(now))} ($now)")
         sb.appendLine("Device           : ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
@@ -3174,8 +3174,8 @@ class BackupForegroundService : Service() {
         const val RECOVERY_NOTIFICATION_ID = 4112
         const val TRANSIENT_RECOVERY_TIMEOUT_MS = 8_000L
         const val ROUTINE_RECOVERY_NOTIFY_COOLDOWN_MS = 10 * 60_000L
-        const val STANDBY_NOTIFICATION_TITLE = "Telegram Auto Backup Siaga"
-        const val STANDBY_NOTIFICATION_CONTENT = "Telegram Auto Backup siaga memantau foto, vidio, musik dan file baru di latar belakang"
+        const val STANDBY_NOTIFICATION_TITLE = "Keepbox Siaga"
+        const val STANDBY_NOTIFICATION_CONTENT = "Keepbox siaga memantau foto, vidio, musik dan file baru di latar belakang"
         const val ACTION_START_QUEUE = "com.example.worker.action.START_QUEUE"
         const val ACTION_START_STANDBY_WATCH = "com.example.worker.action.START_STANDBY_WATCH"
         const val ACTION_STOP_SERVICE = "com.example.worker.action.STOP_SERVICE"
