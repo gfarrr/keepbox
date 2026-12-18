@@ -74,6 +74,13 @@ class MusicPlaybackService : MediaSessionService() {
             .build()
         mediaSession = session
         addSession(session)
+
+        // Service dapat (re)start saat sesi musik sudah aktif; langsung
+        // pasang notifikasi kontrolnya, jangan menunggu perubahan state.
+        val currentState = engine.musicState.value
+        if (currentState.hasActiveSession) {
+            handleMusicStateUpdate(currentState, forceForeground = true)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -99,7 +106,10 @@ class MusicPlaybackService : MediaSessionService() {
 
         val currentState = engine.musicState.value
         if (currentState.hasActiveSession) {
-            handleMusicStateUpdate(currentState, forceForeground = !hasPromotedForeground)
+            // Start lewat startForegroundService (termasuk ketukan aksi
+            // notifikasi) wajib diikuti startForeground; promosikan ulang
+            // sekalian memulihkan notifikasi bila sempat hilang.
+            handleMusicStateUpdate(currentState, forceForeground = true)
         }
 
         return super.onStartCommand(intent, flags, startId)
@@ -201,9 +211,22 @@ class MusicPlaybackService : MediaSessionService() {
             coverBitmap = coverBitmap
         )
 
-        val needsForeground = forceForeground || !hasPromotedForeground || state.isPlaying || state.isPreparing
+        val manager = getSystemService(NotificationManager::class.java)
+        // Notifikasi dapat hilang dibersihkan sistem/OEM walau service dan
+        // musik masih jalan. Deteksi itu dan promosikan ulang, jangan
+        // percaya flag hasPromotedForeground saja.
+        val notificationMissing = runCatching {
+            manager?.activeNotifications?.none { it.id == MUSIC_NOTIFICATION_ID } ?: true
+        }.getOrDefault(false)
+        if (notificationMissing) {
+            hasPromotedForeground = false
+        }
+
+        // Sudah terpromosi dan notifikasi masih ada: cukup perbarui isinya,
+        // tidak perlu startForeground ulang pada setiap heartbeat.
+        val needsForeground = forceForeground || notificationMissing || !hasPromotedForeground
         if (needsForeground) {
-            runCatching {
+            val promoted = runCatching {
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                 } else {
@@ -211,9 +234,15 @@ class MusicPlaybackService : MediaSessionService() {
                 }
                 ServiceCompat.startForeground(this, MUSIC_NOTIFICATION_ID, notification, fgsType)
                 hasPromotedForeground = true
+            }.isSuccess
+            if (!promoted) {
+                // Promosi foreground ditolak (mis. batasan latar belakang):
+                // tetap tampilkan notifikasi kontrol biasa agar tombol
+                // Prev/Play-Pause/Next tidak ikut hilang.
+                hasPromotedForeground = false
+                runCatching { manager?.notify(MUSIC_NOTIFICATION_ID, notification) }
             }
         } else {
-            val manager = getSystemService(NotificationManager::class.java)
             runCatching { manager?.notify(MUSIC_NOTIFICATION_ID, notification) }
         }
     }
@@ -272,12 +301,14 @@ class MusicPlaybackService : MediaSessionService() {
             val intent = Intent(context, MusicPlaybackService::class.java).apply {
                 this.action = action
             }
-            return PendingIntent.getService(
-                context,
-                requestCode,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            // Aksi dari notifikasi harus boleh menghidupkan service saat
+            // aplikasi di latar belakang; getService biasa dapat ditolak.
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(context, requestCode, intent, flags)
+            } else {
+                PendingIntent.getService(context, requestCode, intent, flags)
+            }
         }
 
         internal fun decodeNotificationCoverBitmap(coverFile: File?): Bitmap? {
@@ -347,7 +378,11 @@ class MusicPlaybackService : MediaSessionService() {
                 .setLargeIcon(coverBitmap)
                 .setColorized(true)
                 .setColor(state.coverPalette.notificationColorArgb)
-                .setOngoing(state.isPlaying || state.isPreparing || state.isBuffering)
+                // Selalu ongoing selama sesi aktif (termasuk jeda) agar
+                // kontrol Prev/Play-Pause/Next tidak hilang tergeser;
+                // tombol Hentikan tetap tersedia untuk mengakhiri sesi.
+                .setOngoing(true)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setSilent(true)

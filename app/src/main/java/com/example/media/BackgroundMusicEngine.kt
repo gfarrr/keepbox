@@ -110,6 +110,9 @@ class BackgroundMusicEngine(
     @Volatile
     private var positionTickerJob: Job? = null
 
+    @Volatile
+    private var lastNotificationHeartbeatMs: Long = 0L
+
     private val playGeneration = AtomicLong(0L)
     private val navScanToken = AtomicLong(0L)
 
@@ -1363,7 +1366,13 @@ class BackgroundMusicEngine(
                 durationMs = if (existingDur > 0L) existingDur else st.durationMs
             )
         }
-        if (stateChangedForNotif) {
+        // Heartbeat berkala agar MusicPlaybackService dapat memulihkan
+        // notifikasi kontrol bila sempat hilang/dibersihkan sistem,
+        // tanpa memposting ulang notifikasi pada setiap tick posisi.
+        val nowMs = System.currentTimeMillis()
+        val heartbeatDue = active && nowMs - lastNotificationHeartbeatMs >= NOTIFICATION_HEARTBEAT_MS
+        if (stateChangedForNotif || heartbeatDue) {
+            lastNotificationHeartbeatMs = nowMs
             onMusicStateChangedListener?.invoke(_musicState.value)
         }
     }
@@ -1371,17 +1380,19 @@ class BackgroundMusicEngine(
     private fun ensurePositionTickerRunning() {
         val currentTicker = positionTickerJob
         if (currentTicker != null && currentTicker.isActive) return
-        positionTickerJob = engineScope.launch {
+        // WAJIB di Main: engineScope berjalan di Dispatchers.IO, sehingga
+        // runOnMain() di sana hanya memposting callback secara asinkron.
+        // Versi lama membaca keepRunning sebelum callback itu berjalan,
+        // selalu mendapat false, dan ticker berhenti setelah satu putaran —
+        // itulah sebabnya positionMs (dan progress bar mini di Beranda)
+        // tidak pernah bergerak, sementara pemutar penuh yang membaca
+        // ExoPlayer langsung tetap normal.
+        positionTickerJob = engineScope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
-                var keepRunning = false
-                runOnMain {
-                    val player = sharedExoPlayer
-                    if (player != null) {
-                        syncStateFromExoPlayer(player)
-                        keepRunning = isPlayerActivelyRunning(player)
-                    }
-                }
-                if (!keepRunning) break
+                val player = sharedExoPlayer
+                if (player == null) break
+                syncStateFromExoPlayer(player)
+                if (!isPlayerActivelyRunning(player)) break
                 delay(350L)
             }
         }
@@ -1608,5 +1619,9 @@ class BackgroundMusicEngine(
                 wrappedPlayer.seekTo(0L)
             }
         }
+    }
+
+    private companion object {
+        const val NOTIFICATION_HEARTBEAT_MS = 5_000L
     }
 }
