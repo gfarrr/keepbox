@@ -82,6 +82,7 @@ import com.example.ui.screens.LiquidMusicMiniPlayerBar
 import com.example.ui.screens.OldFilesApprovalDialog
 import com.example.ui.screens.NotificationForwardingScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.UpdateCheckHost
 import com.example.ui.theme.TelegramAutoBackupTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 isLowEndDevice = isLowEndDevice
             ) {
                 TelegramAutoBackupApp(viewModel = backupViewModel)
+                UpdateCheckHost()
             }
         }
         handleMusicNotificationIntent(intent)
