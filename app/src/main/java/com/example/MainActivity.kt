@@ -444,6 +444,7 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
 
                     ROUTE_SETTINGS -> SettingsRoute(
                         viewModel = viewModel,
+                        isTabActive = isActive,
                         onAddSafFolder = onAddSafFolderAction,
                         onExportCatalog = onExportCatalogAction,
                         onImportCatalog = onImportCatalogAction,
@@ -729,6 +730,7 @@ private fun ActivityRoute(
 @Composable
 private fun SettingsRoute(
     viewModel: MainBackupViewModel,
+    isTabActive: Boolean,
     onAddSafFolder: () -> Unit,
     onExportCatalog: () -> Unit,
     onImportCatalog: () -> Unit,
@@ -751,7 +753,9 @@ private fun SettingsRoute(
     val context = LocalContext.current
 
     if (showNotificationForwarding) {
-        BackHandler { showNotificationForwarding = false }
+        // Tab ter-cache tetap terkomposisi; tanpa isTabActive handler ini
+        // merebut tombol Back saat pengguna sudah pindah ke tab lain.
+        BackHandler(enabled = isTabActive) { showNotificationForwarding = false }
         NotificationForwardingScreen(
             settings = settings,
             listenerAccessGranted = notificationAccessGranted,
@@ -825,7 +829,8 @@ private fun SettingsRoute(
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
         onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval,
-        bottomContentPadding = bottomContentPadding
+        bottomContentPadding = bottomContentPadding,
+        isActive = isTabActive
     )
 }
 
