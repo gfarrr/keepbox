@@ -143,7 +143,44 @@ interface BackupDao {
     @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")
     fun observeTotalBackedUpBytes(): Flow<Long>
 
-    @Query("SELECT COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 || ':' || sizeBytes ELSE sourceUri END) FROM backup_items WHERE status IN ('NOT_BACKED_UP', 'DISCOVERED', 'WAITING', 'QUEUED', 'WAITING_NETWORK', 'PARTIAL', 'PAUSED', 'RETRY_WAIT', 'FAILED_RETRYABLE')")
+    /**
+     * Jumlah antrean Beranda: hanya pekerjaan yang benar-benar menunggu
+     * diproses. FAILED_RETRYABLE adalah keadaan gagal (tampil di Aktivitas
+     * bagian Gagal dan dipulihkan berkala/manual), bukan antrean; menghitungnya
+     * membuat "1 Antre" hantu yang tidak pernah bergerak setelah batas retry
+     * tercapai karena antrean otomatis memang melewatinya. Baris pending
+     * normal yang kontennya (hash+ukuran) atau URI-nya sudah COMPLETED juga
+     * bukan antrean: itu duplikat basi yang tertutup baris selesai di
+     * Aktivitas, dan dibersihkan nyata oleh deduplicateQueueItemsIfNeeded.
+     * Duplikat manual (allowDuplicateOverride) tetap dihitung karena memang
+     * sengaja diantrekan pengguna.
+     */
+    @Query(
+        """
+        SELECT COUNT(DISTINCT CASE WHEN pending.sha256 != '' THEN pending.sha256 || ':' || pending.sizeBytes ELSE pending.sourceUri END)
+        FROM backup_items AS pending
+        WHERE pending.status IN (
+            'NOT_BACKED_UP', 'DISCOVERED', 'WAITING', 'QUEUED',
+            'WAITING_NETWORK', 'PARTIAL', 'PAUSED', 'RETRY_WAIT'
+        )
+        AND (
+            pending.allowDuplicateOverride = 1
+            OR NOT EXISTS (
+                SELECT 1 FROM backup_items AS done
+                WHERE done.id != pending.id
+                  AND done.status IN ('COMPLETED', 'RESTORED', 'RESTORING')
+                  AND (
+                      (pending.sha256 != '' AND done.sha256 = pending.sha256 AND done.sizeBytes = pending.sizeBytes)
+                      OR (
+                          pending.sourceUri != '' AND done.sourceUri = pending.sourceUri
+                          AND done.sizeBytes = pending.sizeBytes
+                          AND (pending.sha256 = '' OR done.sha256 = '' OR done.sha256 = pending.sha256)
+                      )
+                  )
+            )
+        )
+        """
+    )
     fun observeQueuedCount(): Flow<Int>
 
     @Query("SELECT COUNT(DISTINCT CASE WHEN sha256 != '' THEN sha256 || ':' || sizeBytes ELSE sourceUri END) FROM backup_items WHERE status IN ('UPLOADING', 'VERIFYING', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING')")
