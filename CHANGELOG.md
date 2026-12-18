@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.4.2-beta.2 (Build 160)
+
+- **Progress Bar Pemutar Mini:** Perbaikan akar masalah bilah progres pemutar musik mini di Beranda yang tidak bergerak; posisi lagu kini diperbarui berkala dengan benar selama pemutaran.
+- **Notifikasi Pemutar Musik:** Notifikasi kontrol musik kini dipulihkan otomatis bila sempat hilang, tetap tampil saat jeda, dan tombol lagu sebelumnya, putar/jeda, lagu berikutnya, serta hentikan kembali dapat digunakan dari notifikasi.
+
 ### v1.4.2-beta.1 (Build 159)
 
 - **Aplikasi Sistem di Teruskan Notifikasi:** Saklar "Tampilkan aplikasi sistem" kini benar-benar menampilkan aplikasi sistem, termasuk yang tidak memiliki ikon peluncur seperti SystemUI, telepon, dan SMS bawaan, dan status saklarnya tersimpan setelah keluar-masuk pengaturan.
