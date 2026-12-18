@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Telegram Auto Backup</string>
+    <string name="app_name">Keepbox</string>
     <string name="nav_home">Beranda</string>
     <string name="nav_collection">Koleksi</string>
     <string name="nav_activity">Aktivitas</string>
