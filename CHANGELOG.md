@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.5.0-beta.3 (Build 167)
+
+- **Antrean Menunggu Kini Terlihat:** File yang menunggu giliran pemrosesan ulang kini benar-benar tampil di tab Antrean Menunggu di Aktivitas beserta alasannya, lengkap dengan tombol ulangi, jeda, dan batalkan. Sebelumnya file seperti itu terhitung sebagai antrean di Beranda dan status pemantauan, tetapi tersembunyi di kategori Gagal sehingga terlihat seperti antrean hantu. Hitungan antrean kini konsisten di Beranda, badge Aktivitas, dan status pemantauan.
+- **Gradasi Tepi Chip Lebih Lembut:** Penanda baris chip yang bisa digeser kini berupa kabut abu-abu halus yang melarut perlahan, bukan pita gelap bergaris potong lurus. Transisinya mulus di kedua ujung dan chip di tepi tetap bisa diketuk.
+
 ### v1.5.0-beta.2 (Build 166)
 
 - **Antrean Hantu Diperbaiki:** Hitungan antrean tidak lagi menampilkan file yang sebenarnya sudah gagal dan menunggu pemulihan, atau duplikat basi dari file yang sudah selesai ter-backup. File yang sumbernya ditolak izin folder kini berhenti dengan status gagal yang jelas dan bisa diulang manual setelah izin diperbaiki, bukan nyangkut di antrean tanpa akhir. Bila salinan file yang sama terbaca dari lokasi lain, backup dilanjutkan dari salinan itu.
