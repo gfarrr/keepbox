@@ -62,18 +62,30 @@ fun UpdateAvailableDialog(
             )
             if (update.releaseNotes.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                // Area scroll berupa Column tersendiri agar geseran jari
-                // tertangkap area catatan, bukan dialognya. Tombol di bawah
-                // tetap diam di luar area ini.
+                // Area catatan: tinggi dibatasi tetap (maks 220dp) dan
+                // isinya di-scroll vertikal di dalam batas itu, sehingga
+                // catatan lengkap selalu dapat dibaca sampai akhir.
+                // Judul dan tombol Nanti/Unduh berada di luar area ini
+                // dan tetap diam. Catatan tidak dipotong menjadi cuplikan
+                // (lihat MAX_NOTES_CHARS di UpdateChecker).
+                val notesScrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(notesScrollState)
                 ) {
                     Text(
                         text = UpdateChecker.stripMarkdown(update.releaseNotes),
                         style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary
+                    )
+                }
+                if (notesScrollState.canScrollForward) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Geser catatan ke atas untuk membaca selengkapnya",
+                        style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                 }
