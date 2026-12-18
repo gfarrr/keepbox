@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.5.0-beta.1 (Build 165)
+
+- **Love di Koleksi:** Tombol love di dekat tombol tutup penampil foto, video, dan musik untuk menandai file favorit. Tab Love baru di Koleksi mengumpulkan semua file bertanda love agar cepat ditemukan.
+- **Folder Custom (Album & Playlist):** Tab Folder baru untuk membuat folder dengan nama bebas, mengganti nama, dan menghapus folder saja tanpa menghapus file di dalamnya. Folder hanya pengelompokan di dalam aplikasi; file asli dan backup Telegram tidak dipindah atau diubah, dan satu file boleh masuk ke banyak folder.
+- **Isi Folder dari Pilih Banyak:** Saat memilih banyak file, ikon folder di bar atas memasukkan semua file terpilih ke folder yang dipilih atau ke folder baru yang dibuat langsung dari situ. Menu tiap file juga bisa memasukkan file ke folder, menandai Love, dan mengeluarkan file dari folder yang sedang dibuka.
+- **Putar Musik dari Folder:** Memutar musik dari dalam folder atau tab Love hanya mengantre musik di kelompok itu. Tab kategori Koleksi dapat digeser kanan-kiri bila tidak muat di layar.
+
 ### v1.4.3 (Build 164)
 
 - **Scroll Catatan Popup Pembaruan:** Catatan rilis pada popup pembaruan kini tampil lengkap dan benar-benar dapat di-scroll sampai akhir di dalam area catatan bertinggi terbatas, dengan petunjuk geser bila masih ada isi di bawah. Sebelumnya catatan dipotong menjadi cuplikan pendek sehingga tidak ada yang dapat di-scroll dan sisa catatan tidak terbaca. Tombol Nanti dan Unduh tetap diam di bawah area catatan.
