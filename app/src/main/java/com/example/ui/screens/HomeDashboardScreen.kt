@@ -129,7 +129,7 @@ fun HomeDashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Telegram Auto Backup",
+                            text = "Keepbox",
                             style = MaterialTheme.typography.headlineMedium,
                             color = glass.textPrimary
                         )

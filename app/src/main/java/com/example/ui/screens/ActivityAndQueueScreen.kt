@@ -612,7 +612,7 @@ private fun SystemDiagnosticsTabContent(
                             )
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Telegram Auto Backup — Forensic Diagnostic Report")
+                                putExtra(Intent.EXTRA_SUBJECT, "Keepbox — Forensic Diagnostic Report")
                                 putExtra(Intent.EXTRA_TEXT, reportText)
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Ekspor Laporan Forensik"))
@@ -726,7 +726,7 @@ private fun SystemDiagnosticsTabContent(
                                 )
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Telegram Auto Backup — Log Latar Belakang")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Keepbox — Log Latar Belakang")
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
@@ -862,7 +862,7 @@ private fun SystemDiagnosticsTabContent(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "1. Mulai Otomatis: Buka Pengaturan > Aplikasi > Pengelola Mulai Otomatis > Aktifkan Telegram Backup.",
+                        text = "1. Mulai Otomatis: Buka Pengaturan > Aplikasi > Pengelola Mulai Otomatis > Aktifkan Keepbox.",
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textPrimary
                     )
