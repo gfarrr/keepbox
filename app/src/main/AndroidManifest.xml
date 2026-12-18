@@ -29,6 +29,21 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Aplikasi sistem tanpa ikon peluncur yang menjadi sumber notifikasi
+             umum, agar bisa dipilih di Teruskan Notifikasi tanpa izin luas
+             QUERY_ALL_PACKAGES. -->
+        <package android:name="com.android.systemui" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.android.mms" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.android.phone" />
+        <package android:name="com.android.server.telecom" />
+        <package android:name="com.android.dialer" />
+        <package android:name="com.google.android.dialer" />
+        <package android:name="com.android.contacts" />
+        <package android:name="com.android.providers.downloads" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.android.gms" />
     </queries>
 
     <application
