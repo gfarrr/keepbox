@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.4.1 (Build 158)
+
+- **Antrean Notifikasi Terkuras Sendiri:** Notifikasi dari aplikasi terpilih kini diteruskan langsung saat masuk, dengan worker expedited dan pemeriksaan berkala 15 menit sebagai jaring pengaman, sehingga antrean tidak lagi menunggu aplikasi dibuka atau diverifikasi manual.
+- **Error Sementara Tidak Mengunci Bot:** Batas kirim Telegram (429), gangguan jaringan, dan error server tidak lagi menyetel Bot Notifikasi menjadi GAGAL atau menghentikan pengiriman. Hanya token atau tujuan yang benar-benar bermasalah yang menyetel status GAGAL.
+- **Jeda Kirim dan Percobaan Ulang Terjadwal:** Pengiriman ke grup diberi jeda 3,1 detik dan ke chat pribadi 1,1 detik antar pesan. Saat kena batas kirim, seluruh antrean ditunda sesuai waktu tunggu Telegram tanpa menghabiskan jatah percobaan ulang; item yang gagal sementara dijadwalkan ulang dengan backoff tersimpan, dan log diagnostik mencatat jalannya pengurasan antrean.
+- **Popup Pembaruan:** Aplikasi kini memeriksa rilis resmi terbaru maksimal sekali sehari saat dibuka dan menampilkan popup ringkas bila tersedia versi stabil yang lebih baru, lengkap dengan catatan rilis yang dapat di-scroll serta tombol Nanti dan Unduh. Versi beta tidak memicu popup, versi yang ditolak tidak ditawarkan lagi, dan tanpa pembaruan tidak ada popup.
+
 ### v1.4.1-beta.2 (Build 157)
 
 - **Popup Pembaruan:** Aplikasi kini memeriksa rilis resmi terbaru maksimal sekali sehari saat dibuka dan menampilkan popup bila tersedia versi stabil yang lebih baru, lengkap dengan catatan rilis yang dapat di-scroll serta tombol Nanti dan Unduh. Versi beta tidak memicu popup, dan versi yang ditolak tidak ditawarkan lagi.
