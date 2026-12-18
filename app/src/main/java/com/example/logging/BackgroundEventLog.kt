@@ -187,7 +187,7 @@ object BackgroundEventLog {
             val file = logFile(appCtx)
             if (file.exists()) file.readText(Charsets.UTF_8) else ""
         }
-        val out = File(appCtx.cacheDir, "telegram-auto-backup-bg-events.txt")
+        val out = File(appCtx.cacheDir, "keepbox-bg-events.txt")
         out.writeText(
             if (content.isBlank()) "Belum ada event latar belakang tercatat.\n" else content,
             Charsets.UTF_8

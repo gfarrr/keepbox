@@ -303,7 +303,7 @@ class ActivityLogger(
 
                 for (chunk in chunks) {
                     val batchText = buildString {
-                        appendLine("📡 LIVE LOG — TELEGRAM AUTO BACKUP")
+                        appendLine("📡 LIVE LOG — KEEPBOX")
                         appendLine("Grup Tujuan: ${logBot.verifiedChatTitle.ifBlank { "Grup Log" }} ($targetGroupId)")
                         appendLine("────────────────────────")
                         for (entry in chunk) {
