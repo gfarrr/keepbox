@@ -76,6 +76,7 @@ import com.example.data.db.SystemMonitoringStatus
 import com.example.data.db.TransferCanonicalStatus
 import com.example.data.db.TransferOperationType
 import com.example.data.db.canonicalTransferStatus
+import com.example.data.db.distinctForActivity
 import com.example.data.db.transferOperationType
 import com.example.data.prefs.UploadSpeedMode
 import com.example.security.SecureTokenStore
@@ -183,19 +184,11 @@ fun ActivityAndQueueScreen(
     var selectedSectionFilter by remember { mutableStateOf(TransferActivitySectionFilter.ALL) }
     val dateFormat = remember { SimpleDateFormat("dd MMM HH:mm:ss", Locale.forLanguageTag("id-ID")) }
 
+    // Kunci dedup yang sama dengan hitungan antrean Beranda/badge
+    // (activityDistinctKey): baris antrean tidak tertutup baris
+    // selesai/gagal ber-URI sama, duplikat manual tampil per baris.
     val displayItems = remember(allItems) {
-        allItems
-            .distinctBy { item ->
-                if (item.allowDuplicateOverride) {
-                    item.id
-                } else if (item.sha256.isNotBlank() && item.sizeBytes > 0L) {
-                    "${item.sha256}:${item.sizeBytes}"
-                } else if (item.sourceUri.isNotBlank()) {
-                    item.sourceUri
-                } else {
-                    item.id
-                }
-            }
+        allItems.distinctForActivity()
     }
 
     val activeStatusSignature = remember(activeTransfersMap) {
@@ -217,27 +210,36 @@ fun ActivityAndQueueScreen(
         val failed = ArrayList<BackupItemEntity>()
         for (item in displayItems) {
             val live = activeStatusSignature[item.id]
-            if (live != null) {
-                val (op, status) = live
-                if (op == TransferOperationType.UPLOAD &&
-                    (status == TransferCanonicalStatus.UPLOADING || status == TransferCanonicalStatus.VERIFYING)
-                ) {
-                    uploads.add(item)
-                } else if ((op == TransferOperationType.DOWNLOAD || op == TransferOperationType.RESTORE) &&
-                    (status == TransferCanonicalStatus.DOWNLOADING ||
-                        status == TransferCanonicalStatus.ASSEMBLING ||
-                        status == TransferCanonicalStatus.VERIFYING)
-                ) {
-                    downloads.add(item)
-                }
+            val liveOp = live?.first
+            val liveStatus = live?.second
+            if (liveOp == TransferOperationType.UPLOAD &&
+                (liveStatus == TransferCanonicalStatus.UPLOADING || liveStatus == TransferCanonicalStatus.VERIFYING)
+            ) {
+                uploads.add(item)
+            } else if ((liveOp == TransferOperationType.DOWNLOAD || liveOp == TransferOperationType.RESTORE) &&
+                (liveStatus == TransferCanonicalStatus.DOWNLOADING ||
+                    liveStatus == TransferCanonicalStatus.ASSEMBLING ||
+                    liveStatus == TransferCanonicalStatus.VERIFYING)
+            ) {
+                downloads.add(item)
             } else {
+                // Entri peta transfer aktif yang status live-nya bukan
+                // upload/download aktif tidak boleh membuat item hilang
+                // dari semua kategori; klasifikasikan dari status DB-nya.
+                // Status aktif DB tanpa entri live (mis. UPLOADING basi
+                // sebelum recovery mengubahnya ke QUEUED/PARTIAL) masuk
+                // bucket aktif, bukan menunggu: observeActiveCount
+                // menghitungnya "Aktif" di Beranda/badge, jadi pill
+                // Upload Aktif harus menunjukkan angka yang sama dan
+                // Antrean Menunggu hanya berisi status antrean
+                // (QUEUED_BACKUP_STATUSES).
                 when (item.canonicalTransferStatus) {
-                    TransferCanonicalStatus.WAITING,
-                    TransferCanonicalStatus.PAUSED,
                     TransferCanonicalStatus.UPLOADING,
-                    TransferCanonicalStatus.VERIFYING,
+                    TransferCanonicalStatus.VERIFYING -> uploads.add(item)
                     TransferCanonicalStatus.DOWNLOADING,
-                    TransferCanonicalStatus.ASSEMBLING -> waiting.add(item)
+                    TransferCanonicalStatus.ASSEMBLING -> downloads.add(item)
+                    TransferCanonicalStatus.WAITING,
+                    TransferCanonicalStatus.PAUSED -> waiting.add(item)
                     TransferCanonicalStatus.COMPLETED -> completed.add(item)
                     TransferCanonicalStatus.FAILED -> failed.add(item)
                 }
@@ -368,7 +370,11 @@ fun ActivityAndQueueScreen(
                 failedItems.size
             ) {
                 mapOf(
-                    TransferActivitySectionFilter.ALL to displayItems.size,
+                    // Jumlah bucket, bukan displayItems.size, agar hitungan
+                    // tab selalu sama dengan item yang benar-benar tampil.
+                    TransferActivitySectionFilter.ALL to
+                        (activeUploadItems.size + activeDownloadRestoreItems.size +
+                            waitingQueueItems.size + completedItems.size + failedItems.size),
                     TransferActivitySectionFilter.ACTIVE_UPLOAD to activeUploadItems.size,
                     TransferActivitySectionFilter.ACTIVE_DOWNLOAD_RESTORE to activeDownloadRestoreItems.size,
                     TransferActivitySectionFilter.WAITING_QUEUE to waitingQueueItems.size,
@@ -398,10 +404,16 @@ fun ActivityAndQueueScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // FAILED_RETRYABLE tidak ikut dibersihkan (masih bisa
+            // dipulihkan/diulang manual), jadi tombol dan angkanya
+            // hanya menghitung riwayat yang benar-benar terhapus.
+            val clearableFailedCount = failedItems.count {
+                it.status != JobStatus.FAILED_RETRYABLE.name
+            }
             val canClearCurrentFilter = when (selectedSectionFilter) {
-                TransferActivitySectionFilter.ALL -> completedItems.isNotEmpty() || failedItems.isNotEmpty()
+                TransferActivitySectionFilter.ALL -> completedItems.isNotEmpty() || clearableFailedCount > 0
                 TransferActivitySectionFilter.COMPLETED -> completedItems.isNotEmpty()
-                TransferActivitySectionFilter.FAILED -> failedItems.isNotEmpty()
+                TransferActivitySectionFilter.FAILED -> clearableFailedCount > 0
                 else -> false
             }
             if (canClearCurrentFilter) {
@@ -419,9 +431,9 @@ fun ActivityAndQueueScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isFailedFilter) {
-                                "${failedItems.size} transfer gagal dapat dibersihkan"
+                                "$clearableFailedCount transfer gagal dapat dibersihkan"
                             } else {
-                                "${completedItems.size} selesai • ${failedItems.size} gagal"
+                                "${completedItems.size} selesai • $clearableFailedCount gagal"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = glass.textPrimary,
@@ -1031,13 +1043,11 @@ private fun QueueJobCard(
         runCatching { JobStatus.valueOf(item.status) }.getOrDefault(JobStatus.QUEUED)
     }
     val itemCanonical = item.canonicalTransferStatus
-    val canonicalStatus = if (liveProgress != null) {
-        liveProgress.canonicalStatus
-    } else if (itemCanonical in TRANSIENT_TRANSFER_STATUSES) {
-        TransferCanonicalStatus.WAITING
-    } else {
-        itemCanonical
-    }
+    // Tanpa progres live, badge kartu mengikuti status DB apa adanya
+    // agar sama dengan bucket pill dan hitungan Aktif Beranda/badge;
+    // menurunkannya ke WAITING membuat kartu di tab Upload Aktif
+    // berlabel menunggu (atau sebaliknya) untuk item yang sama.
+    val canonicalStatus = liveProgress?.canonicalStatus ?: itemCanonical
     val operationType = liveProgress?.operationType ?: item.transferOperationType
 
     val statusColor: Color = when (canonicalStatus) {
@@ -1081,7 +1091,11 @@ private fun QueueJobCard(
     val canResume = canonicalStatus == TransferCanonicalStatus.PAUSED || jobStatus == JobStatus.PAUSED
     val canRetry = jobStatus in RETRYABLE_JOB_STATUSES
     val canCancel = !jobStatus.isTerminal
+    // FAILED_RETRYABLE bukan riwayat: ia dipulihkan berkala dan harus
+    // tetap terlihat agar bisa diulang manual, jadi tidak bisa
+    // di-dismiss (sama seperti status antrean).
     val canDismiss = liveProgress == null &&
+        jobStatus != JobStatus.FAILED_RETRYABLE &&
         (canonicalStatus == TransferCanonicalStatus.COMPLETED || canonicalStatus == TransferCanonicalStatus.FAILED)
 
     LiquidGlassCard(
@@ -1158,8 +1172,8 @@ private fun QueueJobCard(
 
         val noteText = if (!liveProgress?.statusNote.isNullOrBlank()) {
             liveProgress?.statusNote.orEmpty()
-        } else if (itemCanonical in ACTIVE_UPLOAD_VERIFY_STATUSES) {
-            "Menunggu giliran antrean transfer..."
+        } else if (liveProgress == null && itemCanonical in ACTIVE_UPLOAD_VERIFY_STATUSES) {
+            "Status aktif tersimpan; menunggu proses transfer berjalan."
         } else {
             null
         }
