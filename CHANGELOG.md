@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.5.1 (Build 169)
+
+- **Nama Baru: Keepbox:** Aplikasi yang sebelumnya bernama Telegram Auto Backup kini berganti nama menjadi Keepbox. Nama baru tampil di ikon/launcher, halaman Beranda, notifikasi siaga, serta judul pesan log, snapshot katalog, dan laporan diagnostik yang dikirim ke bot.
+- **Data dan Pengaturan Tetap Sama:** Ini hanya perubahan nama tampilan. Akun bot, token, chat tujuan, katalog, antrean, Love, Folder Custom, dan seluruh pengaturan lama tetap utuh dan langsung terpakai setelah update, tanpa perlu mengatur ulang apa pun. Cara kerja backup otomatis ke Bot Telegram pribadi juga tidak berubah.
+
 ### v1.5.0 (Build 168)
 
 - **Love di Koleksi:** Tombol love di dekat tombol tutup penampil foto, video, dan musik untuk menandai file favorit. Tab Love baru di Koleksi mengumpulkan semua file bertanda love agar cepat ditemukan.

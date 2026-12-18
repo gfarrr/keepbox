@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Telegram Auto Backup"
+rootProject.name = "Keepbox"
 
 include(":app")
