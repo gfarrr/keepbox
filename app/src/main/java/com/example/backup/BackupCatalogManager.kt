@@ -340,7 +340,7 @@ class BackupCatalogManager(
         try {
             tempFile.writeText(jsonText, Charsets.UTF_8)
             val caption = buildString {
-                appendLine("🗂 SNAPSHOT KATALOG TELEGRAM AUTO BACKUP")
+                appendLine("🗂 SNAPSHOT KATALOG KEEPBOX")
                 appendLine("Schema: v$CATALOG_SCHEMA_VERSION")
                 appendLine("Total File: $totalItems file")
                 appendLine("Total Ukuran: ${BackupAndRestoreOrchestrator.formatBytes(totalBytes)}")
