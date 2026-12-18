@@ -285,7 +285,7 @@ class TelegramPairingManager(
             }
         } else {
             buildString {
-                appendLine("📡 LOG TES — TELEGRAM AUTO BACKUP")
+                appendLine("📡 LOG TES — KEEPBOX")
                 appendLine("Logging Bot: @${identity.username} (ID: ${identity.id})")
                 appendLine("Grup Log Tujuan: ${chatInfo.title} (ID: $targetChatId)")
                 appendLine("Status: Koneksi & izin pengiriman log grup terverifikasi.")
