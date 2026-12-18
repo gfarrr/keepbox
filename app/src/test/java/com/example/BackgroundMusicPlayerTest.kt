@@ -1259,4 +1259,16 @@ class BackgroundMusicPlayerTest {
         // Belum dekat akhir.
         assertFalse(com.example.media.isPrematureAudioEnd(30_000L, 83_000L, 30_000L))
     }
+
+    @Test
+    fun silentClockOverrun_detectsPositionPastBufferedData() {
+        // Sampel Far: suara habis 1:23, progress jalan terus dalam diam.
+        assertTrue(com.example.media.isPositionBeyondBufferedData(90_000L, 83_250L))
+        // Lagu sehat/intro pelan: buffer selalu di depan posisi.
+        assertFalse(com.example.media.isPositionBeyondBufferedData(30_000L, 90_000L))
+        assertFalse(com.example.media.isPositionBeyondBufferedData(83_000L, 83_250L))
+        // Awal lagu dan buffer belum diketahui tidak boleh memicu.
+        assertFalse(com.example.media.isPositionBeyondBufferedData(4_000L, 0L))
+        assertFalse(com.example.media.isPositionBeyondBufferedData(90_000L, 0L))
+    }
 }
