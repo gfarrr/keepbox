@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -39,12 +42,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -53,6 +60,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -128,6 +136,83 @@ fun LiquidGlassBackdrop(
             },
         content = content
     )
+}
+
+/**
+ * Baris chip horizontal dengan gradasi memudar di tepi yang masih punya isi,
+ * agar pengguna tahu baris bisa digeser (bukan kepotong). Fade digambar di
+ * draw phase (bukan node overlay), jadi tidak memengaruhi ukuran baris,
+ * tidak punya pointer input sehingga ketukan chip di tepi dan gesture scroll
+ * tetap lewat, dan boolean tepi yang berbalik hanya menginvalidasi draw,
+ * bukan memicu recomposition per frame scroll.
+ */
+@Composable
+fun LiquidHorizontalChipRow(
+    modifier: Modifier = Modifier,
+    rowModifier: Modifier = Modifier,
+    fadeColor: Color = LocalLiquidGlassColors.current.bgMiddle,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
+    verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
+    content: @Composable RowScope.() -> Unit
+) {
+    val state = rememberScrollState()
+    val showStart by remember(state) {
+        derivedStateOf { state.maxValue != Int.MAX_VALUE && state.canScrollBackward }
+    }
+    val showEnd by remember(state) {
+        derivedStateOf { state.maxValue != Int.MAX_VALUE && state.canScrollForward }
+    }
+    val edge = remember(fadeColor) { fadeColor.copy(alpha = maxOf(fadeColor.alpha, 0.88f)) }
+    val startBrush = remember(edge) {
+        Brush.horizontalGradient(
+            0f to edge,
+            0.55f to edge.copy(alpha = edge.alpha * 0.45f),
+            1f to Color.Transparent
+        )
+    }
+    val endBrush = remember(edge) {
+        Brush.horizontalGradient(
+            0f to Color.Transparent,
+            0.45f to edge.copy(alpha = edge.alpha * 0.45f),
+            1f to edge
+        )
+    }
+    Box(
+        modifier = modifier.drawWithContent {
+            drawContent()
+            // Dibaca di draw phase: perubahan boolean hanya menggambar ulang
+            // fade selebar 28.dp, tanpa recomposition/relayout baris chip.
+            // Jangan ganti dengan overlay Box fillMaxHeight: di Column
+            // berconstraint tinggi terbatas overlay itu mengembang setinggi
+            // sisa layar dan mendorong konten di bawahnya, sedangkan di
+            // LazyColumn (tinggi tak terbatas) tingginya jadi 0.
+            val edgePx = 28.dp.toPx().coerceAtMost(size.width)
+            val startIsLeft = layoutDirection == LayoutDirection.Ltr
+            if (showStart) {
+                drawRect(
+                    brush = if (startIsLeft) startBrush else endBrush,
+                    topLeft = Offset(if (startIsLeft) 0f else size.width - edgePx, 0f),
+                    size = Size(edgePx, size.height)
+                )
+            }
+            if (showEnd) {
+                drawRect(
+                    brush = if (startIsLeft) endBrush else startBrush,
+                    topLeft = Offset(if (startIsLeft) size.width - edgePx else 0f, 0f),
+                    size = Size(edgePx, size.height)
+                )
+            }
+        }
+    ) {
+        Row(
+            modifier = rowModifier
+                .fillMaxWidth()
+                .horizontalScroll(state),
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = verticalAlignment,
+            content = content
+        )
+    }
 }
 
 /**
