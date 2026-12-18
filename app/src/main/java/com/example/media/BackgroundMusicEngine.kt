@@ -63,6 +63,59 @@ data class BackgroundMusicState(
 }
 
 /**
+ * Durasi yang masuk akal untuk seekbar. Header file lawas/rusak dapat
+ * mengklaim durasi jauh lebih besar dari isi sebenarnya (mis. header
+ * Info MP3 menyebut 279 detik padahal file terpotong dan isinya hanya
+ * ~83 detik). Bila durasi laporan > 1,5x estimasi dari ukuran berkas
+ * dan bitrate, estimasi (+margin 10%) yang dipakai.
+ */
+internal fun saneAudioDurationMs(reportedMs: Long, sizeBytes: Long, bitrateBps: Int): Long {
+    if (reportedMs <= 0L || sizeBytes <= 0L || bitrateBps <= 0) return reportedMs.coerceAtLeast(0L)
+    val estimatedMs = sizeBytes * 8_000L / bitrateBps
+    if (estimatedMs <= 0L) return reportedMs
+    return if (reportedMs > estimatedMs * 3L / 2L) estimatedMs * 11L / 10L else reportedMs
+}
+
+/**
+ * Error decoder/extractor pada file rusak/terpotong (mis. "invalid
+ * backstep" MP3 lawas) tidak boleh menghentikan pemutaran dalam diam:
+ * lagu dianggap selesai dan antrean lanjut. Error IO hanya diperlakukan
+ * sama bila lagu sudah berjalan cukup jauh (EOF prematur), agar
+ * gangguan jaringan di awal lagu tetap memakai jalur error biasa.
+ */
+internal fun shouldAdvanceOnPlayerError(errorCode: Int, positionMs: Long): Boolean =
+    when (errorCode) {
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> true
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+        PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+        PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
+        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE -> positionMs > 10_000L
+        else -> positionMs > 10_000L
+    }
+
+/**
+ * EOF prematur: posisi sudah mencapai durasi masuk akal dan tidak ada
+ * data terbuffer di depan posisi, tetapi player belum STATE_ENDED
+ * (header mengklaim durasi lebih panjang dari isi file).
+ */
+internal fun isPrematureAudioEnd(positionMs: Long, saneDurationMs: Long, bufferedPositionMs: Long): Boolean =
+    saneDurationMs > 5_000L &&
+        positionMs > 5_000L &&
+        positionMs >= saneDurationMs - 400L &&
+        bufferedPositionMs <= positionMs + 1_500L
+
+/**
  * Mesin pemutar musik persisten milik ServiceLocator + MediaSessionService.
  * Bertahan saat dialog pratinjau ditutup, aplikasi ditutup/diswipe, dan saat layar dimatikan,
  * mendukung mode acak (shuffle), auto-advance antrean, sinkronisasi durasi FLAC/progresif,
@@ -112,6 +165,18 @@ class BackgroundMusicEngine(
 
     @Volatile
     private var lastNotificationHeartbeatMs: Long = 0L
+
+    @Volatile
+    private var consecutiveErrorSkips: Int = 0
+
+    @Volatile
+    private var lastProgressPositionMs: Long = -1L
+
+    @Volatile
+    private var lastProgressAtElapsedMs: Long = 0L
+
+    @Volatile
+    private var stallHandledGeneration: Long = -1L
 
     private val playGeneration = AtomicLong(0L)
     private val navScanToken = AtomicLong(0L)
@@ -856,6 +921,9 @@ class BackgroundMusicEngine(
         boundMediaGeneration = -1L
         boundMediaUri = null
         lastHandledEndedGeneration = -1L
+        lastProgressPositionMs = -1L
+        lastProgressAtElapsedMs = 0L
+        stallHandledGeneration = -1L
         currentGenDesiredPlayWhenReady = autoPlay
         currentStreamItemId = item.id
 
@@ -1344,10 +1412,34 @@ class BackgroundMusicEngine(
         }
     }
 
+    private fun playerAudioBitrateBps(player: ExoPlayer): Int {
+        for (group in player.currentTracks.groups) {
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                val bitrate = maxOf(format.bitrate, format.averageBitrate)
+                if (bitrate > 0) return bitrate
+            }
+        }
+        return 0
+    }
+
+    /**
+     * Durasi tampilan yang tidak lagi memakai max-merge buta: durasi
+     * header yang menggelembung (file terpotong) dibatasi estimasi
+     * ukuran/bitrate sehingga seekbar dan deteksi akhir lagu masuk akal.
+     */
+    private fun resolveSaneDurationMs(player: ExoPlayer): Long {
+        val reported = maxOf(
+            player.duration.coerceAtLeast(0L),
+            _previewStateFlow.value?.audioDurationMs ?: 0L
+        ).takeIf { it > 0L } ?: _musicState.value.durationMs
+        val sizeBytes = _musicState.value.activeItem?.sizeBytes ?: 0L
+        return saneAudioDurationMs(reported, sizeBytes, playerAudioBitrateBps(player))
+    }
+
     private fun syncStateFromExoPlayer(player: ExoPlayer) {
         val active = currentGenDesiredPlayWhenReady && isPlayerActivelyRunning(player)
-        val dur = player.duration.coerceAtLeast(0L)
-        val existingDur = maxOf(dur, _musicState.value.durationMs, _previewStateFlow.value?.audioDurationMs ?: 0L)
+        val existingDur = resolveSaneDurationMs(player)
         val pos = player.currentPosition.coerceAtLeast(0L)
             .let { if (existingDur > 0L) it.coerceAtMost(existingDur) else it }
 
@@ -1363,7 +1455,7 @@ class BackgroundMusicEngine(
                 previewState = updatedPreview ?: st.previewState,
                 isPlaying = active,
                 positionMs = pos,
-                durationMs = if (existingDur > 0L) existingDur else st.durationMs
+                durationMs = existingDur
             )
         }
         // Heartbeat berkala agar MusicPlaybackService dapat memulihkan
@@ -1392,10 +1484,52 @@ class BackgroundMusicEngine(
                 val player = sharedExoPlayer
                 if (player == null) break
                 syncStateFromExoPlayer(player)
+                if (checkPrematureEndOrStall(player)) break
                 if (!isPlayerActivelyRunning(player)) break
                 delay(350L)
             }
         }
+    }
+
+    /**
+     * Jaring pengaman file rusak/terpotong: bila posisi mencapai durasi
+     * masuk akal tanpa data terbuffer di depan (EOF prematur), atau
+     * posisi membeku lama padahal seharusnya bermain dan buffer habis,
+     * lagu dianggap selesai dan antrean lanjut — tidak pernah bisu
+     * menggantung. Mengembalikan true bila ticker harus berhenti.
+     */
+    private fun checkPrematureEndOrStall(player: ExoPlayer): Boolean {
+        val gen = playGeneration.get()
+        if (boundMediaGeneration != gen) return false
+        if (!currentGenDesiredPlayWhenReady || player.playerError != null) return false
+        val state = player.playbackState
+        if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return false
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+        val saneDurationMs = _musicState.value.durationMs
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+
+        if (positionMs > 10_000L) {
+            // Lagu terbukti berjalan sehat; reset jatah lewati-error.
+            consecutiveErrorSkips = 0
+        }
+        if (lastProgressPositionMs < 0L || positionMs > lastProgressPositionMs + 200L) {
+            lastProgressPositionMs = positionMs
+            lastProgressAtElapsedMs = nowElapsed
+        }
+
+        val prematureEnd = isPrematureAudioEnd(positionMs, saneDurationMs, bufferedMs)
+        val previewCompleted = _previewStateFlow.value?.isCompleted == true
+        val stalled = previewCompleted &&
+            positionMs > 5_000L &&
+            bufferedMs <= positionMs + 1_500L &&
+            lastProgressAtElapsedMs > 0L &&
+            nowElapsed - lastProgressAtElapsedMs >= STALL_TIMEOUT_MS
+        if (!prematureEnd && !stalled) return false
+        if (stallHandledGeneration == gen) return true
+        stallHandledGeneration = gen
+        onTrackPlaybackEnded(gen)
+        return true
     }
 
     private fun normalizeAudioQueue(
@@ -1420,9 +1554,8 @@ class BackgroundMusicEngine(
                     }
                 }
                 Player.STATE_READY -> {
-                    val dur = player.duration.coerceAtLeast(0L)
                     val curPreview = _previewStateFlow.value
-                    val resolvedDur = maxOf(dur, _musicState.value.durationMs, curPreview?.audioDurationMs ?: 0L)
+                    val resolvedDur = resolveSaneDurationMs(player)
                     val updatedPreview = if (resolvedDur > 0L && curPreview != null && (curPreview.audioDurationMs ?: 0L) != resolvedDur) {
                         curPreview.copy(audioDurationMs = resolvedDur).also { _previewStateFlow.value = it }
                     } else curPreview
@@ -1433,7 +1566,7 @@ class BackgroundMusicEngine(
                             isPreparing = false,
                             isBuffering = false,
                             isPlaying = running,
-                            durationMs = if (resolvedDur > 0L) resolvedDur else it.durationMs,
+                            durationMs = resolvedDur,
                             errorMessage = null
                         )
                     }
@@ -1496,6 +1629,22 @@ class BackgroundMusicEngine(
             val active = snap.activeItem
             val errGen = playGeneration.get()
             val snapshotNavToken = navScanToken.get()
+            val errorPositionMs = sharedExoPlayer?.currentPosition?.coerceAtLeast(0L)
+                ?: snap.positionMs
+            if (active != null && shouldAdvanceOnPlayerError(error.errorCode, errorPositionMs)) {
+                if (snap.autoAdvanceEnabled && consecutiveErrorSkips < MAX_CONSECUTIVE_ERROR_SKIPS) {
+                    // File rusak/terpotong: anggap lagu selesai dan lanjut
+                    // ke lagu berikutnya, jangan berhenti bisu.
+                    consecutiveErrorSkips++
+                    mainHandler.post { onTrackPlaybackEnded(errGen) }
+                } else {
+                    publishPlayerErrorState(
+                        errGen,
+                        "File audio rusak atau terpotong; ketuk Putar untuk coba lagi"
+                    )
+                }
+                return
+            }
             if (active != null && snap.autoAdvanceEnabled && !isOnlineSafe()) {
                 engineScope.launch(Dispatchers.IO) {
                     val orchestrator = orchestratorProvider()
@@ -1541,10 +1690,12 @@ class BackgroundMusicEngine(
         }
     }
 
-    private fun publishPlayerErrorState(expectedGen: Long) {
+    private fun publishPlayerErrorState(
+        expectedGen: Long,
+        msg: String = "Gagal memuat stream audio; ketuk Putar untuk coba lagi"
+    ) {
         if (playGeneration.get() != expectedGen) return
         val curPreview = _previewStateFlow.value
-        val msg = "Gagal memuat stream audio; ketuk Putar untuk coba lagi"
         val updatedPreview = curPreview?.copy(errorMessage = msg, isBuffering = false)
         _previewStateFlow.value = updatedPreview
         updateMusicStateAndNotify {
@@ -1623,5 +1774,7 @@ class BackgroundMusicEngine(
 
     private companion object {
         const val NOTIFICATION_HEARTBEAT_MS = 5_000L
+        const val MAX_CONSECUTIVE_ERROR_SKIPS = 10
+        const val STALL_TIMEOUT_MS = 10_000L
     }
 }
