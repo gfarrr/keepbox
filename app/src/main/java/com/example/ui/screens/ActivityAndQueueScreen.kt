@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -83,6 +81,7 @@ import com.example.data.prefs.UploadSpeedMode
 import com.example.security.SecureTokenStore
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidSegmentOption
@@ -308,13 +307,7 @@ fun ActivityAndQueueScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        LiquidHorizontalChipRow(modifier = Modifier.fillMaxWidth()) {
             LiquidStatusPill(
                 text = "Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} File",
                 color = glass.accentCyan,
@@ -383,12 +376,7 @@ fun ActivityAndQueueScreen(
                     TransferActivitySectionFilter.FAILED to failedItems.size
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            LiquidHorizontalChipRow(modifier = Modifier.fillMaxWidth()) {
                 TransferActivitySectionFilter.entries.forEach { sectionFilter ->
                     val isSelected = selectedSectionFilter == sectionFilter
                     val count = countsByFilter[sectionFilter] ?: 0
@@ -774,11 +762,9 @@ private fun SystemDiagnosticsTabContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Telemetry Quick Stats
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                LiquidHorizontalChipRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    fadeColor = glass.glassSurface
                 ) {
                     val isFgs = BackupForegroundService.isServiceCurrentlyForeground
                     LiquidStatusPill(

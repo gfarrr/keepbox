@@ -142,6 +142,7 @@ import com.example.ui.CollectionTab
 import com.example.ui.SortOption
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -848,12 +849,9 @@ fun CollectionScreen(
 
         // Category Tabs: Semua, Foto, Video, File, Musik, Love, Folder.
         // Baris dapat digeser kanan-kiri bila tab tidak muat di layar.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("collection_category_tabs"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        LiquidHorizontalChipRow(
+            modifier = Modifier.fillMaxWidth(),
+            rowModifier = Modifier.testTag("collection_category_tabs")
         ) {
             CollectionTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
@@ -924,13 +922,10 @@ fun CollectionScreen(
         // - Awan Centang Cyan: Hanya di Cloud (file lokal sudah tidak ada)
         // - Jam Oranye: Sedang proses
         // - Awan Biru: Belum di-backup
-        if (!isFolderListVisible) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("collection_status_filter_row"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        if (!isFolderListVisible) LiquidHorizontalChipRow(
+            modifier = Modifier.fillMaxWidth(),
+            rowModifier = Modifier.testTag("collection_status_filter_row"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             StatusFilterChip(
                 label = "Semua (${items.size})",

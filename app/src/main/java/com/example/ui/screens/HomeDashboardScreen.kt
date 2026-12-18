@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ListAlt
@@ -67,6 +65,7 @@ import com.example.network.ActiveNetworkSnapshot
 import com.example.ui.BotConnectionSummary
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -164,12 +163,9 @@ fun HomeDashboardScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Active Network, Policy, & Upload Speed Strip (scrollable agar selalu rapi)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                LiquidHorizontalChipRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    fadeColor = glass.glassSurfaceElevated
                 ) {
                     LiquidStatusPill(
                         text = networkSnapshot.transportLabel,
