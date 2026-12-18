@@ -150,7 +150,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `app name and unknown extension file enqueue`() = runBlocking {
-        assertEquals("Telegram Auto Backup", context.getString(R.string.app_name))
+        assertEquals("Keepbox", context.getString(R.string.app_name))
         val tempDir = File(context.cacheDir, "robo_univ_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
             val file1 = File(tempDir, "encrypted_vault.xcustom99").apply {
@@ -461,7 +461,7 @@ class ExampleRobolectricTest {
 
         // 7. Forensic Report Builder
         val fullReport = SystemDiagnosticTracker.buildForensicDiagnosticReport(context)
-        assertTrue(fullReport.contains("TELEGRAM AUTO BACKUP — STAGE 1 FORENSIC DIAGNOSTIC REPORT"))
+        assertTrue(fullReport.contains("KEEPBOX — STAGE 1 FORENSIC DIAGNOSTIC REPORT"))
         assertTrue(fullReport.contains("LIVE MEMORY SNAPSHOT"))
         assertTrue(fullReport.contains("FORENSIC DIAGNOSTIC EVENTS"))
     }

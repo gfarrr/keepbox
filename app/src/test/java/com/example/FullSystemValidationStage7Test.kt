@@ -166,7 +166,7 @@ class FullSystemValidationStage7Test {
                 context = context,
                 persistedDiagnostics = dao.getRecentDiagnosticsSnapshot()
             )
-            assertTrue(report.contains("TELEGRAM AUTO BACKUP"))
+            assertTrue(report.contains("KEEPBOX"))
             assertFalse("Forensic report must never leak bot token", report.contains("AAH_SecretTokenValue"))
         }
     }
