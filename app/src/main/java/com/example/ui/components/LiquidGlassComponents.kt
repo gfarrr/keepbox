@@ -49,11 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -139,12 +142,68 @@ fun LiquidGlassBackdrop(
 }
 
 /**
+ * Fraksi alpha fade chip dari tepi (1f) ke dalam (0f) mengikuti kurva kosinus
+ * 0,5 * (1 + cos(pi * t)) pada t = 0,0; 0,1; ...; 1,0. Turunan kurva nol di
+ * kedua ujung, jadi tidak ada garis potong lurus di batas dalam fade dan
+ * transisinya terasa seperti blur, bukan gradasi linear yang patah di tengah.
+ */
+private val ChipFadeCosineAlphaFractions = floatArrayOf(
+    1f, 0.9755f, 0.9045f, 0.7939f, 0.6545f, 0.5f,
+    0.3455f, 0.2061f, 0.0955f, 0.0245f, 0f
+)
+
+/**
+ * Brush satu tepi chip: alpha bergerak dari [edgeAlpha] di tepi luar ke
+ * [innerAlpha] di batas dalam mengikuti kurva kosinus di atas. Semua stop
+ * memakai RGB [color] yang sama dan hanya alpha-nya yang berubah, termasuk
+ * stop beralpha 0 (bukan [Color.Transparent] yang RGB-nya hitam), agar
+ * ujung fade tidak menggelap jadi fringe hitam.
+ *
+ * [startX]/[endX] wajib eksplisit dalam koordinat canvas baris: koordinat
+ * shader Brush bersifat absolut, jadi gradient tanpa startX/endX pada
+ * drawRect yang digeser ke tepi kanan hanya menyampling ujung clamp-nya —
+ * hasilnya pita solid beralpha puncak dengan garis potong lurus di batas
+ * dalam (bug fade beta.2), bukan gradasi. Pemanggil membuat brush ini di
+ * drawWithCache, jadi hanya dibuat ulang saat ukuran/tema berubah, bukan
+ * per frame scroll.
+ */
+private fun chipEdgeBrush(
+    color: Color,
+    edgeAlpha: Float,
+    innerAlpha: Float,
+    edgeAtLeft: Boolean,
+    startX: Float,
+    endX: Float
+): Brush {
+    val lastIndex = ChipFadeCosineAlphaFractions.lastIndex
+    val stops = Array(ChipFadeCosineAlphaFractions.size) { index ->
+        // Posisi stop selalu menaik 0f -> 1f dari kiri ke kanan; untuk tepi
+        // kanan fraksi kosinus dibalik agar alpha tepi berada di sisi kanan.
+        val fractionIndex = if (edgeAtLeft) index else lastIndex - index
+        val position = index.toFloat() / lastIndex
+        val fraction = ChipFadeCosineAlphaFractions[fractionIndex]
+        position to color.copy(
+            alpha = innerAlpha + (edgeAlpha - innerAlpha) * fraction
+        )
+    }
+    return Brush.horizontalGradient(*stops, startX = startX, endX = endX)
+}
+
+/**
  * Baris chip horizontal dengan gradasi memudar di tepi yang masih punya isi,
- * agar pengguna tahu baris bisa digeser (bukan kepotong). Fade digambar di
- * draw phase (bukan node overlay), jadi tidak memengaruhi ukuran baris,
- * tidak punya pointer input sehingga ketukan chip di tepi dan gesture scroll
- * tetap lewat, dan boolean tepi yang berbalik hanya menginvalidasi draw,
- * bukan memicu recomposition per frame scroll.
+ * agar pengguna tahu baris bisa digeser (bukan kepotong). Fade selebar
+ * 48.dp berupa dua lapis: veil abu lembut (warna [fadeColor] permukaan/
+ * latar tema yang digeser ke abu
+ * [com.example.ui.theme.LiquidGlassColors.textSecondary], bukan hitam
+ * pekat) lalu mask alpha DstIn yang melarutkan chip+veil ke latar asli
+ * sampai sisa samar di tepi luar. Mask inilah yang menghilangkan garis
+ * potong lurus di semua sisi rect fade (batas dalam, atas/bawah, dan tepi
+ * luar): veil abu saja akan terlihat sebagai kotak abu bergaris tegas
+ * karena RGB-nya sengaja beda dari latar. Fade digambar di draw phase
+ * (bukan node overlay), jadi tidak memengaruhi ukuran baris, tidak punya
+ * pointer input sehingga ketukan chip di tepi dan gesture scroll tetap
+ * lewat, dan boolean tepi yang berbalik hanya menginvalidasi draw, bukan
+ * memicu recomposition per frame scroll.
  */
 @Composable
 fun LiquidHorizontalChipRow(
@@ -162,47 +221,92 @@ fun LiquidHorizontalChipRow(
     val showEnd by remember(state) {
         derivedStateOf { state.maxValue != Int.MAX_VALUE && state.canScrollForward }
     }
-    val edge = remember(fadeColor) { fadeColor.copy(alpha = maxOf(fadeColor.alpha, 0.88f)) }
-    val startBrush = remember(edge) {
-        Brush.horizontalGradient(
-            0f to edge,
-            0.55f to edge.copy(alpha = edge.alpha * 0.45f),
-            1f to Color.Transparent
+    val glass = LocalLiquidGlassColors.current
+    // Veil abu lembut: RGB permukaan/latar pemanggil (card di Beranda dan
+    // diagnostik Aktivitas, bgMiddle di backdrop Aktivitas/Koleksi) digeser
+    // ke textSecondary yang memang abu bertint palet aktif. Di mode gelap
+    // ini mengangkat warna dari nyaris hitam jadi abu slate; di mode terang
+    // menurunkannya jadi abu muda. Alpha veil sengaja tipis karena pelarutan
+    // utama dikerjakan mask di bawah; veil hanya memberi semburat abu di
+    // tengah transisi, bukan pita penutup chip.
+    val veil = remember(fadeColor, glass.textSecondary, glass.isDark) {
+        lerp(
+            fadeColor.copy(alpha = 1f),
+            glass.textSecondary,
+            if (glass.isDark) 0.26f else 0.20f
         )
     }
-    val endBrush = remember(edge) {
-        Brush.horizontalGradient(
-            0f to Color.Transparent,
-            0.45f to edge.copy(alpha = edge.alpha * 0.45f),
-            1f to edge
-        )
-    }
+    val veilPeakAlpha = if (glass.isDark) 0.40f else 0.34f
+    // Sisa alpha chip di tepi luar setelah mask: cukup samar untuk terasa
+    // melarut seperti blur, cukup terlihat untuk tahu masih ada isi.
+    val maskFloorAlpha = if (glass.isDark) 0.22f else 0.26f
     Box(
-        modifier = modifier.drawWithContent {
-            drawContent()
-            // Dibaca di draw phase: perubahan boolean hanya menggambar ulang
-            // fade selebar 28.dp, tanpa recomposition/relayout baris chip.
-            // Jangan ganti dengan overlay Box fillMaxHeight: di Column
-            // berconstraint tinggi terbatas overlay itu mengembang setinggi
-            // sisa layar dan mendorong konten di bawahnya, sedangkan di
-            // LazyColumn (tinggi tak terbatas) tingginya jadi 0.
-            val edgePx = 28.dp.toPx().coerceAtMost(size.width)
-            val startIsLeft = layoutDirection == LayoutDirection.Ltr
-            if (showStart) {
-                drawRect(
-                    brush = if (startIsLeft) startBrush else endBrush,
-                    topLeft = Offset(if (startIsLeft) 0f else size.width - edgePx, 0f),
-                    size = Size(edgePx, size.height)
+        modifier = modifier
+            // Offscreen wajib dan harus di luar drawWithCache: mask DstIn
+            // hanya boleh menghapus isi baris ini, bukan card/backdrop di
+            // belakangnya. Layer-nya hanya selebar baris x setinggi chip.
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                // Feather lebar agar transisi blur; dibatasi 38% lebar baris
+                // supaya fade kiri+kanan tidak tumpang tindih di tengah
+                // pada baris sempit. Brush di-cache per ukuran/tema dengan
+                // startX/endX eksplisit (lihat chipEdgeBrush).
+                val edgePx = 48.dp.toPx().coerceAtMost(size.width * 0.38f)
+                val rightStartX = size.width - edgePx
+                val leftVeilBrush = chipEdgeBrush(
+                    veil, veilPeakAlpha, 0f, edgeAtLeft = true,
+                    startX = 0f, endX = edgePx
                 )
-            }
-            if (showEnd) {
-                drawRect(
-                    brush = if (startIsLeft) endBrush else startBrush,
-                    topLeft = Offset(if (startIsLeft) size.width - edgePx else 0f, 0f),
-                    size = Size(edgePx, size.height)
+                val rightVeilBrush = chipEdgeBrush(
+                    veil, veilPeakAlpha, 0f, edgeAtLeft = false,
+                    startX = rightStartX, endX = size.width
                 )
+                // Mask DstIn hanya membaca alpha sumber, RGB tidak dipakai.
+                val leftMaskBrush = chipEdgeBrush(
+                    Color.Black, maskFloorAlpha, 1f, edgeAtLeft = true,
+                    startX = 0f, endX = edgePx
+                )
+                val rightMaskBrush = chipEdgeBrush(
+                    Color.Black, maskFloorAlpha, 1f, edgeAtLeft = false,
+                    startX = rightStartX, endX = size.width
+                )
+                onDrawWithContent {
+                    drawContent()
+                    // Boolean tepi dibaca di draw phase: perubahannya hanya
+                    // menggambar ulang fade, tanpa recomposition/relayout
+                    // baris chip. Jangan ganti dengan overlay Box
+                    // fillMaxHeight: di Column berconstraint tinggi terbatas
+                    // overlay itu mengembang setinggi sisa layar dan
+                    // mendorong konten di bawahnya, sedangkan di LazyColumn
+                    // (tinggi tak terbatas) tingginya jadi 0.
+                    // RTL: awal baris di kanan, jadi showStart menggambar
+                    // tepi kanan dan showEnd tepi kiri.
+                    val startIsLeft = layoutDirection == LayoutDirection.Ltr
+                    val showLeft = if (startIsLeft) showStart else showEnd
+                    val showRight = if (startIsLeft) showEnd else showStart
+                    if (showLeft) {
+                        val edgeSize = Size(edgePx, size.height)
+                        drawRect(brush = leftVeilBrush, topLeft = Offset.Zero, size = edgeSize)
+                        drawRect(
+                            brush = leftMaskBrush,
+                            topLeft = Offset.Zero,
+                            size = edgeSize,
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    if (showRight) {
+                        val edgeSize = Size(edgePx, size.height)
+                        val topLeft = Offset(rightStartX, 0f)
+                        drawRect(brush = rightVeilBrush, topLeft = topLeft, size = edgeSize)
+                        drawRect(
+                            brush = rightMaskBrush,
+                            topLeft = topLeft,
+                            size = edgeSize,
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
             }
-        }
     ) {
         Row(
             modifier = rowModifier
