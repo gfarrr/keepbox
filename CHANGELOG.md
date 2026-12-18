@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.5.0-beta.2 (Build 166)
+
+- **Antrean Hantu Diperbaiki:** Hitungan antrean tidak lagi menampilkan file yang sebenarnya sudah gagal dan menunggu pemulihan, atau duplikat basi dari file yang sudah selesai ter-backup. File yang sumbernya ditolak izin folder kini berhenti dengan status gagal yang jelas dan bisa diulang manual setelah izin diperbaiki, bukan nyangkut di antrean tanpa akhir. Bila salinan file yang sama terbaca dari lokasi lain, backup dilanjutkan dari salinan itu.
+- **Folder WhatsApp di Dalam DCIM:** Subfolder pantauan SAF yang ditolak izin baca (misalnya DCIM/WhatsApp) kini hanya dilewati, bukan menggagalkan seluruh pemindaian folder dan memunculkan error berulang. File yang tidak terbaca tidak lagi dimasukkan ke antrean, dan akan ditemukan lagi otomatis setelah izinnya beres.
+- **Penanda Baris Chip Bisa Digeser:** Baris chip di Beranda, Aktivitas, dan Koleksi yang isinya melebihi lebar layar kini memudar halus di tepi yang masih punya isi, agar jelas baris itu bisa digeser kanan-kiri dan bukan kepotong. Tepi yang sudah mentok tidak menampilkan gradasi, dan chip di tepi tetap bisa diketuk.
+- **Pengaturan Ringkas Berkelompok:** Halaman Pengaturan kini berupa daftar menu ringkas berkelompok (Bot Telegram; Backup & Jaringan; Penyimpanan & Tampilan) dengan ikon, nama, status singkat, dan panah. Ketuk kategori untuk membuka isinya; semua pengaturan lama tetap sama persis di dalam kategorinya, tombol kembali dan tombol Back Android kembali ke daftar menu, dan tombol Donasi tetap di bawah.
+
 ### v1.5.0-beta.1 (Build 165)
 
 - **Love di Koleksi:** Tombol love di dekat tombol tutup penampil foto, video, dan musik untuk menandai file favorit. Tab Love baru di Koleksi mengumpulkan semua file bertanda love agar cepat ditemukan.
