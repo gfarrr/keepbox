@@ -703,6 +703,16 @@ class BackgroundMusicPlayerTest {
             coverBitmap = magentaBitmap
         )
         assertEquals(context.getString(R.string.music_play_track), pausedNotif.actions!![1].title.toString())
+        // Kontrol notifikasi tidak boleh hilang saat jeda: notifikasi
+        // tetap ongoing selama sesi musik aktif.
+        assertTrue(
+            "Paused music notification must stay ongoing",
+            pausedNotif.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0
+        )
+        assertTrue(
+            "Playing music notification must stay ongoing",
+            notif.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0
+        )
         magentaBitmap.recycle()
     }
 
