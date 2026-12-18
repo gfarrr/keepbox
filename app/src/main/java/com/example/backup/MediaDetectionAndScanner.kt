@@ -3975,6 +3975,7 @@ class MediaDetectionAndScanner(
         var totalMetadataUnavailable = 0
         var totalPermissionErrors = 0
         var totalTruncationCount = 0
+        var totalSkippedSafSubtrees = 0
 
         val perFolderNewLimit = limit.coerceAtLeast(150)
 
@@ -4078,7 +4079,12 @@ class MediaDetectionAndScanner(
                     com.example.worker.SystemDiagnosticTracker.lastScanTimestamp = System.currentTimeMillis()
                 }
 
-                val completedFullPass = !traversalMetrics.truncated
+                // Subtree yang dilewati berarti traversal tidak utuh:
+                // jangan tandai initial/lastComplete seolah seluruh
+                // folder terbaca. lastPermissionError tetap dibersihkan
+                // karena izin pohonnya sendiri valid (tanpa spam error).
+                val completedFullPass = !traversalMetrics.truncated &&
+                    traversalMetrics.skippedSubtreesCount == 0
                 runCatching {
                     dao.updateMonitoredFolderScanState(
                         id = folder.id,
@@ -4099,6 +4105,14 @@ class MediaDetectionAndScanner(
                 totalNewDocuments += selectedFromFolder.size
                 totalUnchangedDocuments += traversalMetrics.unchangedCount
                 totalMetadataUnavailable += traversalMetrics.metadataUnavailableCount
+                // Subfolder yang dilewati (mis. "not a descendant") dan file
+                // baru yang tidak terbaca dihitung sebagai error izin pada
+                // ringkasan scan, tetapi TIDAK menaikkan SAF_PERMISSION_ERROR
+                // per folder: izin pohonnya sendiri masih valid dan sisa
+                // folder berhasil dipindai, jadi tidak ada spam diagnostik.
+                totalPermissionErrors += traversalMetrics.skippedSubtreesCount +
+                    traversalMetrics.unreadableCount
+                totalSkippedSafSubtrees += traversalMetrics.skippedSubtreesCount
                 if (traversalMetrics.truncated) {
                     totalTruncationCount++
                 }
@@ -4196,7 +4210,8 @@ class MediaDetectionAndScanner(
             status = safScanMode.name,
             details = "durationMs=${(System.currentTimeMillis() - safScanStartMs).coerceAtLeast(0L)} " +
                 "folders=${folders.size} entries=$totalEntriesExamined " +
-                "new=${result.size} unchanged=$totalUnchangedDocuments"
+                "new=${result.size} unchanged=$totalUnchangedDocuments " +
+                "skippedSubtrees=$totalSkippedSafSubtrees"
         )
         return SafScanInternalOutput(
             candidates = result,
@@ -4221,7 +4236,15 @@ class MediaDetectionAndScanner(
         var unchangedCount: Int = 0,
         var metadataUnavailableCount: Int = 0,
         var truncated: Boolean = false,
-        var lastExaminedDocId: String? = null
+        var lastExaminedDocId: String? = null,
+        // Subfolder yang tidak bisa didaftar di bawah pohon yang izinnya
+        // valid (mis. provider menolak "not a descendant" untuk
+        // primary:DCIM/WhatsApp di bawah primary:DCIM). Subtree itu saja
+        // yang dilewati; sisa folder tetap dipindai.
+        var skippedSubtreesCount: Int = 0,
+        // File baru/berubah yang URI dokumennya tidak bisa dibuka untuk
+        // dibaca; tidak dimasukkan kandidat agar tidak jadi antrean hantu.
+        var unreadableCount: Int = 0
     )
 
     private suspend fun collectSafLocalDirectoryIncremental(
@@ -4373,6 +4396,38 @@ class MediaDetectionAndScanner(
         }
     }
 
+    /**
+     * Probe keterbacaan dokumen SAF baru sebelum jadi kandidat antrean.
+     * Ukuran dari cursor saja tidak cukup: URI dokumen di bawah pohon yang
+     * ditolak provider (mis. "not a descendant") tetap punya COLUMN_SIZE,
+     * lalu masuk antrean dan gagal dibaca berulang sampai batas retry.
+     * Descriptor dibuka-tutup saja (tanpa membaca isi); stream hanya
+     * dicoba bila provider tidak mendukung descriptor sama sekali, bukan
+     * bila izinnya ditolak. Pengecualian: descriptor berukuran 0 padahal
+     * cursor melaporkan ukuran > 0 (file kosong/sedang ditulis) akan
+     * berputar di RETRY_WAIT mismatch ukuran yang mereset retryCount,
+     * jadi kasus itu diverifikasi dengan membaca 1 byte stream; dokumen
+     * virtual/pipe yang statSize-nya memang 0 tetap lolos bila terbaca.
+     */
+    private fun isSafDocumentReadable(docUri: Uri): Boolean {
+        if (docUri.toString() in simulatedSecurityExceptionUris) return false
+        return try {
+            val descriptor = context.contentResolver.openFileDescriptor(docUri, "r")
+            if (descriptor != null) {
+                val statSize = descriptor.use { it.statSize }
+                if (statSize == 0L) canReadCandidateUri(docUri) else true
+            } else {
+                canReadCandidateUri(docUri)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: Throwable) {
+            canReadCandidateUri(docUri)
+        }
+    }
+
     private suspend fun traverseSafDirectory(
         treeUri: Uri,
         treeUriStr: String,
@@ -4400,10 +4455,7 @@ class MediaDetectionAndScanner(
         if (currentDepth > metrics.maxDepthObserved) {
             metrics.maxDepthObserved = currentDepth
         }
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
-        if (childrenUri.toString() in simulatedSecurityExceptionUris) {
-            throw SecurityException("Izin akses dicabut pada subdirektori SAF $parentDocumentId")
-        }
+        var childrenUri: Uri? = null
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -4414,8 +4466,45 @@ class MediaDetectionAndScanner(
 
         var skippedCount = 0
         val subdirectories = mutableListOf<String>()
-        val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
-            ?: throw SecurityException("Provider dokumen mengembalikan cursor null untuk $childrenUri (izin SAF tidak valid)")
+        // Daftar anak subfolder bisa ditolak provider walau izin pohon
+        // valid, contoh nyata: pohon primary:DCIM berisi subfolder
+        // primary:DCIM/WhatsApp yang dijawab "is not a descendant of
+        // primary:DCIM". Dulu penolakan itu merambat keluar dan membuang
+        // SELURUH hasil folder (kandidat + metadata yang sudah terkumpul)
+        // plus SAF_PERMISSION_ERROR di setiap scan. Sekarang hanya subtree
+        // itu yang dilewati; penolakan di akar (depth 0) tetap dilempar
+        // sebagai izin pohon yang benar-benar dicabut/tidak valid.
+        val cursor = try {
+            // buildChildDocumentsUriUsingTree juga di dalam try: ID
+            // subfolder yang ditolak provider bisa melempar di sini,
+            // bukan hanya saat query.
+            val builtChildrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
+            childrenUri = builtChildrenUri
+            if (builtChildrenUri.toString() in simulatedSecurityExceptionUris) {
+                throw SecurityException("Izin akses dicabut pada subdirektori SAF $parentDocumentId")
+            }
+            context.contentResolver.query(builtChildrenUri, projection, null, null, null)
+                ?: throw SecurityException("Provider dokumen mengembalikan cursor null untuk $builtChildrenUri (izin SAF tidak valid)")
+        } catch (e: SecurityException) {
+            if (currentDepth == 0) throw e
+            metrics.skippedSubtreesCount++
+            recordSkippedFile(
+                childrenUri?.toString() ?: treeUriStr,
+                parentDocumentId.substringAfterLast('/').ifBlank { parentDocumentId },
+                "SAF_SUBTREE_UNREADABLE"
+            )
+            return 0
+        } catch (e: IllegalArgumentException) {
+            if (currentDepth == 0) throw e
+            metrics.skippedSubtreesCount++
+            recordSkippedFile(
+                childrenUri?.toString() ?: treeUriStr,
+                parentDocumentId.substringAfterLast('/').ifBlank { parentDocumentId },
+                "SAF_SUBTREE_UNREADABLE"
+            )
+            return 0
+        }
 
         val activeOrDoneStatuses = setOf(
             JobStatus.COMPLETED.name,
@@ -4433,6 +4522,13 @@ class MediaDetectionAndScanner(
             JobStatus.RETRY_WAIT.name
         )
 
+        // Penolakan provider juga bisa muncul di tengah iterasi cursor
+        // (moveToNext/getString/buildDocumentUriUsingTree), bukan hanya
+        // saat query. Di subtree, hentikan subtree ini saja: kandidat,
+        // metadata, dan subfolder yang sudah terkumpul tetap dipertahankan
+        // dan subfolder itu tetap ditelusuri di bawah. Di akar, tetap
+        // dilempar sebagai izin pohon yang tidak valid.
+        try {
         cursor.use { c ->
             val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -4639,6 +4735,21 @@ class MediaDetectionAndScanner(
                     break
                 }
 
+                // Kandidat backup baru wajib benar-benar terbaca. Tanpa
+                // probe ini file di subtree yang ditolak provider tetap
+                // terantre dari metadata cursor saja, lalu gagal dibaca
+                // berulang (antrean hantu). Scan tampilan Koleksi
+                // (includeAlreadyBackedUp) tidak di-probe agar file cloud
+                // yang sesaat tidak terbaca tidak hilang dari Koleksi, dan
+                // file unchanged yang sudah dikenal sudah dilewati O(1)
+                // jauh sebelum titik ini.
+                if (!includeAlreadyBackedUp && !isSafDocumentReadable(docUri)) {
+                    skippedCount++
+                    metrics.unreadableCount++
+                    recordSkippedFile(docUriStr, displayName, "UNREADABLE_STREAM")
+                    continue
+                }
+
                 val descriptor = UniversalFileFormatResolver.resolve(
                     rawFileName = displayName,
                     reportedMimeType = rawMime
@@ -4677,6 +4788,23 @@ class MediaDetectionAndScanner(
                 )
                 metrics.newCandidatesCount++
             }
+        }
+        } catch (e: SecurityException) {
+            if (currentDepth == 0) throw e
+            metrics.skippedSubtreesCount++
+            recordSkippedFile(
+                childrenUri?.toString() ?: treeUriStr,
+                parentDocumentId.substringAfterLast('/').ifBlank { parentDocumentId },
+                "SAF_SUBTREE_UNREADABLE"
+            )
+        } catch (e: IllegalArgumentException) {
+            if (currentDepth == 0) throw e
+            metrics.skippedSubtreesCount++
+            recordSkippedFile(
+                childrenUri?.toString() ?: treeUriStr,
+                parentDocumentId.substringAfterLast('/').ifBlank { parentDocumentId },
+                "SAF_SUBTREE_UNREADABLE"
+            )
         }
 
         for (subDirId in subdirectories) {

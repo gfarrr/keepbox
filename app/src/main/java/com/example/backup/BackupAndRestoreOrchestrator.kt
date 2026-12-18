@@ -417,6 +417,9 @@ class BackupAndRestoreOrchestrator(
         if (!isManualTrigger && !settings.autoBackupEnabled) return@withContext false
         if (!isManualTrigger && !canAttemptAutoDispatchOrSelfHeal()) return@withContext false
         val now = System.currentTimeMillis()
+        // Dibaca sekali, bukan per item FAILED_*: readBotConfig mem-parse
+        // vault setiap panggilan dan any{} bisa menyapu banyak baris gagal.
+        val botConfig = if (isManualTrigger) null else tokenStore.getBackupBotConfig()
         pendingItems.any { item ->
             when (item.status) {
                 JobStatus.PAUSED.name,
@@ -425,6 +428,24 @@ class BackupAndRestoreOrchestrator(
                 JobStatus.RESTORED.name,
                 JobStatus.FAILED_PERMANENT.name -> false
                 JobStatus.RETRY_WAIT.name -> isManualTrigger || item.nextRetryAt == null || item.nextRetryAt <= now
+                // Selaras dengan pemilihan item di processPendingQueue dan
+                // hasRunnablePendingItems: FAILED_RETRYABLE yang sudah
+                // mencapai batas retry untuk bot/tujuan yang sama tidak
+                // dijalankan antrean otomatis, jadi tidak boleh dianggap
+                // pekerjaan eligible yang membangunkan antrean berulang.
+                // Pemulihan berkala/manual tetap bisa menghidupkannya.
+                JobStatus.FAILED_RETRYABLE.name,
+                JobStatus.FAILED.name -> {
+                    if (isManualTrigger) {
+                        true
+                    } else {
+                        val sameBotAndTarget = botConfig != null &&
+                            item.botId == botConfig.effectiveBotId &&
+                            item.targetChatId == botConfig.verifiedChatId
+                        !(sameBotAndTarget &&
+                            item.retryCount >= settings.uploadSpeedMode.maxRetryAttempts)
+                    }
+                }
                 JobStatus.WAITING_NETWORK.name -> {
                     networkPolicyManager.evaluateUploadAllowed(
                         settings = settings,
@@ -1496,6 +1517,59 @@ class BackupAndRestoreOrchestrator(
                 item.status == JobStatus.COMPLETED.name ||
                     item.status == JobStatus.RESTORED.name ||
                     item.status == JobStatus.RESTORING.name
+
+            // 0. Duplikat basi terhadap baris selesai yang merupakan
+            // duplikat manual (allowDuplicateOverride). Pass 1-3 di bawah
+            // menyaring keluar semua baris allowDuplicateOverride, jadi
+            // baris pending normal dengan konten/URI yang sama persis
+            // tidak pernah terkelompok dengan baris selesai itu dan
+            // bertahan sebagai antrean hantu yang tertutup di Aktivitas.
+            // Baris pending manual tidak disentuh (sengaja diantrekan),
+            // baris selesai tidak pernah dihapus, dan kecocokan hanya
+            // identitas kuat: hash+ukuran atau sourceUri yang sama.
+            val completedAnchors = allItems.filter { isCompletedLike(it) }
+            if (completedAnchors.isNotEmpty()) {
+                val completedHashSizes = completedAnchors
+                    .filter { it.sha256.isNotBlank() && it.sizeBytes > 0L }
+                    .mapTo(HashSet()) { "${it.sha256}:${it.sizeBytes}" }
+                val completedBySourceUri = completedAnchors
+                    .filter { it.sourceUri.isNotBlank() }
+                    .groupBy { it.sourceUri }
+                val pendingStatuses = setOf(
+                    JobStatus.NOT_BACKED_UP.name,
+                    JobStatus.DISCOVERED.name,
+                    JobStatus.WAITING.name,
+                    JobStatus.QUEUED.name,
+                    JobStatus.WAITING_NETWORK.name,
+                    JobStatus.PARTIAL.name,
+                    JobStatus.PAUSED.name,
+                    JobStatus.RETRY_WAIT.name,
+                    JobStatus.FAILED_RETRYABLE.name
+                )
+                for (item in allItems) {
+                    if (item.allowDuplicateOverride ||
+                        item.status !in pendingStatuses ||
+                        activeItemJobs.containsKey(item.id)
+                    ) {
+                        continue
+                    }
+                    val sameContent = item.sha256.isNotBlank() &&
+                        item.sizeBytes > 0L &&
+                        "${item.sha256}:${item.sizeBytes}" in completedHashSizes
+                    // URI sama saja tidak cukup: file bisa berubah setelah
+                    // backup selesai. Ukuran harus sama dan hash tidak
+                    // boleh bertentangan.
+                    val sameSource = item.sourceUri.isNotBlank() &&
+                        completedBySourceUri[item.sourceUri].orEmpty().any { anchor ->
+                            anchor.sizeBytes == item.sizeBytes &&
+                                (item.sha256.isBlank() || anchor.sha256.isBlank() ||
+                                    anchor.sha256 == item.sha256)
+                        }
+                    if (sameContent || sameSource) {
+                        idsToDelete.add(item.id)
+                    }
+                }
+            }
 
             for ((_, group) in byUri) {
                 if (group.size > 1) {
@@ -2590,6 +2664,35 @@ class BackupAndRestoreOrchestrator(
         return false
     }
 
+    /**
+     * Sumber ada tetapi provider menolak membacanya (izin SAF dicabut,
+     * dokumen "not a descendant" dari pohonnya, permission denied).
+     * Berbeda dari kegagalan jaringan: mengulang otomatis tanpa perubahan
+     * izin/struktur folder tidak akan berhasil, jadi setelah batas retry
+     * item harus berhenti sebagai FAILED_PERMANENT yang terlihat di
+     * Aktivitas (tetap bisa diulang manual), bukan FAILED_RETRYABLE yang
+     * dihidupkan lagi pemulihan berkala tanpa akhir.
+     */
+    private fun isInaccessibleLocalSourceThrowable(throwable: Throwable?): Boolean {
+        var current = throwable
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current is SecurityException) return true
+            val msg = current.message?.lowercase().orEmpty()
+            if (msg.contains("not a descendant") ||
+                msg.contains("permission denied") ||
+                msg.contains("permission denial") ||
+                msg.contains("izin akses ditolak") ||
+                msg.contains("izin baca saf tidak valid")
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
     internal suspend fun executeSingleBackupJob(itemId: String, isManualTrigger: Boolean) = withContext(Dispatchers.IO) {
         var item = dao.getItemById(itemId) ?: return@withContext
         if (!isManualTrigger && !preferences.getSnapshot().autoBackupEnabled) {
@@ -2685,7 +2788,10 @@ class BackupAndRestoreOrchestrator(
             PolicyCheckResult.Allowed -> Unit
         }
 
-        val sourceUri = Uri.parse(item.sourceUri)
+        // URI yang benar-benar dibaca untuk upload; bisa diganti di bawah
+        // dengan URI fallback yang terbaca bila URI tercatat ditolak
+        // provider. sourceUri di database tidak diubah.
+        var sourceUri = Uri.parse(item.sourceUri)
         val maxPartBytes = settings.chunkSizeMiB.toLong() * 1024L * 1024L
         val jobStartedAtMillis = System.currentTimeMillis()
 
@@ -2709,7 +2815,24 @@ class BackupAndRestoreOrchestrator(
         val existingSavedParts = dao.getPartsForItem(itemId)
         val allPartsAlreadyOnTelegram = item.totalParts > 0 &&
             existingSavedParts.count { it.telegramFileId.isNotBlank() && it.partSizeBytes > 0L } >= item.totalParts
-        if (!allPartsAlreadyOnTelegram && !isOriginalLocalFilePresent(item)) {
+        // Resolusi sumber yang sama dengan pemeriksaan keberadaan file:
+        // URI tercatat bisa ditolak provider (mis. dokumen SAF
+        // "not a descendant" di bawah pohon DCIM) sementara file yang sama
+        // terbaca lewat MediaStore/metadata SAF berdasarkan nama+ukuran.
+        // Dulu keberadaan file lolos lewat fallback itu, tetapi upload
+        // tetap membaca URI tercatat yang ditolak, gagal SecurityException,
+        // mencapai batas retry, lalu dihidupkan lagi pemulihan berkala
+        // tanpa akhir (antrean hantu). Sekarang upload membaca URI
+        // fallback yang terbukti terbaca itu.
+        val resolvedSource = if (allPartsAlreadyOnTelegram) {
+            null
+        } else {
+            resolveLocalMediaSource(item = item)
+        }
+        if (resolvedSource != null) {
+            sourceUri = resolvedSource.uri
+        }
+        if (!allPartsAlreadyOnTelegram && resolvedSource == null) {
             // Sumber tidak terbaca bisa sesaat (provider/SD belum siap
             // setelah restart): coba lagi terjadwal sebelum permanen.
             if (item.retryCount < 3) {
@@ -3727,12 +3850,26 @@ class BackupAndRestoreOrchestrator(
                 logger.log("WARN", "BACKUP", "Mismatch Ukuran, Menunggu Stabil: ${item.displayName}", finalErrMsg)
             } else {
                 val canRetryWithinCap = nextRetryCount < maxRetries
-                val nextStatus = if (canRetryWithinCap) JobStatus.RETRY_WAIT.name else JobStatus.FAILED_RETRYABLE.name
+                // Sumber yang ditolak provider tidak akan sembuh oleh
+                // pemulihan berkala: di batas retry berhenti permanen
+                // (terlihat Gagal di Aktivitas, bisa diulang manual
+                // setelah izin/folder diperbaiki) agar tidak berputar
+                // FAILED_RETRYABLE -> dihidupkan -> gagal lagi tanpa akhir.
+                val inaccessibleSource = isInaccessibleLocalSourceThrowable(e)
+                val nextStatus = when {
+                    canRetryWithinCap -> JobStatus.RETRY_WAIT.name
+                    inaccessibleSource -> JobStatus.FAILED_PERMANENT.name
+                    else -> JobStatus.FAILED_RETRYABLE.name
+                }
                 val backoffMs = speedMode.computeRetryDelaySeconds(latestSnapshot.retryCount, null) * 1000L
-                val finalErrMsg = if (canRetryWithinCap) {
-                    "$msg (Menunggu jadwal ulang $nextRetryCount/$maxRetries)"
-                } else {
-                    "Batas percobaan ulang ($maxRetries kali) tercapai: $msg"
+                val finalErrMsg = when {
+                    canRetryWithinCap ->
+                        "$msg (Menunggu jadwal ulang $nextRetryCount/$maxRetries)"
+                    inaccessibleSource ->
+                        "File sumber tidak dapat dibaca dari penyimpanan/izin folder saat ini: $msg. " +
+                            "Periksa izin folder pantauan lalu ulangi manual dari Aktivitas."
+                    else ->
+                        "Batas percobaan ulang ($maxRetries kali) tercapai: $msg"
                 }
                 dao.upsertItem(
                     latestSnapshot.copy(
@@ -3740,7 +3877,7 @@ class BackupAndRestoreOrchestrator(
                         retryCount = nextRetryCount,
                         nextRetryAt = if (canRetryWithinCap) now + backoffMs else null,
                         lastError = finalErrMsg,
-                        errorPermanent = false,
+                        errorPermanent = nextStatus == JobStatus.FAILED_PERMANENT.name,
                         updatedAt = now
                     )
                 )
