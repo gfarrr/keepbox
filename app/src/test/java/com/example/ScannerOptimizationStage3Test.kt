@@ -26,6 +26,7 @@ import com.example.data.db.BackupDatabase
 import com.example.data.db.BackupItemEntity
 import com.example.data.db.JobStatus
 import com.example.data.db.MonitoredFolderEntity
+import com.example.data.db.SafDocumentMetadataEntity
 import com.example.data.prefs.AppPreferencesRepository
 import com.example.data.prefs.NetworkPolicyMode
 import com.example.data.prefs.UploadSpeedMode
@@ -41,6 +42,7 @@ import com.example.network.TelegramIncomingUpdate
 import com.example.network.TelegramLoggingClient
 import com.example.network.TelegramWebhookInfo
 import com.example.security.SecureTokenStore
+import com.example.security.VerifiedBotConfig
 import com.example.worker.SystemDiagnosticTracker
 import java.io.File
 import java.io.FileNotFoundException
@@ -541,6 +543,198 @@ class ScannerOptimizationStage3Test {
         assertEquals(20, secondScan.safUnchangedDocuments)
         // Pastikan tidak ada pembukaan FileDescriptor tambahan saat scan kedua untuk file yang tidak berubah
         assertEquals(fdOpensAfterFirstScan, Stage3FakeSafDocumentsProvider.openFdCount.get())
+    }
+
+    /**
+     * Subfolder yang ditolak provider ("not a descendant", mis.
+     * primary:DCIM/WhatsApp di bawah pohon primary:DCIM) hanya melewati
+     * subtree itu: sisa folder tetap dipindai, kandidat yang sudah
+     * terkumpul tidak dibuang, file baru yang tidak terbaca tidak
+     * diantrekan, dan tidak ada SAF_PERMISSION_ERROR untuk foldernya.
+     */
+    @Test
+    fun safNonDescendantSubtree_skipsOnlyThatSubtreeAndUnreadableFiles() = runBlocking {
+        val treeUri = DocumentsContract.buildTreeDocumentUri(
+            Stage3FakeSafDocumentsProvider.AUTHORITY,
+            "primary:DCIM"
+        )
+        db.backupDao().insertMonitoredFolder(
+            MonitoredFolderEntity(
+                treeUri = treeUri.toString(),
+                displayName = "DCIM",
+                enabled = true,
+                addedAt = System.currentTimeMillis()
+            )
+        )
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM",
+            docId = "primary:DCIM/good_root.jpg",
+            displayName = "good_root.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            lastModified = 1_700_100_000_000L
+        )
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM",
+            docId = "primary:DCIM/unreadable.jpg",
+            displayName = "unreadable.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 8192L,
+            lastModified = 1_700_100_001_000L
+        )
+        Stage3FakeSafDocumentsProvider.unreadableDocIds.add("primary:DCIM/unreadable.jpg")
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM",
+            docId = "primary:DCIM/WhatsApp",
+            displayName = "WhatsApp",
+            mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+            sizeBytes = 0L,
+            lastModified = 1_700_100_002_000L,
+            createDiskBacking = false
+        )
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM/WhatsApp",
+            docId = "primary:DCIM/WhatsApp/hidden.jpg",
+            displayName = "hidden.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            lastModified = 1_700_100_003_000L
+        )
+        Stage3FakeSafDocumentsProvider.throwingChildrenParentIds.add("primary:DCIM/WhatsApp")
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM",
+            docId = "primary:DCIM/Camera",
+            displayName = "Camera",
+            mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+            sizeBytes = 0L,
+            lastModified = 1_700_100_004_000L,
+            createDiskBacking = false
+        )
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM/Camera",
+            docId = "primary:DCIM/Camera/good_camera.jpg",
+            displayName = "good_camera.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            lastModified = 1_700_100_005_000L
+        )
+
+        val result = scanner.scanCoordinator.submitScanAndAwait(
+            ScanRequest(
+                type = ScanType.SAF_INCREMENTAL,
+                source = ScanTriggerSource.SAF_SCANNER,
+                priority = ScanPriority.NEW_FILE_EVENT,
+                safTreeUris = setOf(treeUri.toString()),
+                scanAllSafFolders = false
+            )
+        )
+
+        assertEquals("SUCCESS", result.status)
+        assertEquals(2, result.enqueuedCount)
+        assertTrue(result.safPermissionErrors >= 1)
+        val names = db.backupDao().getAllItemsSnapshot().map { it.displayName }.toSet()
+        assertEquals(setOf("good_root.jpg", "good_camera.jpg"), names)
+        assertTrue(
+            "Subtree ditolak tidak boleh jadi SAF_PERMISSION_ERROR folder",
+            scanner.recentScanDiagnostics.none { it.status == "SECURITY_EXCEPTION" }
+        )
+        val folder = db.backupDao().getEnabledMonitoredFolders().single()
+        assertEquals(null, folder.lastPermissionError)
+    }
+
+    /**
+     * Antrean hantu lama: URI tercatat ditolak provider tetapi file sama
+     * terbaca lewat metadata SAF (nama+ukuran). Upload harus membaca URI
+     * fallback itu dan selesai, bukan gagal SecurityException berulang.
+     */
+    @Test
+    fun ghostQueueItem_unreadableRecordedUri_uploadsViaReadableSafFallback() = runBlocking {
+        val treeUri = DocumentsContract.buildTreeDocumentUri(
+            Stage3FakeSafDocumentsProvider.AUTHORITY,
+            "primary:DCIM"
+        )
+        Stage3FakeSafDocumentsProvider.addFile(
+            parentDocId = "primary:DCIM/Camera",
+            docId = "primary:DCIM/Camera/ghost.jpg",
+            displayName = "ghost.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 4096L,
+            lastModified = 1_700_100_000_000L
+        )
+        Stage3FakeSafDocumentsProvider.unreadableDocIds.add("primary:DCIM/WhatsApp/ghost.jpg")
+        val readableDocUri = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            "primary:DCIM/Camera/ghost.jpg"
+        )
+        db.backupDao().upsertSafMetadataBatch(
+            listOf(
+                SafDocumentMetadataEntity(
+                    docUri = readableDocUri.toString(),
+                    treeUri = treeUri.toString(),
+                    documentId = "primary:DCIM/Camera/ghost.jpg",
+                    parentDocumentId = "primary:DCIM/Camera",
+                    displayName = "ghost.jpg",
+                    mimeType = "image/jpeg",
+                    sizeBytes = 4096L,
+                    sizeKnown = true,
+                    providerLastModified = 1_700_100_000_000L,
+                    lastModifiedKnown = true,
+                    firstObservedAt = 1_700_100_000_000L,
+                    lastSeenAt = 1_700_100_000_000L
+                )
+            )
+        )
+        tokenStore.saveBackupBotConfig(
+            VerifiedBotConfig(
+                token = "101:test-token",
+                botId = 101L,
+                botUsername = "BackupBot",
+                botFirstName = "BackupBot",
+                verifiedChatId = 1001L,
+                verifiedChatTitle = "BackupChat",
+                verifiedUserId = 1L,
+                verifiedAt = System.currentTimeMillis(),
+                lastCheckedAt = System.currentTimeMillis(),
+                lastCheckOk = true
+            )
+        )
+        try {
+            val unreadableDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                "primary:DCIM/WhatsApp/ghost.jpg"
+            )
+            db.backupDao().upsertItem(
+                BackupItemEntity(
+                    id = "ghost_item",
+                    sourceUri = unreadableDocUri.toString(),
+                    displayName = "ghost.jpg",
+                    mimeType = "image/jpeg",
+                    category = BackupCategory.PHOTO.name,
+                    sizeBytes = 4096L,
+                    sha256 = "",
+                    status = JobStatus.FAILED_RETRYABLE.name,
+                    totalParts = 1,
+                    uploadedParts = 0,
+                    uploadedBytes = 0L,
+                    botId = 101L,
+                    targetChatId = 1001L,
+                    createdAt = 1_700_100_000_000L,
+                    updatedAt = 1_700_100_000_000L,
+                    backedUpAt = null,
+                    retryCount = 5,
+                    lastError = "Document primary:DCIM/WhatsApp/ghost.jpg is not a descendant of primary:DCIM"
+                )
+            )
+
+            orchestrator.executeSingleBackupJob("ghost_item", isManualTrigger = true)
+
+            assertEquals(
+                JobStatus.COMPLETED.name,
+                db.backupDao().getItemById("ghost_item")?.status
+            )
+        } finally {
+            tokenStore.clearBackupBotConfig()
+        }
     }
 
     /**
@@ -1122,10 +1316,17 @@ class Stage3FakeSafDocumentsProvider : ContentProvider() {
         private var safBackingDir: File? = null
         val queryCount = AtomicInteger(0)
         val openFdCount = AtomicInteger(0)
+        // Simulasi provider menolak daftar anak subfolder tertentu
+        // (mis. "Document primary:DCIM/WhatsApp is not a descendant of
+        // primary:DCIM") dan dokumen tertentu yang tidak bisa dibuka.
+        val throwingChildrenParentIds = ConcurrentHashMap.newKeySet<String>()
+        val unreadableDocIds = ConcurrentHashMap.newKeySet<String>()
 
         fun reset(rootDir: File) {
             childrenByParent.clear()
             docsById.clear()
+            throwingChildrenParentIds.clear()
+            unreadableDocIds.clear()
             queryCount.set(0)
             openFdCount.set(0)
             safBackingDir = File(rootDir, "saf_files").apply { mkdirs() }
@@ -1192,6 +1393,12 @@ class Stage3FakeSafDocumentsProvider : ContentProvider() {
         val childrenIdx = segments.indexOf("children")
         if (childrenIdx > 0) {
             val parentDocId = segments[childrenIdx - 1]
+            if (parentDocId in throwingChildrenParentIds) {
+                throw SecurityException(
+                    "Document $parentDocId is not a descendant of " +
+                        parentDocId.substringBeforeLast('/')
+                )
+            }
             val children = childrenByParent[parentDocId].orEmpty()
             for (doc in children) {
                 cursor.addRow(
@@ -1227,6 +1434,9 @@ class Stage3FakeSafDocumentsProvider : ContentProvider() {
         openFdCount.incrementAndGet()
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
             ?: throw FileNotFoundException("Cannot extract documentId from $uri")
+        if (docId in unreadableDocIds) {
+            throw SecurityException("Document $docId is not a descendant of its tree")
+        }
         val doc = docsById[docId] ?: throw FileNotFoundException("Missing SAF doc $docId")
         val file = doc.backingFile ?: throw FileNotFoundException("No backing file for $docId")
         val basePfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)

@@ -28,10 +28,12 @@ import com.example.network.NetworkPolicyManager
 import com.example.network.TelegramBackupClient
 import com.example.network.TelegramLoggingClient
 import com.example.security.SecureTokenStore
+import com.example.security.VerifiedBotConfig
 import com.example.ui.CollectionTab
 import com.example.ui.MainBackupViewModel
 import com.example.ui.SortOption
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -290,6 +292,152 @@ class BugFixRegressionTest {
         assertFalse(orchestrator.isOriginalLocalFilePresent(deletedLocalSchemeItem))
         assertFalse(orchestrator.isOriginalLocalFilePresent(missingFileItem))
         assertTrue(orchestrator.isOriginalLocalFilePresent(presentFileItem))
+    }
+
+    @Test
+    fun `ghost queue - failed retryable at cap and stale duplicate of completed do not count as antre and stale duplicate is cleaned`() = runBlocking {
+        fun item(
+            id: String,
+            sourceUri: String,
+            displayName: String,
+            sizeBytes: Long,
+            sha256: String,
+            status: String,
+            retryCount: Int = 0,
+            allowDuplicateOverride: Boolean = false
+        ) = BackupItemEntity(
+            id = id,
+            sourceUri = sourceUri,
+            displayName = displayName,
+            mimeType = "image/jpeg",
+            category = BackupCategory.PHOTO.name,
+            sizeBytes = sizeBytes,
+            sha256 = sha256,
+            status = status,
+            totalParts = 1,
+            uploadedParts = if (status == JobStatus.COMPLETED.name) 1 else 0,
+            uploadedBytes = if (status == JobStatus.COMPLETED.name) sizeBytes else 0L,
+            botId = 101L,
+            targetChatId = 1001L,
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_000_000L,
+            backedUpAt = if (status == JobStatus.COMPLETED.name) 1_700_000_010_000L else null,
+            retryCount = retryCount,
+            lastError = if (status == JobStatus.FAILED_RETRYABLE.name) "sumber ditolak provider" else null,
+            allowDuplicateOverride = allowDuplicateOverride
+        )
+
+        // Baris selesai hasil duplikat manual: pass dedup lama menyaring
+        // keluar allowDuplicateOverride sehingga pending normal dengan
+        // konten sama tidak pernah dibersihkan.
+        dao.upsertItem(
+            item(
+                id = "ghost_completed_manual",
+                sourceUri = "content://com.android.externalstorage.documents/tree/primary%3ADCIM/document/primary%3ADCIM%2FWhatsApp%2Fghost.jpg",
+                displayName = "ghost.jpg",
+                sizeBytes = 100_000L,
+                sha256 = "aaaa",
+                status = JobStatus.COMPLETED.name,
+                allowDuplicateOverride = true
+            )
+        )
+        dao.upsertItem(
+            item(
+                id = "ghost_pending_duplicate",
+                sourceUri = "content://media/external/images/media/777",
+                displayName = "ghost.jpg",
+                sizeBytes = 100_000L,
+                sha256 = "aaaa",
+                status = JobStatus.QUEUED.name
+            )
+        )
+        // Gagal mencapai batas retry: tampil Gagal di Aktivitas dan
+        // dilewati antrean otomatis, jadi bukan "Antre".
+        dao.upsertItem(
+            item(
+                id = "ghost_failed_at_cap",
+                sourceUri = "content://media/external/images/media/778",
+                displayName = "failed.jpg",
+                sizeBytes = 50_000L,
+                sha256 = "bbbb",
+                status = JobStatus.FAILED_RETRYABLE.name,
+                retryCount = 5
+            )
+        )
+        dao.upsertItem(
+            item(
+                id = "real_queued",
+                sourceUri = "content://media/external/images/media/779",
+                displayName = "real.jpg",
+                sizeBytes = 60_000L,
+                sha256 = "cccc",
+                status = JobStatus.QUEUED.name
+            )
+        )
+
+        assertEquals(
+            "Hanya antrean nyata yang dihitung di Beranda",
+            1,
+            dao.observeQueuedCount().first()
+        )
+
+        val deleted = orchestrator.deduplicateQueueItemsIfNeeded()
+        assertTrue("Duplikat basi harus dibersihkan nyata, bukan hanya disembunyikan", deleted >= 1)
+        assertEquals(null, dao.getItemById("ghost_pending_duplicate"))
+        assertNotNull(dao.getItemById("ghost_completed_manual"))
+        assertNotNull(dao.getItemById("ghost_failed_at_cap"))
+        assertEquals(1, dao.observeQueuedCount().first())
+    }
+
+    @Test
+    fun `ghost queue - failed retryable at cap is not eligible auto work but stays manual`() = runBlocking {
+        preferences.setAutoBackupEnabled(true)
+        tokenStore.saveBackupBotConfig(
+            VerifiedBotConfig(
+                token = "101:test-token",
+                botId = 101L,
+                botUsername = "BackupBot",
+                botFirstName = "BackupBot",
+                verifiedChatId = 1001L,
+                verifiedChatTitle = "BackupChat",
+                verifiedUserId = 1L,
+                verifiedAt = System.currentTimeMillis(),
+                lastCheckedAt = System.currentTimeMillis(),
+                lastCheckOk = true
+            )
+        )
+        try {
+            dao.upsertItem(
+                BackupItemEntity(
+                    id = "ghost_failed_only",
+                    sourceUri = "content://media/external/images/media/780",
+                    displayName = "failed_only.jpg",
+                    mimeType = "image/jpeg",
+                    category = BackupCategory.PHOTO.name,
+                    sizeBytes = 50_000L,
+                    sha256 = "dddd",
+                    status = JobStatus.FAILED_RETRYABLE.name,
+                    totalParts = 1,
+                    uploadedParts = 0,
+                    uploadedBytes = 0L,
+                    botId = 101L,
+                    targetChatId = 1001L,
+                    createdAt = 1_700_000_000_000L,
+                    updatedAt = 1_700_000_000_000L,
+                    backedUpAt = null,
+                    retryCount = 5,
+                    lastError = "Batas percobaan ulang tercapai"
+                )
+            )
+            assertFalse(
+                "Item gagal di batas retry tidak boleh membangunkan antrean otomatis berulang",
+                orchestrator.hasEligibleTransferWork(isManualTrigger = false)
+            )
+            assertTrue(orchestrator.hasEligibleTransferWork(isManualTrigger = true))
+            assertEquals(0, dao.observeQueuedCount().first())
+        } finally {
+            tokenStore.clearBackupBotConfig()
+        }
     }
 
     @OptIn(UnstableApi::class)
