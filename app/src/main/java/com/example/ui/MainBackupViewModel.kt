@@ -69,7 +69,9 @@ enum class CollectionTab(val label: String) {
     PHOTO("Foto"),
     VIDEO("Vidio"),
     FILE("File"),
-    MUSIC("Musik")
+    MUSIC("Musik"),
+    LOVE("Love"),
+    FOLDER("Folder")
 }
 
 enum class SortOption(val label: String) {
@@ -283,6 +285,31 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    // v1.5.0-beta.1: Love + folder custom Koleksi. Pengelompokan di app
+    // saja; file asli dan backup tidak berubah.
+    val collectionFolders: StateFlow<List<com.example.data.db.CollectionFolderEntity>> =
+        observeDaoOnIo { it.observeCollectionFolders() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val favoriteItemKeys: StateFlow<Set<String>> =
+        observeDaoOnIo { dao ->
+            dao.observeCollectionFavorites().map { favorites ->
+                favorites.mapTo(LinkedHashSet(favorites.size)) { it.itemKey }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    /** Keanggotaan folder: folderId -> kumpulan collectionItemKey. */
+    val collectionFolderMemberships: StateFlow<Map<Long, Set<String>>> =
+        observeDaoOnIo { dao ->
+            dao.observeCollectionFolderItems().map { rows ->
+                rows.groupBy({ it.folderId }, { it.itemKey })
+                    .mapValues { (_, keys) -> keys.toSet() }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val _openCollectionFolderId = MutableStateFlow<Long?>(null)
+    val openCollectionFolderId: StateFlow<Long?> = _openCollectionFolderId.asStateFlow()
+
     private val _sortOption = MutableStateFlow(SortOption.NEWEST)
     val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
 
@@ -292,6 +319,14 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         _sortOption
     ) { tab, query, sort ->
         Triple(tab, query, sort)
+    }
+
+    private val _collectionGroupInputs = combine(
+        favoriteItemKeys,
+        collectionFolderMemberships,
+        _openCollectionFolderId
+    ) { favorites, memberships, openFolderId ->
+        Triple(favorites, memberships, openFolderId)
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -308,8 +343,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         },
         _deviceMediaCandidates,
         _collectionFilterInputs,
+        _collectionGroupInputs,
         settingsState
-    ) { dbItems, deviceCandidates, filterTriple, settings ->
+    ) { dbItems, deviceCandidates, filterTriple, groupTriple, settings ->
         mergeFilterAndSortCollectionItems(
             dbItems = dbItems,
             deviceCandidates = deviceCandidates,
@@ -317,7 +353,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             query = filterTriple.second,
             sort = filterTriple.third,
             deletedHiddenUris = settings.deletedHiddenUris,
-            deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+            deletedLocalOnlyUris = settings.deletedLocalOnlyUris,
+            favoriteItemKeys = groupTriple.first,
+            openFolderItemKeys = groupTriple.third?.let { folderId ->
+                groupTriple.second[folderId] ?: emptySet()
+            }
         )
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -1993,7 +2033,248 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     // Collection Filters
     fun setCollectionTab(tab: CollectionTab) {
+        if (tab != CollectionTab.FOLDER) {
+            _openCollectionFolderId.value = null
+        }
+        if (tab == CollectionTab.FOLDER && _selectedCollectionTab.value != CollectionTab.FOLDER) {
+            // Pencarian di daftar folder berarti mencari nama folder, bukan
+            // file; jangan bawa kata kunci file dari tab sebelumnya.
+            _searchQuery.value = ""
+        }
         _selectedCollectionTab.value = tab
+    }
+
+    // --- v1.5.0-beta.1: Love + folder custom Koleksi ---
+
+    fun toggleFavoriteItem(item: BackupItemEntity) {
+        val key = com.example.data.db.collectionItemKey(item)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                // Baca status dari database, bukan StateFlow yang mungkin
+                // belum terisi/basi saat penampil baru dibuka.
+                if (locator.dao.isCollectionFavorite(key)) {
+                    locator.dao.deleteCollectionFavorite(key)
+                } else {
+                    locator.dao.insertCollectionFavorite(
+                        com.example.data.db.CollectionFavoriteEntity(itemKey = key)
+                    )
+                }
+            }.onFailure { err ->
+                postMessage("Gagal mengubah tanda Love: ${err.message}")
+            }
+        }
+    }
+
+    fun openCollectionFolder(folderId: Long?) {
+        // Kata kunci pencarian nama folder tidak boleh ikut menyaring isi
+        // folder (atau daftar folder saat kembali), nanti folder tampak kosong.
+        _searchQuery.value = ""
+        _openCollectionFolderId.value = folderId
+        if (folderId != null) {
+            _selectedCollectionTab.value = CollectionTab.FOLDER
+        }
+    }
+
+    fun createCollectionFolder(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.insertCollectionFolder(
+                    com.example.data.db.CollectionFolderEntity(name = cleanName)
+                )
+            }.onSuccess {
+                postMessage("Folder '$cleanName' dibuat.")
+            }.onFailure { err ->
+                postMessage("Gagal membuat folder: ${err.message}")
+            }
+        }
+    }
+
+    fun renameCollectionFolder(folderId: Long, name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.renameCollectionFolder(folderId, cleanName)
+            }.onFailure { err ->
+                postMessage("Gagal mengganti nama folder: ${err.message}")
+            }
+        }
+    }
+
+    /** Menghapus folder saja; file di dalamnya tidak ikut terhapus. */
+    fun deleteCollectionFolder(folderId: Long) {
+        if (_openCollectionFolderId.value == folderId) {
+            _openCollectionFolderId.value = null
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.deleteCollectionFolder(folderId)
+            }.onSuccess {
+                postMessage("Folder dihapus. File di dalamnya tetap aman.")
+            }.onFailure { err ->
+                postMessage("Gagal menghapus folder: ${err.message}")
+            }
+        }
+    }
+
+    private fun selectedCollectionItems(): List<BackupItemEntity> {
+        val selectedIds = _selectedCollectionItemIds.value
+        if (selectedIds.isEmpty()) return emptyList()
+        return filteredCatalogItems.value.filter { it.id in selectedIds }
+    }
+
+    /**
+     * File terpilih bisa berasal dari tab lain (pilihan tidak dibersihkan
+     * saat ganti tab). Bila daftar tampil saat ini tidak memuat semuanya,
+     * selesaikan dari gabungan seluruh Koleksi seperti jalur hapus massal.
+     */
+    private suspend fun resolveSelectedCollectionItems(): List<BackupItemEntity> {
+        val selectedIds = _selectedCollectionItemIds.value
+        if (selectedIds.isEmpty()) return emptyList()
+        val visible = selectedCollectionItems()
+        if (visible.size >= selectedIds.size) return visible
+        val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }
+            .getOrDefault(emptyList())
+        val settings = runCatching { locator.preferences.getSnapshot() }
+            .getOrDefault(settingsState.value)
+        val mergedAll = mergeFilterAndSortCollectionItems(
+            dbItems = dbItems,
+            deviceCandidates = _deviceMediaCandidates.value,
+            tab = CollectionTab.ALL,
+            query = "",
+            sort = _sortOption.value,
+            deletedHiddenUris = settings.deletedHiddenUris,
+            deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+        )
+        val byId = (visible + mergedAll).associateBy { it.id }
+        return selectedIds.mapNotNull { byId[it] }
+    }
+
+    /** Masukkan file terpilih (Pilih Banyak) ke folder yang sudah ada. */
+    fun addSelectedItemsToFolder(folderId: Long, folderName: String) {
+        if (_selectedCollectionItemIds.value.isEmpty()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val targets = resolveSelectedCollectionItems()
+            if (targets.isEmpty()) {
+                postMessage("File terpilih tidak ditemukan di Koleksi.")
+                return@launch
+            }
+            runCatching {
+                locator.dao.insertCollectionFolderItems(
+                    targets.map { item ->
+                        com.example.data.db.CollectionFolderItemEntity(
+                            folderId = folderId,
+                            itemKey = com.example.data.db.collectionItemKey(item)
+                        )
+                    }
+                )
+            }.onSuccess {
+                clearCollectionSelection()
+                postMessage("${targets.size} file dimasukkan ke folder '$folderName'.")
+            }.onFailure { err ->
+                postMessage("Gagal memasukkan ke folder: ${err.message}")
+            }
+        }
+    }
+
+    /** Buat folder baru lalu langsung masukkan file terpilih ke dalamnya. */
+    fun createFolderAndAddSelectedItems(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val targets = resolveSelectedCollectionItems()
+            runCatching {
+                val folderId = locator.dao.insertCollectionFolder(
+                    com.example.data.db.CollectionFolderEntity(name = cleanName)
+                )
+                if (targets.isNotEmpty()) {
+                    locator.dao.insertCollectionFolderItems(
+                        targets.map { item ->
+                            com.example.data.db.CollectionFolderItemEntity(
+                                folderId = folderId,
+                                itemKey = com.example.data.db.collectionItemKey(item)
+                            )
+                        }
+                    )
+                }
+                folderId
+            }.onSuccess {
+                clearCollectionSelection()
+                postMessage(
+                    if (targets.isEmpty()) {
+                        "Folder '$cleanName' dibuat."
+                    } else {
+                        "${targets.size} file dimasukkan ke folder '$cleanName'."
+                    }
+                )
+            }.onFailure { err ->
+                postMessage("Gagal membuat folder: ${err.message}")
+            }
+        }
+    }
+
+    /** Masukkan satu file (dari menu item) ke folder yang sudah ada. */
+    fun addItemToFolder(item: BackupItemEntity, folderId: Long, folderName: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.insertCollectionFolderItems(
+                    listOf(
+                        com.example.data.db.CollectionFolderItemEntity(
+                            folderId = folderId,
+                            itemKey = com.example.data.db.collectionItemKey(item)
+                        )
+                    )
+                )
+            }.onSuccess {
+                postMessage("File dimasukkan ke folder '$folderName'.")
+            }.onFailure { err ->
+                postMessage("Gagal memasukkan ke folder: ${err.message}")
+            }
+        }
+    }
+
+    /** Buat folder baru lalu langsung masukkan satu file ke dalamnya. */
+    fun createFolderAndAddItem(item: BackupItemEntity, name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val folderId = locator.dao.insertCollectionFolder(
+                    com.example.data.db.CollectionFolderEntity(name = cleanName)
+                )
+                locator.dao.insertCollectionFolderItems(
+                    listOf(
+                        com.example.data.db.CollectionFolderItemEntity(
+                            folderId = folderId,
+                            itemKey = com.example.data.db.collectionItemKey(item)
+                        )
+                    )
+                )
+            }.onSuccess {
+                postMessage("File dimasukkan ke folder '$cleanName'.")
+            }.onFailure { err ->
+                postMessage("Gagal membuat folder: ${err.message}")
+            }
+        }
+    }
+
+    /** Keluarkan satu file dari folder yang sedang dibuka; file tetap ada. */
+    fun removeItemFromOpenFolder(item: BackupItemEntity) {
+        val folderId = _openCollectionFolderId.value ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.deleteCollectionFolderItem(
+                    folderId,
+                    com.example.data.db.collectionItemKey(item)
+                )
+            }.onSuccess {
+                postMessage("File dikeluarkan dari folder. File tetap aman.")
+            }.onFailure { err ->
+                postMessage("Gagal mengeluarkan dari folder: ${err.message}")
+            }
+        }
     }
 
     fun setSearchQuery(query: String) {
@@ -3697,7 +3978,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             query: String,
             sort: SortOption,
             deletedHiddenUris: Set<String> = emptySet(),
-            deletedLocalOnlyUris: Set<String> = emptySet()
+            deletedLocalOnlyUris: Set<String> = emptySet(),
+            favoriteItemKeys: Set<String> = emptySet(),
+            openFolderItemKeys: Set<String>? = null
         ): List<BackupItemEntity> {
             val visibleDbItems = dbItems.filter { it.sourceUri !in deletedHiddenUris }
             val dbByUri = LinkedHashMap<String, BackupItemEntity>()
@@ -3890,6 +4173,21 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 CollectionTab.VIDEO -> allMerged.filter { it.category == "VIDEO" }
                 CollectionTab.FILE -> allMerged.filter { it.category == "FILE" }
                 CollectionTab.MUSIC -> allMerged.filter { it.category == "MUSIC" }
+                // Love: hanya file bertanda love. Antrean musik mengikuti
+                // daftar yang tampil, jadi memutar dari Love/Folder hanya
+                // mengantre musik di kelompok itu.
+                CollectionTab.LOVE -> allMerged.filter {
+                    com.example.data.db.collectionItemKey(it) in favoriteItemKeys
+                }
+                // Folder belum dibuka: layar menampilkan daftar folder,
+                // bukan item. Folder terbuka: hanya isi folder itu.
+                CollectionTab.FOLDER -> if (openFolderItemKeys == null) {
+                    emptyList()
+                } else {
+                    allMerged.filter {
+                        com.example.data.db.collectionItemKey(it) in openFolderItemKeys
+                    }
+                }
             }
 
             val bySearch = if (query.isBlank()) {
