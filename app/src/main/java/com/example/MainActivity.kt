@@ -646,6 +646,10 @@ private fun CollectionRoute(
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val isMultiSelectMode by viewModel.isCollectionMultiSelectMode.collectAsStateWithLifecycle()
     val selectedItemIds by viewModel.selectedCollectionItemIds.collectAsStateWithLifecycle()
+    val collectionFolders by viewModel.collectionFolders.collectAsStateWithLifecycle()
+    val collectionFolderMemberships by viewModel.collectionFolderMemberships.collectAsStateWithLifecycle()
+    val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
+    val openCollectionFolderId by viewModel.openCollectionFolderId.collectAsStateWithLifecycle()
 
     CollectionScreen(
         items = catalogItems,
@@ -670,6 +674,20 @@ private fun CollectionRoute(
         onSelectAllClick = viewModel::selectAllCollectionItems,
         onExitMultiSelect = viewModel::clearCollectionSelection,
         onBatchDeleteClick = viewModel::requestBatchDeleteSelectedItems,
+        folders = collectionFolders,
+        folderMemberships = collectionFolderMemberships,
+        favoriteItemKeys = favoriteItemKeys,
+        openFolderId = openCollectionFolderId,
+        onOpenFolder = viewModel::openCollectionFolder,
+        onCreateFolder = viewModel::createCollectionFolder,
+        onRenameFolder = viewModel::renameCollectionFolder,
+        onDeleteFolder = viewModel::deleteCollectionFolder,
+        onAddSelectedToFolder = viewModel::addSelectedItemsToFolder,
+        onCreateFolderAndAddSelected = viewModel::createFolderAndAddSelectedItems,
+        onAddItemToFolder = viewModel::addItemToFolder,
+        onCreateFolderAndAddItem = viewModel::createFolderAndAddItem,
+        onRemoveItemFromFolder = viewModel::removeItemFromOpenFolder,
+        onToggleFavorite = viewModel::toggleFavoriteItem,
         bottomContentPadding = bottomContentPadding
     )
 }
@@ -890,6 +908,7 @@ private fun InAppMediaPreviewHost(
     missingLocalItemIds: Set<String>
 ) {
     val activePreview = inAppMediaPreview ?: return
+    val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
     val previewItemId = activePreview.item.id
     val livePreviewTransferProgress by remember(previewItemId) {
         viewModel.activeTransfersMap
@@ -921,6 +940,8 @@ private fun InAppMediaPreviewHost(
 
     InAppMediaPreviewDialog(
         state = activePreview,
+        isFavorite = com.example.data.db.collectionItemKey(activePreview.item) in favoriteItemKeys,
+        onToggleFavorite = { viewModel.toggleFavoriteItem(activePreview.item) },
         isCloudOnly = activePreview.item.let {
             it.id in missingLocalItemIds ||
                 it.sourceUri.startsWith("deleted_local://") ||
