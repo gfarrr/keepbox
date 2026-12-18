@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
@@ -62,20 +66,28 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.db.MonitoredFolderEntity
@@ -1118,6 +1130,121 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        item {
+            SettingsDonationFooter()
+        }
+    }
+}
+
+/**
+ * Footer Pengaturan: tombol donasi minimalis di tengah, tulisan kecil di
+ * bawahnya. Pilihan donasi: Sociabuzz atau salin alamat kripto berlabel
+ * jaringan agar tidak salah kirim.
+ */
+@Composable
+private fun SettingsDonationFooter() {
+    val glass = LocalLiquidGlassColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var showDonation by remember { mutableStateOf(false) }
+    var copiedLabel by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        LiquidGlassButton(
+            text = "Donasi",
+            icon = Icons.Default.Favorite,
+            onClick = { copiedLabel = null; showDonation = true },
+            isPrimary = false,
+            testTag = "btn_donation",
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "© 2026 gfar",
+            style = MaterialTheme.typography.bodySmall,
+            color = glass.textSecondary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "by_gfar · dibuat dengan ❤️",
+            style = MaterialTheme.typography.bodySmall,
+            color = glass.textSecondary,
+            textAlign = TextAlign.Center
+        )
+    }
+
+    if (showDonation) {
+        Dialog(onDismissRequest = { showDonation = false }) {
+            LiquidGlassCard(isDialog = true, accentGlow = glass.accentCyan) {
+                Text(
+                    text = "Dukung Pengembang",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = glass.textPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Aplikasi ini gratis tanpa langganan. Donasi sukarela " +
+                        "membantu pengembangan berikutnya.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = glass.textSecondary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                LiquidGlassButton(
+                    text = "Sociabuzz · sociabuzz.com/gfarrr",
+                    icon = Icons.Default.Favorite,
+                    onClick = {
+                        showDonation = false
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://sociabuzz.com/gfarrr"))
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    isPrimary = true,
+                    testTag = "btn_donation_sociabuzz"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                listOf(
+                    "USDT · Jaringan Ethereum (ERC-20)" to
+                        "0x902808fac9d9C698C16674450a3E585Ca322501e",
+                    "USDT · Jaringan Tron (TRC-20)" to
+                        "TMvaX8ejQry14f8suxnKeU3svxzssbwRgz",
+                    "BTC · Jaringan Bitcoin" to
+                        "bc1qw5tmzs84m2jylne9p3wku7yzqd4e24m9xh09fj"
+                ).forEach { (label, address) ->
+                    LiquidGlassButton(
+                        text = if (copiedLabel == label) "Tersalin ✓ $label"
+                        else "Salin $label",
+                        onClick = {
+                            clipboard.setText(AnnotatedString(address))
+                            copiedLabel = label
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        isPrimary = false
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                Text(
+                    text = "Periksa jaringan tujuan sebelum mengirim kripto.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glass.textSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                LiquidGlassButton(
+                    text = "Tutup",
+                    onClick = { showDonation = false },
+                    modifier = Modifier.fillMaxWidth(),
+                    isPrimary = false
+                )
             }
         }
     }

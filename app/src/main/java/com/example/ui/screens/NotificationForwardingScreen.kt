@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import androidx.compose.foundation.clickable
@@ -82,7 +83,14 @@ fun NotificationForwardingScreen(
     val glass = LocalLiquidGlassColors.current
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
-    var showSystemApps by remember { mutableStateOf(false) }
+    // Status saklar aplikasi sistem disimpan persisten agar tidak mati
+    // sendiri setelah keluar-masuk layar ini.
+    val pickerPrefs = remember {
+        context.getSharedPreferences("notification_picker_ui", Context.MODE_PRIVATE)
+    }
+    var showSystemApps by remember {
+        mutableStateOf(pickerPrefs.getBoolean("show_system_apps", false))
+    }
     var includeKeywords by remember(settings.notificationIncludeKeywords) {
         mutableStateOf(settings.notificationIncludeKeywords)
     }
@@ -91,24 +99,41 @@ fun NotificationForwardingScreen(
     }
     var apps by remember { mutableStateOf<List<SelectableApp>>(emptyList()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settings.notificationSelectedPackages) {
         apps = withContext(Dispatchers.IO) {
             runCatching {
                 val pm = context.packageManager
+                val discovered = linkedMapOf<String, SelectableApp>()
+                fun addApp(info: ApplicationInfo) {
+                    val pkg = info.packageName ?: return
+                    if (pkg == context.packageName || discovered.containsKey(pkg)) return
+                    discovered[pkg] = SelectableApp(
+                        label = pm.getApplicationLabel(info).toString().ifBlank { pkg },
+                        packageName = pkg,
+                        isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    )
+                }
+                // Aplikasi berikon peluncur (termasuk aplikasi sistem seperti
+                // Pengaturan dan Pesan bawaan).
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                pm.queryIntentActivities(intent, 0)
-                    .mapNotNull { resolve ->
-                        val info = resolve.activityInfo?.applicationInfo ?: return@mapNotNull null
-                        val pkg = info.packageName ?: return@mapNotNull null
-                        if (pkg == context.packageName) return@mapNotNull null
-                        SelectableApp(
-                            label = pm.getApplicationLabel(info).toString().ifBlank { pkg },
-                            packageName = pkg,
-                            isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                        )
+                pm.queryIntentActivities(intent, 0).forEach { resolve ->
+                    resolve.activityInfo?.applicationInfo?.let(::addApp)
+                }
+                // Paket yang terlihat lewat <queries> di manifest, termasuk
+                // aplikasi sistem tanpa ikon peluncur (mis. SystemUI sumber
+                // notifikasi screenshot, telepon, dan SMS bawaan).
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0).forEach(::addApp)
+                // Paket terpilih yang belum terdeteksi tetap ditampilkan agar
+                // selalu bisa dilihat dan dimatikan lagi.
+                settings.notificationSelectedPackages.forEach { pkg ->
+                    if (!discovered.containsKey(pkg)) {
+                        val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                        if (info != null) addApp(info) else discovered[pkg] =
+                            SelectableApp(label = pkg, packageName = pkg, isSystem = false)
                     }
-                    .distinctBy { it.packageName }
-                    .sortedBy { it.label.lowercase() }
+                }
+                discovered.values.sortedBy { it.label.lowercase() }
             }.getOrDefault(emptyList())
         }
     }
@@ -122,6 +147,10 @@ fun NotificationForwardingScreen(
                     app.packageName.contains(searchQuery, ignoreCase = true))
         }.sortedWith(
             compareByDescending<SelectableApp> { it.packageName in selected }
+                // Saat saklar aplikasi sistem menyala, aplikasi sistem naik
+                // ke atas kelompok belum terpilih agar langsung terlihat,
+                // tidak terkubur di bawah ratusan aplikasi lain.
+                .thenByDescending { showSystemApps && it.isSystem }
                 .thenBy { it.label.lowercase() }
         )
     }
@@ -227,7 +256,8 @@ fun NotificationForwardingScreen(
                 LiquidSectionHeader(
                     icon = Icons.Default.CheckCircle,
                     title = "Pilih Aplikasi",
-                    subtitle = "${selected.size} aplikasi dipilih",
+                    subtitle = "${selected.size} aplikasi dipilih" +
+                        if (showSystemApps) " · ${apps.count { it.isSystem }} aplikasi sistem" else "",
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -250,7 +280,10 @@ fun NotificationForwardingScreen(
                     title = "Tampilkan aplikasi sistem",
                     subtitle = "Aplikasi bawaan perangkat ikut ditampilkan dalam daftar.",
                     checked = showSystemApps,
-                    onCheckedChange = { showSystemApps = it }
+                    onCheckedChange = {
+                            showSystemApps = it
+                            pickerPrefs.edit().putBoolean("show_system_apps", it).apply()
+                        }
                 )
                 if (selected.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))

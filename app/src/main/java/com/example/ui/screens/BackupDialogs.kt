@@ -2259,16 +2259,28 @@ fun LiquidMusicMiniPlayerBar(
             .border(1.dp, miniBorderColor, RoundedCornerShape(20.dp))
             .testTag("music_mini_player_container")
     ) {
+        // Bilah progres mini selalu terlihat: cukup tebal, menjorok dari
+        // tepi kartu (tidak tertutup lengkungan sudut), dan bergerak halus
+        // mengikuti posisi lagu, bukan hanya saat digeser.
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressFraction,
+            animationSpec = tween(durationMillis = 350),
+            label = "mini_player_progress"
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.5.dp)
-                .background(if (glass.isDark) Color(0x22FFFFFF) else Color.Black.copy(alpha = 0.08f))
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (glass.isDark) Color(0x33FFFFFF) else Color.Black.copy(alpha = 0.12f))
+                .testTag("music_mini_player_progress")
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(progressFraction)
+                    .fillMaxWidth(animatedProgress)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
                     .background(animatedMiniAccent)
             )
         }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,14 +62,21 @@ fun UpdateAvailableDialog(
             )
             if (update.releaseNotes.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = update.releaseNotes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = glass.textSecondary,
+                // Area scroll berupa Column tersendiri agar geseran jari
+                // tertangkap area catatan, bukan dialognya. Tombol di bawah
+                // tetap diam di luar area ini.
+                Column(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .heightIn(max = 220.dp)
                         .verticalScroll(rememberScrollState())
-                )
+                ) {
+                    Text(
+                        text = UpdateChecker.stripMarkdown(update.releaseNotes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
             Row(
