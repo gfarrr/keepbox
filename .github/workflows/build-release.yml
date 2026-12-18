@@ -126,7 +126,7 @@ jobs:
           APP_BUILD=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g' || echo "134")
 
           TAG="v${APP_VERSION}-build.${APP_BUILD}-${{ github.run_number }}-${{ github.run_attempt }}"
-          TITLE="Telegram Auto Backup v${APP_VERSION} (Build ${APP_BUILD})"
+          TITLE="Keepbox v${APP_VERSION} (Build ${APP_BUILD})"
           NOTES=""
           if [ -s "CHANGELOG.md" ]; then
             NOTES=$(awk '/^### /{count++} count==1{print} count==2{exit}' CHANGELOG.md)
