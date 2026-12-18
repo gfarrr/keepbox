@@ -4,8 +4,11 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
@@ -349,6 +352,53 @@ class ActivityClearHistoryTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("btn_clear_diagnostics").assertIsDisplayed().performClick()
         assertEquals(1, clearedDiag)
+    }
+
+    @Test
+    fun `RETRY_WAIT item appears under Antrean Menunggu and cannot be dismissed`() {
+        val now = System.currentTimeMillis()
+        val retryWait = sampleItem("retry_wait_1", JobStatus.RETRY_WAIT, now, null).copy(
+            retryCount = 2,
+            nextRetryAt = now + 60 * 60_000L,
+            lastError = "File sumber belum terbaca; dicoba lagi otomatis."
+        )
+
+        composeTestRule.setContent {
+            TelegramAutoBackupTheme(themeMode = "DARK") {
+                ActivityAndQueueScreen(
+                    allItems = listOf(retryWait),
+                    logs = emptyList(),
+                    onRetryJob = {},
+                    onCancelJob = {},
+                    onFlushLogsToTelegram = {},
+                    onClearLogs = {},
+                    onItemClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Terhitung antrean di Beranda/badge/status pemantauan, jadi tab
+        // Antrean Menunggu harus menunjukkan 1 dan itemnya terlihat,
+        // bukan masuk Gagal (0 menunggu) seperti sebelumnya. Chip filter
+        // ada di baris yang bisa digeser, jadi chip ujung bisa di luar
+        // layar: cukup assertExists, lalu scroll ke chip sebelum klik.
+        composeTestRule.onNodeWithText("Antrean Menunggu (1)").assertExists()
+        composeTestRule.onNodeWithText("Gagal (0)").assertExists()
+        composeTestRule.onNodeWithTag("transfer_filter_waiting")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("retry_wait_1.jpg")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_dismiss_retry_wait_1").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_retry_retry_wait_1")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_cancel_retry_wait_1")
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     private suspend fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {

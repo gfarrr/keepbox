@@ -21,7 +21,11 @@ import com.example.data.db.BackupItemEntity
 import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionBackupBadgeState
 import com.example.data.db.JobStatus
+import com.example.data.db.QUEUED_BACKUP_STATUSES
+import com.example.data.db.TransferCanonicalStatus
+import com.example.data.db.canonicalTransferStatus
 import com.example.data.db.collectionBadgeState
+import com.example.data.db.distinctForActivity
 import com.example.data.prefs.AppPreferencesRepository
 import com.example.logging.ActivityLogger
 import com.example.network.NetworkPolicyManager
@@ -438,6 +442,238 @@ class BugFixRegressionTest {
         } finally {
             tokenStore.clearBackupBotConfig()
         }
+    }
+
+    @Test
+    fun `ghost queue - retry wait is counted antre and stays visible in Aktivitas waiting`() = runBlocking {
+        fun item(id: String, status: String) = BackupItemEntity(
+            id = id,
+            sourceUri = "content://media/external/images/media/$id",
+            displayName = "$id.jpg",
+            mimeType = "image/jpeg",
+            category = BackupCategory.PHOTO.name,
+            sizeBytes = 10_000L,
+            sha256 = "sha_$id",
+            status = status,
+            totalParts = 1,
+            uploadedParts = 0,
+            uploadedBytes = 0L,
+            botId = 101L,
+            targetChatId = 1001L,
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_000_000L,
+            backedUpAt = null,
+            retryCount = 2,
+            nextRetryAt = System.currentTimeMillis() + 60 * 60_000L,
+            lastError = "File sumber belum terbaca; dicoba lagi otomatis."
+        )
+
+        // Semua status yang dihitung observeQueuedCount harus masuk
+        // kategori menunggu/jeda di Aktivitas, bukan Gagal.
+        for (status in QUEUED_BACKUP_STATUSES) {
+            val canonical = item("parity_$status", status).canonicalTransferStatus
+            assertTrue(
+                "$status dihitung antrean tetapi kategori Aktivitasnya $canonical",
+                canonical == TransferCanonicalStatus.WAITING ||
+                    canonical == TransferCanonicalStatus.PAUSED
+            )
+        }
+
+        val retryWait = item("ghost_retry_wait", JobStatus.RETRY_WAIT.name)
+        dao.upsertItem(retryWait)
+        assertEquals(1, dao.observeQueuedCount().first())
+        assertEquals(TransferCanonicalStatus.WAITING, retryWait.canonicalTransferStatus)
+
+        // Riwayat dibersihkan / item pernah di-dismiss saat masih
+        // diklasifikasikan Gagal: item antrean tetap harus terlihat.
+        val visible = MainBackupViewModel.filterItemsForTransferActivity(
+            items = listOf(retryWait),
+            clearedBeforeMillis = retryWait.updatedAt + 1_000L,
+            dismissedItemKeys = setOf("${retryWait.id}@${retryWait.updatedAt}")
+        )
+        assertEquals(listOf(retryWait.id), visible.map { it.id })
+    }
+
+    @Test
+    fun `ghost queue - pending not hidden behind completed and stale duplicate not shown waiting`() = runBlocking {
+        fun item(
+            id: String,
+            sourceUri: String,
+            sizeBytes: Long,
+            sha256: String,
+            status: String,
+            allowDuplicateOverride: Boolean = false
+        ) = BackupItemEntity(
+            id = id,
+            sourceUri = sourceUri,
+            displayName = "$id.jpg",
+            mimeType = "image/jpeg",
+            category = BackupCategory.PHOTO.name,
+            sizeBytes = sizeBytes,
+            sha256 = sha256,
+            status = status,
+            totalParts = 1,
+            uploadedParts = if (status == JobStatus.COMPLETED.name) 1 else 0,
+            uploadedBytes = if (status == JobStatus.COMPLETED.name) sizeBytes else 0L,
+            botId = 101L,
+            targetChatId = 1001L,
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_000_000L,
+            backedUpAt = if (status == JobStatus.COMPLETED.name) 1_700_000_010_000L else null,
+            allowDuplicateOverride = allowDuplicateOverride
+        )
+
+        val uriChanged = "content://media/external/images/media/901"
+        val completedChanged = item("done_changed", uriChanged, 100_000L, "aaaa", JobStatus.COMPLETED.name)
+        // Ukuran berubah + hash belum terisi: masih dihitung antrean,
+        // jadi tidak boleh tertutup baris selesai ber-URI sama.
+        val pendingChanged = item("pending_changed", uriChanged, 120_000L, "", JobStatus.QUEUED.name)
+
+        val uriStale = "content://media/external/images/media/902"
+        val completedStale = item("done_stale", uriStale, 100_000L, "bbbb", JobStatus.COMPLETED.name)
+        // URI+ukuran sama dengan yang selesai: duplikat basi, tidak
+        // dihitung antrean dan tidak tampil sebagai menunggu.
+        val pendingStale = item("pending_stale", uriStale, 100_000L, "", JobStatus.QUEUED.name)
+
+        // Duplikat manual tampil per baris di Aktivitas, jadi dihitung
+        // per baris juga di Beranda.
+        val override1 = item(
+            "override_1", "content://media/external/images/media/903",
+            10_000L, "cccc", JobStatus.QUEUED.name, allowDuplicateOverride = true
+        )
+        val override2 = item(
+            "override_2", "content://media/external/images/media/904",
+            10_000L, "cccc", JobStatus.QUEUED.name, allowDuplicateOverride = true
+        )
+
+        val all = listOf(
+            pendingStale, completedStale,
+            pendingChanged, completedChanged,
+            override1, override2
+        )
+        all.forEach { dao.upsertItem(it) }
+
+        assertEquals(
+            "pending_changed + 2 duplikat manual; pending_stale bukan antrean",
+            3,
+            dao.observeQueuedCount().first()
+        )
+
+        val visibleIds = MainBackupViewModel.filterItemsForTransferActivity(all)
+            .map { it.id }
+            .toSet()
+        assertTrue("pending_changed harus terlihat di Aktivitas", "pending_changed" in visibleIds)
+        assertTrue("done_changed harus tetap terlihat", "done_changed" in visibleIds)
+        assertTrue("done_stale harus tetap terlihat", "done_stale" in visibleIds)
+        assertFalse("pending_stale tidak boleh tampil menunggu", "pending_stale" in visibleIds)
+        assertTrue("override_1" in visibleIds && "override_2" in visibleIds)
+
+        // Dedup Aktivitas memisahkan kelas status: baris gagal
+        // berkonten sama dengan antrean tetap tampil (tombol ulangnya
+        // terjangkau), dan duplikat pending terhadap baris selesai
+        // disaring filter antrean basi, bukan oleh dedup.
+        val failedSameContent = item(
+            "failed_same", "content://media/external/images/media/905",
+            10_000L, "dddd", JobStatus.FAILED_RETRYABLE.name
+        )
+        val queuedSameContent = item(
+            "queued_same", "content://media/external/images/media/906",
+            10_000L, "dddd", JobStatus.QUEUED.name
+        )
+        assertEquals(
+            setOf("failed_same", "queued_same"),
+            listOf(failedSameContent, queuedSameContent).distinctForActivity()
+                .map { it.id }.toSet()
+        )
+        val pendingSameContent = item(
+            "pending_same", "content://media/external/images/media/907",
+            10_000L, "eeee", JobStatus.QUEUED.name
+        )
+        val completedSameContent = item(
+            "done_same", "content://media/external/images/media/908",
+            10_000L, "eeee", JobStatus.COMPLETED.name
+        )
+        assertEquals(
+            listOf("done_same"),
+            MainBackupViewModel.filterItemsForTransferActivity(
+                listOf(pendingSameContent, completedSameContent)
+            ).map { it.id }
+        )
+    }
+
+    @Test
+    fun `ghost queue - active and waiting same content both counted and visible`() = runBlocking {
+        fun item(id: String, status: String, sha256: String, sourceUri: String) =
+            BackupItemEntity(
+                id = id,
+                sourceUri = sourceUri,
+                displayName = "$id.jpg",
+                mimeType = "image/jpeg",
+                category = BackupCategory.PHOTO.name,
+                sizeBytes = 10_000L,
+                sha256 = sha256,
+                status = status,
+                totalParts = 1,
+                uploadedParts = 0,
+                uploadedBytes = 0L,
+                botId = 101L,
+                targetChatId = 1001L,
+                createdAt = 1_700_000_000_000L,
+                updatedAt = 1_700_000_000_000L,
+                backedUpAt = null
+            )
+
+        // QUEUED + UPLOADING berkonten sama: badge menghitung 2
+        // (1 antre + 1 aktif), jadi Aktivitas harus menampilkan 2.
+        val queued = item(
+            "pair_queued", JobStatus.QUEUED.name, "ffff",
+            "content://media/external/images/media/910"
+        )
+        val uploading = item(
+            "pair_uploading", JobStatus.UPLOADING.name, "ffff",
+            "content://media/external/images/media/911"
+        )
+        // UPLOADING berkonten sama dengan COMPLETED: terhitung Aktif,
+        // jadi tidak boleh hilang di balik baris selesai.
+        val done = item(
+            "pair_done", JobStatus.COMPLETED.name, "gggg",
+            "content://media/external/images/media/912"
+        ).copy(uploadedParts = 1, uploadedBytes = 10_000L, backedUpAt = 1_700_000_010_000L)
+        val uploadingDone = item(
+            "pair_uploading_done", JobStatus.UPLOADING.name, "gggg",
+            "content://media/external/images/media/913"
+        )
+        // Tanpa hash dan tanpa URI: tiap baris dihitung sendiri,
+        // bukan tergabung kunci kosong.
+        val blank1 = item("blank_1", JobStatus.QUEUED.name, "", "")
+        val blank2 = item("blank_2", JobStatus.QUEUED.name, " ", " ")
+
+        val all = listOf(queued, uploading, done, uploadingDone, blank1, blank2)
+        all.forEach { dao.upsertItem(it) }
+
+        assertEquals(3, dao.observeQueuedCount().first())
+        assertEquals(2, dao.observeActiveCount().first())
+        assertEquals(1, dao.observeCompletedCount().first())
+        assertEquals(
+            all.map { it.id }.toSet(),
+            MainBackupViewModel.filterItemsForTransferActivity(all)
+                .map { it.id }.toSet()
+        )
+
+        // FAILED_RETRYABLE bukan riwayat: membersihkan riwayat /
+        // dismiss lama tidak boleh menyembunyikan tombol ulangnya.
+        val failedRetryable = item(
+            "failed_retryable_visible", JobStatus.FAILED_RETRYABLE.name, "hhhh",
+            "content://media/external/images/media/914"
+        )
+        val visibleAfterClear = MainBackupViewModel.filterItemsForTransferActivity(
+            items = listOf(failedRetryable),
+            clearedBeforeMillis = failedRetryable.updatedAt + 1_000L,
+            dismissedItemKeys = setOf(
+                "${failedRetryable.id}@${failedRetryable.updatedAt}"
+            )
+        )
+        assertEquals(listOf(failedRetryable.id), visibleAfterClear.map { it.id })
     }
 
     @OptIn(UnstableApi::class)
