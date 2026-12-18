@@ -1,5 +1,14 @@
 ## Catatan Rilis
 
+### v1.4.2 (Build 163)
+
+- **Aplikasi Sistem di Teruskan Notifikasi:** Saklar "Tampilkan aplikasi sistem" kini benar-benar menampilkan aplikasi sistem, termasuk yang tidak memiliki ikon peluncur seperti SystemUI, telepon, dan SMS bawaan, dan status saklarnya tersimpan setelah keluar-masuk pengaturan.
+- **Progress Bar Pemutar Mini:** Bilah progres pemutar musik mini di Beranda kini selalu terlihat dan bergerak mengikuti posisi lagu selama pemutaran.
+- **Notifikasi Pemutar Musik:** Notifikasi kontrol musik kini dipulihkan otomatis bila sempat hilang, tetap tampil saat jeda, dan tombol lagu sebelumnya, putar/jeda, lagu berikutnya, serta hentikan dapat digunakan dari notifikasi.
+- **Popup Pembaruan:** Catatan rilis pada popup pembaruan kini dapat di-scroll dan ditampilkan bersih tanpa tanda markdown mentah.
+- **Donasi:** Bagian bawah Pengaturan kini memiliki tombol donasi minimalis di tengah (Sociabuzz dan kripto berlabel jaringan) dengan tulisan kecil © 2026 gfar dan by_gfar · dibuat dengan ❤️ di bawahnya.
+- **MP3 Lawas/Rusak Ditoleransi:** File audio lawas yang header-nya mengklaim durasi jauh lebih panjang dari isi sebenarnya tidak lagi berhenti dalam diam. Durasi seekbar dibatasi estimasi yang masuk akal, error decoder/extractor di tengah lagu membuat pemutar lanjut ke lagu berikutnya, dan posisi yang terus maju melewati data terbuffer terakhir tanpa suara dikenali sebagai lagu selesai sehingga antrean lanjut sendiri. Intro pelan, jeda, dan streaming yang buffernya sedang mengejar tidak terpengaruh.
+
 ### v1.4.2-beta.4 (Build 162)
 
 - **MP3 Lawas Tidak Lagi Jalan dalam Diam:** Pada file lawas yang isinya sudah habis tetapi header-nya mengklaim durasi lebih panjang, pemutar kini mengenali posisi yang terus maju melewati data terbuffer terakhir tanpa suara, lalu menganggap lagu selesai dan lanjut ke lagu berikutnya. Intro pelan, jeda, dan streaming yang buffernya sedang mengejar tidak terpengaruh.
