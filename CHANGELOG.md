@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.4.3 (Build 164)
+
+- **Scroll Catatan Popup Pembaruan:** Catatan rilis pada popup pembaruan kini tampil lengkap dan benar-benar dapat di-scroll sampai akhir di dalam area catatan bertinggi terbatas, dengan petunjuk geser bila masih ada isi di bawah. Sebelumnya catatan dipotong menjadi cuplikan pendek sehingga tidak ada yang dapat di-scroll dan sisa catatan tidak terbaca. Tombol Nanti dan Unduh tetap diam di bawah area catatan.
+
 ### v1.4.2 (Build 163)
 
 - **Aplikasi Sistem di Teruskan Notifikasi:** Saklar "Tampilkan aplikasi sistem" kini benar-benar menampilkan aplikasi sistem, termasuk yang tidak memiliki ikon peluncur seperti SystemUI, telepon, dan SMS bawaan, dan status saklarnya tersimpan setelah keluar-masuk pengaturan.
