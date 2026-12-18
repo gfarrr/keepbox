@@ -240,8 +240,24 @@ object UpdateChecker {
         return null
     }
 
+    internal fun stripMarkdown(text: String): String = text
+        .lineSequence()
+        .map { line ->
+            line.trim()
+                .replace(Regex("^#{1,6}\\s+"), "")
+                .replace(Regex("^>\\s?"), "")
+                .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
+                .replace(Regex("__(.+?)__"), "$1")
+                .replace(Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)"), "$1")
+                .replace("`", "")
+                .replace(Regex("\\[(.+?)]\\([^)]*\\)"), "$1")
+        }
+        .joinToString("\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+
     private fun trimReleaseNotes(body: String?): String {
-        val cleaned = body.orEmpty().trim()
+        val cleaned = stripMarkdown(body.orEmpty())
         if (cleaned.length <= MAX_NOTES_CHARS) return cleaned
         val cut = cleaned.lastIndexOf('\n', MAX_NOTES_CHARS)
             .takeIf { it > MAX_NOTES_CHARS / 2 } ?: MAX_NOTES_CHARS
