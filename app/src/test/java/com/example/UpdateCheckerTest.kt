@@ -113,15 +113,18 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun `catatan rilis panjang dipotong`() {
+    fun `catatan rilis panjang tampil lengkap bukan cuplikan`() {
         val longBody = "baris\\n".repeat(300)
         val json = """
             {"tag_name":"v1.4.1-build.157-28-1","prerelease":false,
              "html_url":"https://example.invalid","body":"$longBody","assets":[]}
         """.trimIndent()
         val update = UpdateChecker.parseRelease(json)!!
-        assertTrue(update.releaseNotes.length <= 702)
-        assertTrue(update.releaseNotes.endsWith("…"))
+        // 300 baris (~1.800 karakter) harus utuh agar dapat di-scroll
+        // sampai akhir di popup, bukan dipotong jadi cuplikan 700 karakter.
+        assertTrue(update.releaseNotes.length > 700)
+        assertTrue(update.releaseNotes.endsWith("baris"))
+        assertFalse(update.releaseNotes.endsWith("…"))
     }
 
     @Test
