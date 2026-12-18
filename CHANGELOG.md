@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.4.2-beta.3 (Build 161)
+
+- **MP3 Rusak/Terpotong Tidak Lagi Bisu:** File audio lawas yang header-nya mengklaim durasi jauh lebih panjang dari isi sebenarnya kini ditoleransi. Durasi seekbar dibatasi estimasi ukuran berkas dan bitrate, error decoder/extractor di tengah lagu membuat pemutar lanjut ke lagu berikutnya, dan akhir file prematur atau posisi membeku terdeteksi sehingga pemutaran tidak berhenti dalam diam.
+
 ### v1.4.2-beta.2 (Build 160)
 
 - **Progress Bar Pemutar Mini:** Perbaikan akar masalah bilah progres pemutar musik mini di Beranda yang tidak bergerak; posisi lagu kini diperbarui berkala dengan benar selama pemutaran.
