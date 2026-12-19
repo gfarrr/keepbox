@@ -958,10 +958,11 @@ private fun AppModalsHost(
         }
     }
 
-    if (inAppMediaPreview != null && !inAppMediaPreview.isAudio) {
+    val nonAudioPreview = inAppMediaPreview?.takeIf { !it.isAudio }
+    if (nonAudioPreview != null) {
         InAppMediaPreviewHost(
             viewModel = viewModel,
-            inAppMediaPreview = inAppMediaPreview,
+            inAppMediaPreview = nonAudioPreview,
             missingLocalItemIds = missingLocalItemIds,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = null,
