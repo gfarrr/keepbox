@@ -204,7 +204,12 @@ data class BackupSettingsState(
     val notificationSelectedPackages: Set<String> = emptySet(),
     val notificationIncludeKeywords: String = "",
     val notificationExcludeKeywords: String = "",
-    val notificationEmergencyStopped: Boolean = false
+    val notificationEmergencyStopped: Boolean = false,
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "FLAT",
+    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val appLanguage: String = "id",
+    val lyricsTargetLanguage: String = "id"
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -295,6 +300,11 @@ class AppPreferencesRepository(private val context: Context) {
         val NOTIFICATION_INCLUDE_KEYWORDS = stringPreferencesKey("notification_include_keywords_v1")
         val NOTIFICATION_EXCLUDE_KEYWORDS = stringPreferencesKey("notification_exclude_keywords_v1")
         val NOTIFICATION_EMERGENCY_STOPPED = booleanPreferencesKey("notification_emergency_stopped_v1")
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled_v1")
+        val EQ_PRESET = stringPreferencesKey("eq_preset_v1")
+        val EQ_BANDS = stringPreferencesKey("eq_bands_mb_v1")
+        val APP_LANGUAGE = stringPreferencesKey("app_language_v1")
+        val LYRICS_TARGET_LANGUAGE = stringPreferencesKey("lyrics_target_language_v1")
         val PERSISTED_PENDING_MEDIA_URIS = stringSetPreferencesKey("persisted_pending_media_uris_v3")
         val PERSISTED_DIRTY_MEDIA_EVENT = booleanPreferencesKey("persisted_dirty_media_event_v4")
         val PERSISTED_DIRTY_SAF_TREES = stringSetPreferencesKey("persisted_dirty_saf_trees_v4")
@@ -344,7 +354,14 @@ class AppPreferencesRepository(private val context: Context) {
             notificationSelectedPackages = prefs[Keys.NOTIFICATION_SELECTED_PACKAGES] ?: emptySet(),
             notificationIncludeKeywords = prefs[Keys.NOTIFICATION_INCLUDE_KEYWORDS] ?: "",
             notificationExcludeKeywords = prefs[Keys.NOTIFICATION_EXCLUDE_KEYWORDS] ?: "",
-            notificationEmergencyStopped = prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] ?: false
+            notificationEmergencyStopped = prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] ?: false,
+            eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
+            eqPreset = prefs[Keys.EQ_PRESET] ?: "FLAT",
+            eqBandLevelsMb = (prefs[Keys.EQ_BANDS] ?: "0,0,0,0,0").split(",")
+                .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1200, 1200) }
+                .let { if (it.size == 5) it else listOf(0, 0, 0, 0, 0) },
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "id",
+            lyricsTargetLanguage = prefs[Keys.LYRICS_TARGET_LANGUAGE] ?: "id"
         )
     }
 
@@ -503,6 +520,35 @@ class AppPreferencesRepository(private val context: Context) {
         latestCachedSnapshot = latestCachedSnapshot.copy(chunkSizeMiB = clamped)
         context.dataStore.edit { prefs ->
             prefs[Keys.CHUNK_SIZE_MIB] = clamped
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
+        val bands = (bandLevelsMb + List(5) { 0 }).take(5).map { it.coerceIn(-1200, 1200) }
+        latestCachedSnapshot = latestCachedSnapshot.copy(
+            eqEnabled = enabled, eqPreset = preset, eqBandLevelsMb = bands
+        )
+        context.dataStore.edit { prefs ->
+            prefs[Keys.EQ_ENABLED] = enabled
+            prefs[Keys.EQ_PRESET] = preset
+            prefs[Keys.EQ_BANDS] = bands.joinToString(",")
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setAppLanguage(code: String) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(appLanguage = code)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APP_LANGUAGE] = code
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsTargetLanguage(code: String) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsTargetLanguage = code)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_TARGET_LANGUAGE] = code
             latestCachedSnapshot = mapPreferences(prefs)
         }
     }
