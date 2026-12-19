@@ -224,7 +224,7 @@ private fun GlassMoreButton(
             .moreButtonGlass()
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                contentDescription = description
+                this.contentDescription = description
             }
             .clickable { onClick() }
             .testTag(testTag),
