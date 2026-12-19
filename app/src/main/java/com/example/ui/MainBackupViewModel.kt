@@ -366,6 +366,21 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** Semua item katalog tanpa filter tab, untuk sampul folder. */
+    val allCatalogItems: StateFlow<List<BackupItemEntity>> = combine(
+        allItems, _deviceMediaCandidates,
+        settingsState.map { it.deletedHiddenUris to it.deletedLocalOnlyUris }.distinctUntilChanged()
+    ) { dbItems, deviceCandidates, deleted ->
+        mergeFilterAndSortCollectionItems(
+            dbItems = dbItems, deviceCandidates = deviceCandidates,
+            tab = CollectionTab.ALL, query = "", sort = SortOption.NEWEST,
+            deletedHiddenUris = deleted.first,
+            deletedLocalOnlyUris = deleted.second
+        )
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     @Volatile
     private var backupBotFormTouchedByUser = false
     @Volatile
@@ -562,6 +577,14 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     init {
+        viewModelScope.launch {
+            settingsState.collect { settings ->
+                com.example.ui.AppLanguageState.code = settings.appLanguage
+                if (locator.isMusicEngineInitialized) {
+                    locator.musicEngine.applyEqualizerSettings(settings.eqEnabled, settings.eqBandLevelsMb)
+                }
+            }
+        }
         // Beta.16 UI terlebih dahulu: jangan mulai engine bersamaan
         // dengan konstruksi ViewModel/frame pertama.
         locator.startBackgroundAutoBackupEngine(
@@ -3423,6 +3446,28 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 message = "File lebih besar dari $sizeMiB MiB akan dipecah secara otomatis sebelum diunggah."
             )
             postMessage("Batas ukuran per bagian diatur ke $sizeMiB MiB.")
+        }
+    }
+
+    fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.applyEqualizerSettings(enabled, bandLevelsMb)
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setEqSettings(enabled, preset, bandLevelsMb)
+        }
+    }
+
+    fun setAppLanguage(code: String) {
+        com.example.ui.AppLanguageState.code = code
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setAppLanguage(code)
+        }
+    }
+
+    fun setLyricsTargetLanguage(code: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsTargetLanguage(code)
         }
     }
 
