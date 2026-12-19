@@ -488,6 +488,14 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _nonAudioMediaPreview = MutableStateFlow<InAppMediaPreviewState?>(null)
     private val _isMusicPlayerDialogVisible = MutableStateFlow(false)
 
+    // Asal pembukaan pemutar terakhir: true bila dari mini player (sampul
+    // sudah tampil dan lagu sudah jalan, jadi shared element mulus), false
+    // bila mengetuk lagu langsung di Koleksi (lagu baru dimuat, jadi UI
+    // memakai transisi ringan dan menunda konten berat sesaat).
+    private val _musicPlayerOpenedFromMiniPlayer = MutableStateFlow(true)
+    val musicPlayerOpenedFromMiniPlayer: StateFlow<Boolean> =
+        _musicPlayerOpenedFromMiniPlayer.asStateFlow()
+
     val backgroundMusicState: StateFlow<com.example.media.BackgroundMusicState> =
         locator.musicEngine.musicState
 
@@ -2397,6 +2405,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             activeStreamObserverJob?.cancel()
             activeStreamObserverJob = null
             _nonAudioMediaPreview.value = null
+            _musicPlayerOpenedFromMiniPlayer.value = true
             _isMusicPlayerDialogVisible.value = true
         }
     }
@@ -2449,6 +2458,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             com.example.backup.UniversalFormatFamily.AUDIO
     ) {
         if (isAudio) {
+            _musicPlayerOpenedFromMiniPlayer.value = false
             val previousNonAudioId = _nonAudioMediaPreview.value?.item?.id
             activePreviewJob?.cancel()
             activePreviewJob = null
