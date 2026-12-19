@@ -421,8 +421,10 @@ class ServiceLocator private constructor(context: Context) {
             orchestratorProvider = { orchestrator },
             engineScope = engineScope,
             isOnlineProvider = { networkPolicyManager.getActiveNetworkSnapshot().isConnected }
-        ).also {
+        ).also { engine ->
             isMusicEngineInitialized = true
+            val snapshot = preferences.getCachedSnapshot()
+            engine.applyEqualizerSettings(snapshot.eqEnabled, snapshot.eqBandLevelsMb)
         }
     }
 

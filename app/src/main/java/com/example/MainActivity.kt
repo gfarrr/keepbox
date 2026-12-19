@@ -103,6 +103,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val backupViewModel: MainBackupViewModel = viewModel()
             val settings by backupViewModel.settingsState.collectAsStateWithLifecycle()
+            LaunchedEffect(settings.appLanguage) {
+                com.example.ui.AppLanguageState.code = settings.appLanguage
+            }
             val isLowEndDevice = remember(applicationContext) {
                 ServiceLocator.getInstance(applicationContext).devicePerformanceProfile.isLowEndDevice
             }
@@ -517,31 +520,31 @@ private fun AppBottomBarHost(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
 
-    val navItems = remember(queuedCount, activeCount, completedCount) {
+    val navItems = remember(queuedCount, activeCount, completedCount, com.example.ui.AppLanguageState.code) {
         listOf(
             LiquidNavItem(
                 route = ROUTE_HOME,
-                label = "Beranda",
+                label = com.example.ui.tr("Beranda", "Home"),
                 selectedIcon = Icons.Filled.Home,
                 unselectedIcon = Icons.Outlined.Home
             ),
             LiquidNavItem(
                 route = ROUTE_COLLECTION,
-                label = "Koleksi",
+                label = com.example.ui.tr("Koleksi", "Collection"),
                 selectedIcon = Icons.Filled.CollectionsBookmark,
                 unselectedIcon = Icons.Outlined.CollectionsBookmark,
                 badgeCount = completedCount
             ),
             LiquidNavItem(
                 route = ROUTE_ACTIVITY,
-                label = "Aktivitas",
+                label = com.example.ui.tr("Aktivitas", "Activity"),
                 selectedIcon = Icons.AutoMirrored.Filled.ListAlt,
                 unselectedIcon = Icons.AutoMirrored.Outlined.ListAlt,
                 badgeCount = queuedCount + activeCount
             ),
             LiquidNavItem(
                 route = ROUTE_SETTINGS,
-                label = "Pengaturan",
+                label = com.example.ui.tr("Pengaturan", "Settings"),
                 selectedIcon = Icons.Filled.Settings,
                 unselectedIcon = Icons.Outlined.Settings
             )
@@ -641,6 +644,7 @@ private fun CollectionRoute(
     bottomContentPadding: Dp
 ) {
     val catalogItems by viewModel.filteredCatalogItems.collectAsStateWithLifecycle()
+    val allCatalogItems by viewModel.allCatalogItems.collectAsStateWithLifecycle()
     val missingLocalItemIds by viewModel.missingLocalItemIds.collectAsStateWithLifecycle()
     val selectedCollectionTab by viewModel.selectedCollectionTab.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -676,6 +680,7 @@ private fun CollectionRoute(
         onExitMultiSelect = viewModel::clearCollectionSelection,
         onBatchDeleteClick = viewModel::requestBatchDeleteSelectedItems,
         folders = collectionFolders,
+        folderSourceItems = allCatalogItems,
         folderMemberships = collectionFolderMemberships,
         favoriteItemKeys = favoriteItemKeys,
         openFolderId = openCollectionFolderId,
@@ -825,6 +830,9 @@ private fun SettingsRoute(
         onImportCatalog = onImportCatalog,
         onSendSnapshotToTelegram = viewModel::sendCatalogSnapshotToTelegram,
         onChangeThemeMode = viewModel::setDarkThemeMode,
+        onChangeEqSettings = viewModel::setEqSettings,
+        onChangeAppLanguage = viewModel::setAppLanguage,
+        onChangeLyricsTargetLanguage = viewModel::setLyricsTargetLanguage,
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
