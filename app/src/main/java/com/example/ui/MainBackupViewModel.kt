@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -217,7 +218,25 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     val recentLogs: StateFlow<List<ActivityLogEntity>> = observeDaoOnIo { it.observeRecentLogs() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allItems: StateFlow<List<BackupItemEntity>> = observeDaoOnIo { it.observeAllItems() }
+    // Sinyal katalog benar-benar sudah dimuat dari DB (emisi pertama
+    // observeAllItems), agar Koleksi bisa membedakan "masih memuat" dari
+    // "benar-benar kosong" dan tidak menampilkan pesan kosong sesaat.
+    private val _isCatalogLoaded = MutableStateFlow(false)
+    val isCatalogLoaded: StateFlow<Boolean> = _isCatalogLoaded.asStateFlow()
+
+    // Pair atomik (daftar DB, sudah emisi pertama): flag loaded hanya boleh
+    // menyala setelah merge daftar terfilter yang memuat emisi DB itu selesai,
+    // bukan saat emisi DB mentah tiba (merge masih berjalan di Default).
+    private val allItemsWithLoadedFlag: StateFlow<Pair<List<BackupItemEntity>, Boolean>> =
+        observeDaoOnIo { it.observeAllItems() }
+            .map { items -> items to true }
+            .stateIn(
+                viewModelScope, SharingStarted.WhileSubscribed(5000),
+                emptyList<BackupItemEntity>() to false
+            )
+
+    val allItems: StateFlow<List<BackupItemEntity>> = allItemsWithLoadedFlag
+        .map { it.first }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activityTransferItems: StateFlow<List<BackupItemEntity>> = combine(
@@ -337,7 +356,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     val filteredCatalogItems: StateFlow<List<BackupItemEntity>> = combine(
-        allItems.debounce { items ->
+        allItemsWithLoadedFlag.debounce { (items, _) ->
             if (!hasEmittedInitialCatalog && items.isNotEmpty()) {
                 hasEmittedInitialCatalog = true
                 0L
@@ -351,9 +370,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         _collectionFilterInputs,
         _collectionGroupInputs,
         settingsState
-    ) { dbItems, deviceCandidates, filterTriple, groupTriple, settings ->
+    ) { dbItemsWithFlag, deviceCandidates, filterTriple, groupTriple, settings ->
         mergeFilterAndSortCollectionItems(
-            dbItems = dbItems,
+            dbItems = dbItemsWithFlag.first,
             deviceCandidates = deviceCandidates,
             tab = filterTriple.first,
             query = filterTriple.second,
@@ -364,9 +383,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             openFolderItemKeys = groupTriple.third?.let { folderId ->
                 groupTriple.second[folderId] ?: emptySet()
             }
-        )
+        ) to dbItemsWithFlag.second
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .onEach { (_, dbLoaded) -> if (dbLoaded) _isCatalogLoaded.value = true }
+        .map { it.first }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -585,7 +606,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             settingsState.collect { settings ->
                 com.example.ui.AppLanguageState.code = settings.appLanguage
                 if (locator.isMusicEngineInitialized) {
-                    locator.musicEngine.applyEqualizerSettings(settings.eqEnabled, settings.eqBandLevelsMb)
+                    locator.musicEngine.applyEqualizerSettings(
+                        settings.eqEnabled,
+                        settings.eqBandLevelsMb,
+                        settings.eqBassBoostMb,
+                        settings.eqTrebleBoostMb
+                    )
                 }
             }
         }
@@ -3453,12 +3479,43 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Preset/band/saklar saja; nilai boost diteruskan apa adanya ke mesin
+    // dan tidak ditulis ulang ke penyimpanan.
     fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
+        val current = settingsState.value
         if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.applyEqualizerSettings(enabled, bandLevelsMb)
+            locator.musicEngine.applyEqualizerSettings(
+                enabled, bandLevelsMb, current.eqBassBoostMb, current.eqTrebleBoostMb
+            )
         }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             locator.preferences.setEqSettings(enabled, preset, bandLevelsMb)
+        }
+    }
+
+    // Boost saja (+ saklar master menyala); preset/band/boost lain tidak
+    // diubah, hanya diteruskan apa adanya ke mesin agar langsung terdengar.
+    fun setEqBassBoost(bassBoostMb: Int) {
+        val current = settingsState.value
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.applyEqualizerSettings(
+                true, current.eqBandLevelsMb, bassBoostMb, current.eqTrebleBoostMb
+            )
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setEqBassBoost(bassBoostMb)
+        }
+    }
+
+    fun setEqTrebleBoost(trebleBoostMb: Int) {
+        val current = settingsState.value
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.applyEqualizerSettings(
+                true, current.eqBandLevelsMb, current.eqBassBoostMb, trebleBoostMb
+            )
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setEqTrebleBoost(trebleBoostMb)
         }
     }
 
