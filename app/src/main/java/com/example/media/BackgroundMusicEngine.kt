@@ -1709,6 +1709,19 @@ class BackgroundMusicEngine(
             // Lagu terbukti berjalan sehat; reset jatah lewati-error.
             consecutiveErrorSkips = 0
         }
+        // Seek mundur (mis. ketuk baris lirik saat lagu hampir habis
+        // untuk kembali ke tengah) membuat posisi jauh di bawah
+        // high-water mark lama. Tanpa reset, lastProgressAtElapsedMs
+        // membeku sejak sebelum seek: timer stall terus menua walau
+        // lagu bermain sehat, dan begitu buffered sesaat menyentuh
+        // posisi (>10 detik setelah seek) lagu dianggap macet lalu
+        // antrean lanjut sendiri. Lompatan mundur besar = seek:
+        // baseline progres dan clock bisu dimulai ulang dari posisi
+        // baru. (onPositionDiscontinuity juga mereset; ini jaring
+        // pengaman bila callback itu terlewat.)
+        if (lastProgressPositionMs > 0L && positionMs < lastProgressPositionMs - 3_000L) {
+            resetEndWatchdogsAfterSeek(positionMs, nowElapsed)
+        }
         if (lastProgressPositionMs < 0L || positionMs > lastProgressPositionMs + 200L) {
             lastProgressPositionMs = positionMs
             lastProgressAtElapsedMs = nowElapsed
@@ -1751,6 +1764,30 @@ class BackgroundMusicEngine(
         return true
     }
 
+    /**
+     * Seek (lirik/slider/notifikasi) membatalkan semua bukti
+     * akhir-lagu yang terkumpul sebelum seek: baseline progres
+     * stall, clock bisu, dan penanda ended yang sudah ditangani
+     * bila posisi baru jauh dari akhir, agar akhir lagu yang
+     * sebenarnya nanti tetap memajukan antrean.
+     */
+    private fun resetEndWatchdogsAfterSeek(
+        positionMs: Long,
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ) {
+        lastProgressPositionMs = positionMs.coerceAtLeast(0L)
+        lastProgressAtElapsedMs = nowElapsedMs
+        silentOverrunSinceElapsedMs = 0L
+        silentOverrunBufferedMs = -1L
+        val durationMs = _musicState.value.durationMs
+        if (durationMs <= 0L || positionMs < durationMs - 1_000L) {
+            lastHandledEndedGeneration = -1L
+            if (stallHandledGeneration == playGeneration.get()) {
+                stallHandledGeneration = -1L
+            }
+        }
+    }
+
     private fun normalizeAudioQueue(
         item: BackupItemEntity,
         queue: List<BackupItemEntity>
@@ -1762,6 +1799,20 @@ class BackgroundMusicEngine(
     internal val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             sharedExoPlayer?.let { attachEqualizer(it) }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (boundMediaGeneration != playGeneration.get()) return
+            // Seek dari mana pun (ketuk lirik, slider, notifikasi)
+            // mereset watchdog akhir-lagu; tanpa ini seek mundur
+            // dekat akhir lagu membuat timer stall basi memajukan
+            // antrean sendiri beberapa saat kemudian.
+            resetEndWatchdogsAfterSeek(newPosition.positionMs)
+            ensurePositionTickerRunning()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1800,7 +1851,12 @@ class BackgroundMusicEngine(
                 Player.STATE_ENDED -> {
                     val endedGen = boundMediaGeneration
                     mainHandler.post {
-                        onTrackPlaybackEnded(endedGen)
+                        // Bila pengguna seek mundur sebelum post ini
+                        // berjalan, player sudah tidak ENDED lagi;
+                        // jangan majukan antrean dari event basi.
+                        if (sharedExoPlayer?.playbackState == Player.STATE_ENDED) {
+                            onTrackPlaybackEnded(endedGen)
+                        }
                     }
                 }
                 Player.STATE_IDLE -> {
