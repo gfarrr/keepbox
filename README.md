@@ -1,7 +1,81 @@
 # Keepbox
 
-buat backup file 100% free data di tangan sendiri.
-tidak ada server tidak ada langganan.
-backup otomatis 24jam dilatar belakang.
+halo, aku Far. ini Keepbox, app buat backup file aku sendiri ke bot telegram punyaku sendiri.
 
-kontak : helpbyzi@gmail.com
+100% free, data di tangan sendiri. tidak ada server, tidak ada langganan, tidak ada akun yang harus dibuat di tempatku. file kamu dikirim ke bot telegram kamu, ke chat kamu sendiri. aku nggak pegang data siapa-siapa.
+
+awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di latar belakang, kayak cloud drive, tapi tanpa bayar langganan. lama-lama fiturnya nambah sendiri wkwk.
+
+## download
+
+ambil versi resmi terbaru di sini:
+
+**[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
+
+install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## screenshot
+
+<p>
+  <img src="screenshots/screenshot-1-beranda.jpg" width="180" alt="Beranda Keepbox" />
+  <img src="screenshots/screenshot-2-koleksi.jpg" width="180" alt="Koleksi Keepbox" />
+  <img src="screenshots/screenshot-3-pemutar-musik.jpg" width="180" alt="Pemutar musik Keepbox" />
+  <img src="screenshots/screenshot-4-aktivitas.jpg" width="180" alt="Aktivitas Keepbox" />
+  <img src="screenshots/screenshot-6-liquid-glass.jpg" width="180" alt="Tampilan Liquid Glass Keepbox" />
+  <img src="screenshots/screenshot-7-pengaturan-baru.jpg" width="180" alt="Pengaturan ringkas Keepbox" />
+  <img src="screenshots/screenshot-8-folder.jpg" width="180" alt="Tab Folder Keepbox" />
+  <img src="screenshots/screenshot-9-isi-folder.jpg" width="180" alt="Isi folder Keepbox" />
+</p>
+
+## fitur
+
+- **backup otomatis ke bot telegram sendiri** — foto, video, dan musik dari galeri ke-backup sendiri di latar belakang, tanpa perlu buka app-nya. dokumen & file lain bisa lewat pilih file atau folder pantauan (SAF) yang kamu tentukan sendiri.
+- **jalan sendiri habis restart** — ini yang paling lama kuperjuangkan. habis hp restart, tanpa dibuka pun app-nya bangun sendiri, standby, lalu backup file baru. ada beberapa pemicu berlapis (file baru, ngecas, layar nyala/unlock, jaringan balik, notifikasi) jadi kalau satu jalur dimatikan sistem, jalur lain yang bangunin.
+- **koleksi** — semua file yang sudah ke-backup bisa dilihat lagi dari dalam app, dikelompokkan foto / video / file / musik. ada tab **Love** buat file favorit, dan **Folder** custom kayak album/playlist: satu file boleh masuk banyak folder, folder cuma pengelompokan di app, file asli & backup-nya nggak dipindah.
+- **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
+- **teruskan notifikasi (opsional, mati secara bawaan)** — kalau kamu mau, notifikasi dari aplikasi yang kamu pilih sendiri bisa diteruskan ke bot telegram ketiga yang terpisah. cuma aplikasi pilihanmu yang dibaca, sisanya nggak disentuh. nggak mau pakai? biarin aja mati, nggak ngaruh ke backup.
+- **bot log terpisah (opsional)** — log aktivitas bisa dikirim ke bot/group lain biar chat backup tetap bersih.
+- **file besar aman** — file gede dipecah jadi potongan-potongan, ada verifikasi SHA-256 biar ketahuan kalau ada yang rusak di jalan.
+- **token bot terenkripsi** — token disimpan terenkripsi AES-256-GCM pakai Android Keystore, dan nggak pernah muncul di log.
+- **tampilan liquid glass gelap** — karena aku suka yang gelap, minimalis, transparan. pengaturan juga sudah kubuat ringkas berkelompok biar nggak panjang banget scroll-nya.
+- **popup pembaruan** — kalau ada versi resmi baru, app-nya ngasih tahu sendiri pas dibuka. versi beta nggak akan ganggu.
+
+izin yang diminta cuma akses media (foto/video/audio). app ini nggak minta akses semua file. folder di luar galeri cuma bisa diakses kalau kamu sendiri yang milih foldernya.
+
+## cara pakai
+
+kamu butuh bot telegram punyamu sendiri. tenang, gratis dan sebentar doang:
+
+1. buka telegram, chat **@BotFather**, kirim `/newbot`, ikuti langkahnya sampai dapat **token bot**.
+2. chat bot barumu itu sekali (klik start), biar dia bisa kirim pesan ke kamu. kalau mau backup masuk ke grup privat, masukkan bot-nya ke grup itu.
+3. siapkan **chat id** tujuanmu (chat pribadi kamu atau grup privat tadi).
+4. buka Keepbox → **Pengaturan → Bot Telegram → A. Backup Bot**, tempel token + chat id, lalu **tes koneksi** dan **verifikasi tujuan**.
+5. kasih izin media pas diminta. selesai, sisanya biar app-nya yang kerja di latar belakang.
+
+bot log (B) dan bot notifikasi (C) itu opsional, boleh dikosongkan. kalau mau pakai, bikin bot terpisah lagi di BotFather biar nggak campur sama bot backup.
+
+sedikit catatan jujur dari aku:
+
+- habis install/update, buka app-nya sekali. itu aturan android, nggak bisa kulawan.
+- kalau app-nya kamu force-stop manual dari pengaturan android, dia nggak akan bangun sendiri sampai kamu buka lagi. itu juga aturan android.
+- beberapa hp (punyaku vivo) agresif banget matiin app latar belakang. Keepbox kubuat supaya bisa bangun & lanjut backup sendiri tanpa dibuka, dan itu yang kutest tiap hari di hp-ku. tapi aku nggak akan bilang "nggak akan pernah mati", karena sistem hp yang pegang kendali terakhir.
+
+## kenapa gratis
+
+karena aku sendiri nggak suka app yang dikit-dikit langganan. Keepbox free, fiturnya lengkap, datamu di bot kamu sendiri. titik.
+
+kalau app ini ngebantu kamu dan mau traktir aku jajan, boleh banget lewat sini, tapi nggak wajib sama sekali:
+
+**[sociabuzz.com/gfarrr](https://sociabuzz.com/gfarrr)**
+
+di dalam app juga ada tombol donasi di bawah Pengaturan.
+
+## kontak
+
+ada bug, saran, atau cuma mau cerita? hubungi aku di:
+
+**helpbyzi@gmail.com**
+
+makasih sudah mampir. semoga file-file kamu aman di kotakmu sendiri.
+
+— Far · by_gfar · dibuat dengan ❤️
