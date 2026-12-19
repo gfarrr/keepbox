@@ -123,6 +123,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -198,6 +202,42 @@ private fun Modifier.moreButtonGlass(): Modifier = this
     .clip(CircleShape)
     .background(MoreButtonBgColor)
     .border(1.dp, MoreButtonBorderColor, CircleShape)
+
+/**
+ * Tombol titik 3 kaca dengan ukuran visual persis [sizeDp].
+ * Sengaja Box+clickable, bukan IconButton: IconButton Material memaksa
+ * ukuran interaktif minimum ~48dp sehingga latar kaca ikut membesar dan
+ * menutupi kartu grid kecil. 36dp sesuai mockup yang disetujui Far.
+ */
+@Composable
+private fun GlassMoreButton(
+    sizeDp: Int,
+    iconSizeDp: Int,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val description = contentDescription
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .moreButtonGlass()
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = description
+            }
+            .clickable { onClick() }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MoreVert,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(iconSizeDp.dp)
+        )
+    }
+}
 
 private val localVideoThumbSemaphore = Semaphore(1)
 private val localCoverExtractSemaphore = Semaphore(1)
@@ -2194,20 +2234,13 @@ private fun GalleryGridTile(
 
                 if (!isMultiSelectMode) {
                     Box(modifier = Modifier.padding(start = 2.dp, end = 2.dp)) {
-                        IconButton(
-                            onClick = { optionsMenuExpanded = true },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .moreButtonGlass()
-                                .testTag("btn_more_${item.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = tr("Opsi File", "File Options"),
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        GlassMoreButton(
+                            sizeDp = 36,
+                        iconSizeDp = 18,
+                        contentDescription = tr("Opsi File", "File Options"),
+                        testTag = "btn_more_${item.id}",
+                        onClick = { optionsMenuExpanded = true }
+                    )
 
                         if (optionsMenuExpanded) {
                             CollectionItemDropdownMenu(
@@ -2504,24 +2537,17 @@ private fun CollectionItemCard(
                 Spacer(modifier = Modifier.width(4.dp))
 
                 // Tombol titik 3 (MoreVert) untuk opsi pengunduhan, backup sekarang, buka aplikasi pihak ke-3, rincian, dan hapus file.
-                // Kaca yang sama dengan grid/folder supaya konsisten; ukuran 40dp
+                // Kaca yang sama dengan grid/folder supaya konsisten; ukuran 36dp
                 // tetap rapi di kartu list (sebelumnya ikon polos tanpa latar).
                 if (!isMultiSelectMode) {
                     Box {
-                        IconButton(
-                            onClick = { optionsMenuExpanded = true },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .moreButtonGlass()
-                                .testTag("btn_more_${item.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = tr("Opsi Koleksi & Pengunduhan", "Collection & Download Options"),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                            GlassMoreButton(
+                            sizeDp = 36,
+                        iconSizeDp = 18,
+                        contentDescription = tr("Opsi Koleksi & Pengunduhan", "Collection & Download Options"),
+                        testTag = "btn_more_${item.id}",
+                        onClick = { optionsMenuExpanded = true }
+                    )
 
                         if (optionsMenuExpanded) {
                             CollectionItemDropdownMenu(
@@ -2979,18 +3005,13 @@ private fun CollectionFolderList(
                             tint = glass.accentCyan, modifier = Modifier.size(56.dp))
                     }
                     Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .moreButtonGlass()
-                                .testTag("btn_folder_menu_${folder.id}")
-                        ) {
-                            Icon(Icons.Default.MoreVert,
-                                contentDescription = tr("Opsi Folder ${folder.name}", "Options for Folder ${folder.name}"),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp))
-                        }
+                        GlassMoreButton(
+                            sizeDp = 40,
+                            iconSizeDp = 20,
+                            contentDescription = tr("Opsi Folder ${folder.name}", "Options for Folder ${folder.name}"),
+                            testTag = "btn_folder_menu_${folder.id}",
+                            onClick = { menuExpanded = true }
+                        )
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
                                 text = { Text(tr("Buka Folder", "Open Folder")) },
