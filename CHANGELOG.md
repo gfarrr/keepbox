@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.6.0-beta.2 (Build 173)
+
+- **Sapuan Terjemahan Lirik:** Baris terjemahan kini mengikuti efek sapuan lirik asli secara sinkron, tidak lagi tampil diam.
+- **Jumlah Isi Folder:** Angka jumlah file pada sampul Folder tidak lagi terpotong.
+- **Equalizer Lebih Terasa:** Rentang band dan preset Equalizer diperkuat agar perubahan suara jelas terdengar, tetap dengan saklar aktif/nonaktif di Pengaturan.
+- **Bahasa Inggris Merata:** Terjemahan Inggris kini merata di tampilan, dialog, pesan, dan notifikasi.
+
 ### v1.6.0-beta.1 (Build 172)
 
 - **Logo di Notifikasi:** Notifikasi siaga dan selesai kini menampilkan logo Keepbox sebagai ikon besar, sehingga di perangkat yang menampilkan ikon aplikasi pada notifikasi tidak lagi muncul ikon awan lama.
