@@ -425,7 +425,12 @@ class ServiceLocator private constructor(context: Context) {
         ).also { engine ->
             isMusicEngineInitialized = true
             val snapshot = preferences.getCachedSnapshot()
-            engine.applyEqualizerSettings(snapshot.eqEnabled, snapshot.eqBandLevelsMb)
+            engine.applyEqualizerSettings(
+                snapshot.eqEnabled,
+                snapshot.eqBandLevelsMb,
+                snapshot.eqBassBoostMb,
+                snapshot.eqTrebleBoostMb
+            )
         }
     }
 

@@ -644,6 +644,7 @@ private fun CollectionRoute(
     bottomContentPadding: Dp
 ) {
     val catalogItems by viewModel.filteredCatalogItems.collectAsStateWithLifecycle()
+    val isCatalogLoaded by viewModel.isCatalogLoaded.collectAsStateWithLifecycle()
     val allCatalogItems by viewModel.allCatalogItems.collectAsStateWithLifecycle()
     val missingLocalItemIds by viewModel.missingLocalItemIds.collectAsStateWithLifecycle()
     val selectedCollectionTab by viewModel.selectedCollectionTab.collectAsStateWithLifecycle()
@@ -658,6 +659,7 @@ private fun CollectionRoute(
 
     CollectionScreen(
         items = catalogItems,
+        isCatalogLoaded = isCatalogLoaded,
         missingLocalItemIds = missingLocalItemIds,
         selectedTab = selectedCollectionTab,
         searchQuery = searchQuery,
@@ -831,6 +833,8 @@ private fun SettingsRoute(
         onSendSnapshotToTelegram = viewModel::sendCatalogSnapshotToTelegram,
         onChangeThemeMode = viewModel::setDarkThemeMode,
         onChangeEqSettings = viewModel::setEqSettings,
+        onChangeEqBassBoost = viewModel::setEqBassBoost,
+        onChangeEqTrebleBoost = viewModel::setEqTrebleBoost,
         onChangeAppLanguage = viewModel::setAppLanguage,
         onChangeLyricsTargetLanguage = viewModel::setLyricsTargetLanguage,
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
