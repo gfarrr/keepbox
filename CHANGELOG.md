@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.5 (Build 180)
+
+- **Transisi Pemutar dari Koleksi Dihaluskan:** Mengetuk lagu di Koleksi kini membuka pemutar dengan latar pekat yang langsung menutup halaman belakang dan isi pemutar yang memudar masuk sambil naik sedikit, tanpa geseran satu layar penuh yang patah-patah di perangkat lama. Sampul lagu memakai cache yang sama dengan Koleksi dan mini player sehingga langsung tampil sejak frame pertama, tidak hilang sesaat. Animasi sampul terbang dari mini player tetap sama, dan cara kerja pemutaran serta backup otomatis tidak berubah.
+
 ### v1.7.0-beta.4 (Build 179)
 
 - **Transisi Pemutar dari Koleksi Lebih Ringan:** Mengetuk lagu langsung di Koleksi kini membuka pemutar dengan gerakan naik yang bersih dan latar pekat, tanpa bayangan halaman di belakang dan tanpa patah-patah saat lagu, sampul, dan lirik dimuat bersamaan. Lirik tampil menyusul sesaat setelah pemutar terbuka, musik tetap langsung berjalan, dan animasi sampul terbang dari mini player tetap sama. Cara kerja pemutaran dan backup otomatis tidak berubah.
