@@ -16,15 +16,20 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 
 ## screenshot
 
-<p>
-  <img src="screenshots/screenshot-1-beranda.jpg" width="180" alt="Beranda Keepbox" />
-  <img src="screenshots/screenshot-2-koleksi.jpg" width="180" alt="Koleksi Keepbox" />
-  <img src="screenshots/screenshot-3-pemutar-musik.jpg" width="180" alt="Pemutar musik Keepbox" />
-  <img src="screenshots/screenshot-4-aktivitas.jpg" width="180" alt="Aktivitas Keepbox" />
-  <img src="screenshots/screenshot-6-liquid-glass.jpg" width="180" alt="Tampilan Liquid Glass Keepbox" />
-  <img src="screenshots/screenshot-7-pengaturan-baru.jpg" width="180" alt="Pengaturan ringkas Keepbox" />
-  <img src="screenshots/screenshot-8-folder.jpg" width="180" alt="Tab Folder Keepbox" />
-  <img src="screenshots/screenshot-9-isi-folder.jpg" width="180" alt="Isi folder Keepbox" />
+<p align="center">
+  <img src="screenshots/screenshot-1-beranda.jpg" width="30%" alt="Beranda Keepbox" />
+  <img src="screenshots/screenshot-2-koleksi.jpg" width="30%" alt="Koleksi Keepbox" />
+  <img src="screenshots/screenshot-3-pemutar-musik.jpg" width="30%" alt="Pemutar musik Keepbox" />
+</p>
+<p align="center">
+  <img src="screenshots/screenshot-4-aktivitas.jpg" width="30%" alt="Aktivitas Keepbox" />
+  <img src="screenshots/screenshot-6-liquid-glass.jpg" width="30%" alt="Tampilan Liquid Glass Keepbox" />
+  <img src="screenshots/screenshot-7-pengaturan-baru.jpg" width="30%" alt="Pengaturan ringkas Keepbox" />
+</p>
+<p align="center">
+  <img src="screenshots/screenshot-8-folder.jpg" width="30%" alt="Tab Folder Keepbox" />
+  <img src="screenshots/screenshot-9-isi-folder.jpg" width="30%" alt="Isi folder Keepbox" />
+  <img src="screenshots/screenshot-10-pemutar-video.jpg" width="30%" alt="Pemutar video Keepbox" />
 </p>
 
 ## fitur
