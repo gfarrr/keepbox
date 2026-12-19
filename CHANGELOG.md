@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.5.3 (Build 171)
+
+- **Logo di Notifikasi:** Ikon notifikasi siaga dan selesai kini memakai huruf K logo Keepbox, menggantikan ikon lama, agar selaras dengan ikon aplikasi baru. Data dan pengaturan tetap utuh setelah update.
+
 ### v1.5.2 (Build 170)
 
 - **Logo Baru Keepbox:** Ikon aplikasi kini memakai logo K kaca dua potongan melayang gradien cyan-oranye senja, menggantikan ikon lama. Data, pengaturan bot, katalog, Love, dan Folder Custom tetap utuh setelah update.
