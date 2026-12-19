@@ -268,41 +268,70 @@ class BackgroundMusicEngine(
     // rentangnya lebih sempit tetap aman karena level di-coerce ke bandLevelRange.
     @Volatile private var eqEnabled: Boolean = false
     @Volatile private var eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
+    // Boost independen (0..1200 mB): tidak pernah ditulis ke eqBandLevelsMb,
+    // hanya digabung saat menghitung level efektif di mesin ini.
+    @Volatile private var eqBassBoostMb: Int = 0
+    @Volatile private var eqTrebleBoostMb: Int = 0
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var equalizerSessionId: Int = 0
 
-    fun applyEqualizerSettings(enabled: Boolean, bandLevelsMb: List<Int>) {
+    fun applyEqualizerSettings(
+        enabled: Boolean,
+        bandLevelsMb: List<Int>,
+        bassBoostMb: Int,
+        trebleBoostMb: Int
+    ) {
         eqEnabled = enabled
         eqBandLevelsMb = (bandLevelsMb + List(5) { 0 }).take(5)
             .map { it.coerceIn(-1500, 1500) }
+        eqBassBoostMb = bassBoostMb.coerceIn(0, 1200)
+        eqTrebleBoostMb = trebleBoostMb.coerceIn(0, 1200)
         sharedExoPlayer?.let { attachEqualizer(it) }
     }
 
+    // Bobot kontribusi boost ke 5 titik band UI (60/230/910/3600/14000 Hz).
+    private val bassBoostWeights = doubleArrayOf(1.0, 0.7, 0.0, 0.0, 0.0)
+    private val trebleBoostWeights = doubleArrayOf(0.0, 0.0, 0.0, 0.6, 1.0)
+
     /**
-     * Kekuatan BassBoost (0..1000) diturunkan dari band rendah tertinggi
-     * (60/230 Hz): +15 dB di band rendah = 850, preset Bass (+14 dB) ≈ 793,
-     * Pop (+7 dB) ≈ 396, Flat/potongan bass = 0 (efek mati). Dengan begitu
-     * BassBoost selalu ikut saklar equalizer dan ikut tersimpan lewat level
-     * band yang sudah dipersist, tanpa setelan terpisah. Virtualizer sengaja
-     * tidak dipakai: hasilnya sangat tergantung speaker/headphone dan mudah
-     * membuat vokal terdengar kosong di speaker ponsel.
+     * Level efektif per titik band = level tersimpan + lapisan Treble Boost
+     * (+ lapisan Bass Boost hanya sebagai fallback bila efek BassBoost
+     * perangkat tidak tersedia/tidak mendukung strength). Level tersimpan
+     * dan tampilan slider tidak berubah.
      */
-    private fun bassBoostStrength(): Short {
-        val lowBoostMb = maxOf(eqBandLevelsMb[0], eqBandLevelsMb[1]).coerceIn(0, 1500)
-        return (lowBoostMb * 850 / 1500).toShort()
-    }
+    private fun effectiveBandLevelsMb(includeBassFallback: Boolean): List<Double> =
+        eqBandLevelsMb.mapIndexed { index, levelMb ->
+            levelMb +
+                trebleBoostWeights[index] * eqTrebleBoostMb +
+                if (includeBassFallback) bassBoostWeights[index] * eqBassBoostMb else 0.0
+        }
+
+    /**
+     * Kekuatan BassBoost (0..1000) HANYA dari setelan Bass Boost tersendiri
+     * (0..1200 mB), tidak lagi dari band rendah: preset/slider band tidak
+     * mengubahnya, dan menggeser Bass Boost tidak mengubah band. Plafon 850
+     * (bukan 1000) agar ujung atasnya tidak terlalu kasar. Virtualizer
+     * sengaja tidak dipakai: hasilnya sangat tergantung speaker/headphone
+     * dan mudah membuat vokal terdengar kosong di speaker ponsel.
+     */
+    private fun bassBoostStrength(): Short =
+        (eqBassBoostMb * 850 / 1200).toShort()
 
     /**
      * Headroom lembut anti-distorsi: boost besar diturunkan sebagian lewat
      * volume player (bukan penuh, agar equalizer tetap terasa jelas lebih
-     * keras/berkarakter, bukan sekadar lebih pelan). Boost ≤ +6 dB tanpa
-     * penurunan; +14 dB (preset Bass) ≈ -2,4 dB; maksimum -3 dB.
+     * keras/berkarakter, bukan sekadar lebih pelan). Dihitung dari level
+     * efektif tertinggi termasuk kontribusi Bass/Treble Boost (kontribusi
+     * bass dihitung dengan bobot fallback sebagai perkiraan konservatif,
+     * baik efek BassBoost perangkat dipakai maupun tidak). Efektif
+     * ≤ +6 dB (semua preset bawaan) tanpa penurunan; maksimum -3 dB.
      * Equalizer mati = volume kembali 1f persis seperti semula.
      */
     private fun eqHeadroomVolume(): Float {
         if (!eqEnabled) return 1f
-        val maxBoostDb = (eqBandLevelsMb.maxOrNull() ?: 0).coerceAtLeast(0) / 100f
+        val maxBoostDb = (effectiveBandLevelsMb(includeBassFallback = true)
+            .maxOrNull() ?: 0.0).coerceAtLeast(0.0).toFloat() / 100f
         val headroomDb = ((maxBoostDb - 6f).coerceAtLeast(0f) * 0.3f).coerceAtMost(3f)
         return Math.pow(10.0, -headroomDb / 20.0).toFloat()
     }
@@ -327,6 +356,14 @@ class BackgroundMusicEngine(
                 equalizerSessionId = sessionId
             }
             val eq = equalizer ?: return
+            val bassBoostSupported = runCatching {
+                bassBoost?.strengthSupported == true
+            }.getOrDefault(false)
+            // Tanpa BassBoost perangkat, Bass Boost tetap terasa lewat
+            // kontribusi band rendah di level efektif (hanya di mesin).
+            val effectiveLevelsMb = effectiveBandLevelsMb(
+                includeBassFallback = !bassBoostSupported
+            )
             // Petakan 5 titik UI (60/230/910/3600/14000 Hz) ke SEMUA band
             // perangkat dengan interpolasi log-frekuensi. Perangkat 5 band
             // standar menerima level persis seperti setelan; perangkat dengan
@@ -338,16 +375,16 @@ class BackgroundMusicEngine(
                 val freqHz = (eq.getCenterFreq(band.toShort()) / 1000).toDouble()
                     .coerceAtLeast(1.0)
                 val levelMb = when {
-                    freqHz <= targetsHz.first() -> eqBandLevelsMb.first().toDouble()
-                    freqHz >= targetsHz.last() -> eqBandLevelsMb.last().toDouble()
+                    freqHz <= targetsHz.first() -> effectiveLevelsMb.first()
+                    freqHz >= targetsHz.last() -> effectiveLevelsMb.last()
                     else -> {
                         var upper = 1
                         while (upper < targetsHz.lastIndex && freqHz > targetsHz[upper]) upper++
                         val lower = upper - 1
                         val fraction = (kotlin.math.ln(freqHz) - kotlin.math.ln(targetsHz[lower])) /
                             (kotlin.math.ln(targetsHz[upper]) - kotlin.math.ln(targetsHz[lower]))
-                        eqBandLevelsMb[lower] +
-                            (eqBandLevelsMb[upper] - eqBandLevelsMb[lower]) * fraction
+                        effectiveLevelsMb[lower] +
+                            (effectiveLevelsMb[upper] - effectiveLevelsMb[lower]) * fraction
                     }
                 }
                 val level = levelMb.toInt()
@@ -357,7 +394,7 @@ class BackgroundMusicEngine(
             eq.enabled = eqEnabled
             runCatching {
                 val bass = bassBoost ?: return@runCatching
-                if (bass.strengthSupported) {
+                if (bassBoostSupported) {
                     val strength = bassBoostStrength()
                     bass.setStrength(strength)
                     bass.enabled = eqEnabled && strength > 0
