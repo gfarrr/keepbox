@@ -296,7 +296,7 @@ fun ActivityAndQueueScreen(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "Aktivitas Transfer",
+            text = com.example.ui.tr("Aktivitas Transfer", "Transfer Activity"),
             style = MaterialTheme.typography.headlineMedium,
             color = glass.textPrimary
         )
@@ -511,7 +511,7 @@ fun ActivityAndQueueScreen(
                     testTag = "btn_flush_logs"
                 )
                 LiquidGlassButton(
-                    text = "Bersihkan",
+                    text = com.example.ui.tr("Bersihkan", "Clear"),
                     icon = Icons.Default.DeleteSweep,
                     onClick = onClearLogs,
                     enabled = logs.isNotEmpty(),
@@ -525,7 +525,7 @@ fun ActivityAndQueueScreen(
             if (logs.isEmpty()) {
                 LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Log Aktivitas Kosong",
+                        text = com.example.ui.tr("Log Aktivitas Kosong", "Activity Log Empty"),
                         style = MaterialTheme.typography.titleMedium,
                         color = glass.textPrimary
                     )
@@ -623,7 +623,7 @@ private fun SystemDiagnosticsTabContent(
                     testTag = "btn_export_diagnostics_report"
                 )
                 LiquidGlassButton(
-                    text = "Bersihkan Riwayat",
+                    text = com.example.ui.tr("Bersihkan Riwayat", "Clear History"),
                     icon = Icons.Default.DeleteSweep,
                     onClick = onClearDiagnostics,
                     isPrimary = false,

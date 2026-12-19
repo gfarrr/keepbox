@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -596,7 +597,7 @@ fun InAppMediaPreviewDialog(
                         when (badgeState) {
                             CollectionBackupBadgeState.SUDAH_BACKUP -> {
                                 LiquidGlassButton(
-                                    text = "Unduh Asli",
+                                    text = com.example.ui.tr("Unduh Asli", "Download Original"),
                                     icon = Icons.Default.CloudDownload,
                                     onClick = { onDownloadToDevice(item) },
                                     modifier = Modifier.weight(1.18f),
@@ -642,7 +643,7 @@ fun InAppMediaPreviewDialog(
                             }
                         }
                         LiquidGlassButton(
-                            text = "App Lain",
+                            text = com.example.ui.tr("App Lain", "Other App"),
                             icon = Icons.AutoMirrored.Filled.OpenInNew,
                             onClick = { onOpenWithExternalApp(item) },
                             modifier = Modifier.weight(1f),
@@ -1602,6 +1603,37 @@ fun InAppMusicPlayerView(
         lyricLines.any { it.timestampMs != null }
     }
     var showLyrics by remember(itemId) { mutableStateOf(true) }
+    var showTranslation by remember(itemId) { mutableStateOf(false) }
+    var translatedLines by remember(itemId) { mutableStateOf<List<String>?>(null) }
+    var isTranslating by remember(itemId) { mutableStateOf(false) }
+    var translationError by remember(itemId) { mutableStateOf<String?>(null) }
+    val translationScope = androidx.compose.runtime.rememberCoroutineScope()
+    val lyricsTargetLanguage by androidx.compose.runtime.produceState(initialValue = "id", itemId) {
+        ServiceLocator.getInstance(context.applicationContext)
+            .preferences.settingsFlow.collect { value = it.lyricsTargetLanguage }
+    }
+    val onToggleTranslation: () -> Unit = {
+        if (showTranslation) {
+            showTranslation = false
+        } else if (translatedLines != null) {
+            showTranslation = true
+        } else if (!isTranslating) {
+            isTranslating = true
+            translationError = null
+            translationScope.launch {
+                val result = com.example.media.LyricsTranslator.translateLines(
+                    context, lyricLines.map { it.text }, lyricsTargetLanguage
+                )
+                isTranslating = false
+                if (result != null) {
+                    translatedLines = result
+                    showTranslation = true
+                } else {
+                    translationError = "Gagal menerjemahkan. Cek koneksi internet."
+                }
+            }
+        }
+    }
     val displayTitle = remember(state.audioTitle, state.item.displayName) {
         state.audioTitle ?: state.item.displayName.substringBeforeLast('.').ifBlank { state.item.displayName }
     }
@@ -1793,6 +1825,12 @@ fun InAppMusicPlayerView(
                                     accentColor = animatedAccent,
                                     onToggle = { showLyrics = false }
                                 )
+                                if (lyricsTargetLanguage != "off") MusicTranslateChip(
+                                    active = showTranslation,
+                                    loading = isTranslating,
+                                    accentColor = animatedAccent,
+                                    onToggle = onToggleTranslation
+                                )
                             }
                             if (showBuffering && !hasPlayerError) {
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -1815,8 +1853,17 @@ fun InAppMusicPlayerView(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    translationError?.let { errorText ->
+                        Text(
+                            text = errorText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.statusError,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
                     MusicLyricsPanel(
                         itemId = itemId,
+                        translatedLines = if (showTranslation) translatedLines else null,
                         lyricLines = lyricLines,
                         hasSyncedLyrics = hasSyncedLyrics,
                         exoPlayer = exoPlayer,
@@ -1984,7 +2031,7 @@ fun InAppMusicPlayerView(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Acak",
+                                text = com.example.ui.tr("Acak", "Shuffle"),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (shuffleEnabled) animatedAccent else glass.textSecondary,
                                 maxLines = 1
@@ -2016,7 +2063,7 @@ fun InAppMusicPlayerView(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Hentikan",
+                                text = com.example.ui.tr("Hentikan", "Stop"),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = stopTint,
                                 maxLines = 1
@@ -2513,7 +2560,7 @@ private fun MusicLyricsToggleChip(
             modifier = Modifier.size(12.dp)
         )
         Text(
-            text = "Lirik",
+            text = com.example.ui.tr("Lirik", "Lyrics"),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
             color = contentTint,
             maxLines = 1
@@ -2523,6 +2570,42 @@ private fun MusicLyricsToggleChip(
             contentDescription = null,
             tint = accentColor,
             modifier = Modifier.size(12.dp)
+        )
+    }
+}
+
+@Composable
+private fun MusicTranslateChip(
+    active: Boolean,
+    loading: Boolean,
+    accentColor: Color,
+    onToggle: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(accentColor.copy(alpha = if (active) 0.20f else 0.10f))
+            .border(1.dp, accentColor.copy(alpha = if (active) 0.48f else 0.28f), RoundedCornerShape(50))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("btn_translate_lyrics"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = accentColor
+            )
+        } else {
+            Icon(Icons.Default.Translate, contentDescription = "Terjemahkan Lirik",
+                tint = accentColor, modifier = Modifier.size(12.dp))
+        }
+        Text(
+            text = if (loading) "Menerjemahkan..." else "Terjemahkan",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+            color = if (active) accentColor else glass.textPrimary,
+            maxLines = 1
         )
     }
 }
@@ -2557,6 +2640,7 @@ private fun MusicBufferingLine(
 private fun MusicLyricsPanel(
     itemId: String,
     lyricLines: List<AudioLyricLine>,
+    translatedLines: List<String>? = null,
     hasSyncedLyrics: Boolean,
     exoPlayer: ExoPlayer,
     isPlaying: Boolean,
@@ -2757,7 +2841,7 @@ private fun MusicLyricsPanel(
             }
             if (hasSyncedLyrics) {
                 Text(
-                    text = "Ketuk baris untuk lompat",
+                    text = com.example.ui.tr("Ketuk baris untuk lompat", "Tap a line to jump"),
                     style = MaterialTheme.typography.labelSmall,
                     color = glass.textSecondary,
                     maxLines = 1,
@@ -2851,21 +2935,34 @@ private fun MusicLyricsPanel(
                         )
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    if (isActive && line.segments.isNotEmpty()) {
-                        ElrcKaraokeFlowRow(
-                            line = line,
-                            nextLineTimestampMs = nextLineTimestamp,
-                            exactPosMsProvider = { lyricClockExactMsState.doubleValue },
-                            activeCyan = lyricCyan,
-                            lyricStyle = activeLyricStyle
-                        )
-                    } else {
-                        Text(
-                            text = if (isCueLine) "• ♪ •" else line.text,
-                            style = if (isActive) activeLyricStyle else inactiveLyricStyle,
-                            color = animatedTextColor,
-                            textAlign = TextAlign.Start
-                        )
+                    Column {
+                        if (isActive && line.segments.isNotEmpty()) {
+                            ElrcKaraokeFlowRow(
+                                line = line,
+                                nextLineTimestampMs = nextLineTimestamp,
+                                exactPosMsProvider = { lyricClockExactMsState.doubleValue },
+                                activeCyan = lyricCyan,
+                                lyricStyle = activeLyricStyle
+                            )
+                        } else {
+                            Text(
+                                text = if (isCueLine) "• ♪ •" else line.text,
+                                style = if (isActive) activeLyricStyle else inactiveLyricStyle,
+                                color = animatedTextColor,
+                                textAlign = TextAlign.Start
+                            )
+                        }
+                        val translation = translatedLines?.getOrNull(index)?.takeIf { it.isNotBlank() && !isCueLine }
+                        if (translation != null) {
+                            Text(
+                                text = translation,
+                                style = inactiveLyricStyle.copy(fontSize = 14.sp),
+                                color = if (isActive) lyricCyan.copy(alpha = 0.85f)
+                                    else glass.textSecondary.copy(alpha = 0.65f),
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -3632,7 +3729,7 @@ fun BotPairingDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Tutup",
+                    text = com.example.ui.tr("Tutup", "Close"),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     isPrimary = false
@@ -3736,7 +3833,7 @@ fun OldFilesApprovalDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Batal",
+                    text = com.example.ui.tr("Batal", "Cancel"),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     isPrimary = false
@@ -3854,7 +3951,7 @@ fun BackupItemDetailDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Tutup",
+                    text = com.example.ui.tr("Tutup", "Close"),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     isPrimary = false
@@ -3873,7 +3970,7 @@ fun BackupItemDetailDialog(
                     )
                 } else if (badgeState == CollectionBackupBadgeState.BELUM_BACKUP) {
                     LiquidGlassButton(
-                        text = "Backup Sekarang",
+                        text = com.example.ui.tr("Backup Sekarang", "Back Up Now"),
                         icon = Icons.Default.CloudUpload,
                         onClick = {
                             onBackupNow(item)
@@ -3984,7 +4081,7 @@ fun DeleteCollectionItemDialog(
                 }
 
                 LiquidGlassButton(
-                    text = "Batal",
+                    text = com.example.ui.tr("Batal", "Cancel"),
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth(),
                     isPrimary = false,
@@ -4088,7 +4185,7 @@ fun BatchDeleteCollectionItemsDialog(
                 }
 
                 LiquidGlassButton(
-                    text = "Batal",
+                    text = com.example.ui.tr("Batal", "Cancel"),
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth(),
                     isPrimary = false,

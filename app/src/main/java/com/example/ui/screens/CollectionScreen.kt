@@ -36,7 +36,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -525,6 +531,7 @@ fun CollectionScreen(
     onBatchDeleteClick: () -> Unit = {},
     // v1.5.0-beta.1: Love + folder custom (pengelompokan di app saja)
     folders: List<CollectionFolderEntity> = emptyList(),
+    folderSourceItems: List<BackupItemEntity> = emptyList(),
     folderMemberships: Map<Long, Set<String>> = emptyMap(),
     favoriteItemKeys: Set<String> = emptySet(),
     openFolderId: Long? = null,
@@ -729,7 +736,7 @@ fun CollectionScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Galeri & Koleksi",
+                        text = com.example.ui.tr("Galeri & Koleksi", "Gallery & Collection"),
                         style = MaterialTheme.typography.headlineMedium,
                         color = glass.textPrimary,
                         maxLines = 1,
@@ -813,9 +820,9 @@ fun CollectionScreen(
             placeholder = {
                 Text(
                     text = if (isFolderListVisible) {
-                        "Cari nama folder..."
+                        com.example.ui.tr("Cari nama folder...", "Search folder name...")
                     } else {
-                        "Cari nama file, ekstensi, atau SHA-256..."
+                        com.example.ui.tr("Cari nama file, ekstensi, atau SHA-256...", "Search file name, extension, or SHA-256...")
                     },
                     color = glass.textSecondary,
                     maxLines = 1,
@@ -856,7 +863,14 @@ fun CollectionScreen(
             CollectionTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
                 LiquidOptionChip(
-                    label = tab.label,
+                    label = when (tab.name) {
+                        "ALL" -> com.example.ui.tr("Semua", "All")
+                        "PHOTO" -> com.example.ui.tr("Foto", "Photos")
+                        "VIDEO" -> com.example.ui.tr("Vidio", "Videos")
+                        "FILE" -> com.example.ui.tr("File", "Files")
+                        "MUSIC" -> com.example.ui.tr("Musik", "Music")
+                        else -> tab.label
+                    },
                     selected = selected,
                     accentColor = glass.accentCyan,
                     onClick = { onSelectTab(tab) },
@@ -905,7 +919,7 @@ fun CollectionScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Putar musik dari sini, antreannya hanya isi folder ini",
+                        text = com.example.ui.tr("Putar musik dari sini, antreannya hanya isi folder ini", "Play music from here, queue is only this folder"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary,
                         maxLines = 1,
@@ -999,6 +1013,11 @@ fun CollectionScreen(
             CollectionFolderList(
                 folders = folders,
                 folderMemberships = folderMemberships,
+                items = folderSourceItems.ifEmpty { items },
+                missingLocalItemIds = missingLocalItemIds,
+                orchestrator = orchestrator,
+                lowEndMode = lowEndMode,
+                isPreviewBandwidthBusy = isPreviewBandwidthBusy,
                 searchQuery = searchQuery,
                 bottomContentPadding = bottomContentPadding,
                 onOpenFolder = { folder -> onOpenFolder(folder.id) },
@@ -1837,7 +1856,7 @@ private fun CollectionVisualCoverOrIcon(
                 if (!isCompactCard) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Memuat sampul...",
+                        text = com.example.ui.tr("Memuat sampul...", "Loading cover..."),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textPrimary,
                         maxLines = 1
@@ -2164,6 +2183,7 @@ private fun GalleryGridTile(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CollectionItemCard(
     cell: PreparedCollectionCell,
@@ -2306,23 +2326,23 @@ private fun CollectionItemCard(
                         color = glass.textSecondary
                     )
                     Spacer(modifier = Modifier.height(5.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         // Pill Status Utama: Lokal + Cloud / Hanya di Cloud / Proses / Belum Backup
                         when (badgeState) {
                             CollectionBackupBadgeState.SUDAH_BACKUP -> {
                                 if (isCloudOnly) {
                                     LiquidStatusPill(
-                                        text = "Hanya di Cloud",
+                                        text = com.example.ui.tr("Hanya di Cloud", "Cloud Only"),
                                         color = glass.badgeCloudOnly,
                                         icon = Icons.Default.CloudDone
                                     )
                                 } else {
                                     LiquidStatusPill(
-                                        text = "Lokal + Cloud",
+                                        text = com.example.ui.tr("Lokal + Cloud", "Local + Cloud"),
                                         color = glass.statusSuccess,
                                         icon = Icons.Default.CheckCircle
                                     )
@@ -2330,14 +2350,14 @@ private fun CollectionItemCard(
                             }
                             CollectionBackupBadgeState.PROSES_BACKUP -> {
                                 LiquidStatusPill(
-                                    text = "Proses Backup",
+                                    text = com.example.ui.tr("Proses Backup", "Backing Up"),
                                     color = glass.statusWarning,
                                     icon = Icons.Default.Schedule
                                 )
                             }
                             CollectionBackupBadgeState.BELUM_BACKUP -> {
                                 LiquidStatusPill(
-                                    text = "Lokal (Belum Backup)",
+                                    text = com.example.ui.tr("Lokal (Belum Backup)", "Local (Not Backed Up)"),
                                     color = glass.badgeInfo,
                                     icon = Icons.Default.CloudUpload
                                 )
@@ -2644,6 +2664,11 @@ private sealed class FolderNameDialogState {
 private fun CollectionFolderList(
     folders: List<CollectionFolderEntity>,
     folderMemberships: Map<Long, Set<String>>,
+    items: List<BackupItemEntity>,
+    missingLocalItemIds: Set<String>,
+    orchestrator: BackupAndRestoreOrchestrator,
+    lowEndMode: Boolean,
+    isPreviewBandwidthBusy: Boolean,
     searchQuery: String,
     bottomContentPadding: Dp,
     onOpenFolder: (CollectionFolderEntity) -> Unit,
@@ -2652,191 +2677,219 @@ private fun CollectionFolderList(
     onDeleteFolderClick: (CollectionFolderEntity) -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
-    val visibleFolders = if (searchQuery.isBlank()) {
-        folders
-    } else {
+    val context = LocalContext.current
+    val visibleFolders = if (searchQuery.isBlank()) folders else
         folders.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    // Sampul custom per folder (itemKey) di SharedPreferences, tanpa migrasi DB.
+    val coverPrefs = remember(context) {
+        context.getSharedPreferences("keepbox_folder_covers", Context.MODE_PRIVATE)
+    }
+    var customCovers by remember {
+        mutableStateOf(
+            coverPrefs.all.entries.mapNotNull { (k, v) ->
+                (k.toLongOrNull() to (v as? String)).let { if (it.first != null && it.second != null) it.first!! to it.second!! else null }
+            }.toMap()
+        )
+    }
+    var coverPickerFolder by remember { mutableStateOf<CollectionFolderEntity?>(null) }
+    val itemsByKey = remember(items) { items.associateBy { collectionItemKey(it) } }
+
+    val coverItemsByFolder = remember(items, folderMemberships, customCovers, folders) {
+        folders.associate { folder ->
+            val keys = folderMemberships[folder.id].orEmpty()
+            val custom = customCovers[folder.id]
+                ?.takeIf { it in keys }?.let { itemsByKey[it] }
+            folder.id to (custom ?: items.firstOrNull { item ->
+                collectionItemKey(item) in keys &&
+                    (item.category == "PHOTO" || item.category == "VIDEO" || item.category == "MUSIC")
+            } ?: items.firstOrNull { collectionItemKey(it) in keys })
+        }
+    }
+    fun coverItemFor(folder: CollectionFolderEntity): BackupItemEntity? = coverItemsByFolder[folder.id]
+
+    coverPickerFolder?.let { folder ->
+        val keys = folderMemberships[folder.id].orEmpty()
+        val candidates = items.filter { collectionItemKey(it) in keys }
+        AlertDialog(
+            onDismissRequest = { coverPickerFolder = null },
+            title = { Text("Sampul Folder ${folder.name}") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                    item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                coverPrefs.edit().remove(folder.id.toString()).apply()
+                                customCovers = customCovers - folder.id
+                                coverPickerFolder = null
+                            }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, tint = glass.accentCyan)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Sampul Otomatis (item teratas)", color = glass.textPrimary)
+                    }
+                    }
+                    items(candidates, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val key = collectionItemKey(item)
+                                    coverPrefs.edit().putString(folder.id.toString(), key).apply()
+                                    customCovers = customCovers + (folder.id to key)
+                                    coverPickerFolder = null
+                                }.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(glass.glassSurfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val descriptor = UniversalFileFormatResolver.resolve(item.displayName, item.mimeType)
+                                CollectionVisualCoverOrIcon(
+                                    item = item, descriptor = descriptor,
+                                    isPhoto = item.category == "PHOTO",
+                                    isVideo = item.category == "VIDEO",
+                                    isMusic = item.category == "MUSIC",
+                                    isCloudOnly = item.id in missingLocalItemIds,
+                                    isCompactCard = true, orchestrator = orchestrator,
+                                    lowEndMode = lowEndMode,
+                                    isPreviewBandwidthBusy = isPreviewBandwidthBusy
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                item.displayName, color = glass.textPrimary, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { coverPickerFolder = null }) { Text("Tutup") }
+            }
+        )
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("collection_folder_list"),
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize().testTag("collection_folder_list"),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item(key = "create_folder") {
+        item(key = "create_folder", span = { GridItemSpan(maxLineSpan) }) {
             LiquidGlassCard(
                 onClick = onCreateFolderClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("btn_create_folder")
+                modifier = Modifier.fillMaxWidth().testTag("btn_create_folder")
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.CreateNewFolder,
-                        contentDescription = null,
-                        tint = glass.accentCyan,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Buat Folder Baru",
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null,
+                        tint = glass.accentCyan, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Buat Folder Baru",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = glass.textPrimary
-                        )
-                        Text(
-                            text = "Album foto/video atau playlist musik, namanya bebas",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = glass.textSecondary
-                        )
+                            color = glass.textPrimary)
+                        Text("Album foto/video atau playlist musik, namanya bebas",
+                            style = MaterialTheme.typography.bodySmall, color = glass.textSecondary)
                     }
                 }
             }
         }
-
         if (visibleFolders.isEmpty()) {
-            item(key = "folder_empty") {
-                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = glass.accentCyan,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
+            item(key = "folder_empty", span = { GridItemSpan(maxLineSpan) }) {
+                LiquidGlassCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.Folder, contentDescription = null,
+                            tint = glass.accentCyan, modifier = Modifier.size(44.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            text = if (searchQuery.isBlank()) {
-                                "Belum Ada Folder"
-                            } else {
-                                "Tidak Ada Folder yang Cocok"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = glass.textPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
+                            if (searchQuery.isBlank()) "Belum Ada Folder" else "Tidak Ada Folder yang Cocok",
+                            style = MaterialTheme.typography.titleLarge, color = glass.textPrimary,
+                            textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Buat folder untuk merapikan foto, video, dan musik. " +
+                            "Buat folder untuk merapikan foto, video, dan musik. " +
                                 "Isi folder lewat Pilih Banyak File, lalu ketuk ikon folder di atas. " +
                                 "Satu file boleh masuk ke banyak folder, dan file aslinya tidak dipindah.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = glass.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                            style = MaterialTheme.typography.bodyMedium, color = glass.textSecondary,
+                            textAlign = TextAlign.Center)
                     }
                 }
             }
         }
-
-        items(
-            items = visibleFolders,
-            key = { folder -> "folder_${folder.id}" }
-        ) { folder ->
+        gridItems(visibleFolders, key = { "folder_${it.id}" }) { folder ->
             var menuExpanded by remember(folder.id) { mutableStateOf(false) }
             val itemCount = folderMemberships[folder.id]?.size ?: 0
-            LiquidGlassCard(
-                onClick = { onOpenFolder(folder) },
-                onLongClick = { menuExpanded = true },
-                modifier = Modifier
-                    .fillMaxWidth()
+            val coverItem = coverItemFor(folder)
+            Column(
+                modifier = Modifier.clip(RoundedCornerShape(18.dp))
+                    .clickable { onOpenFolder(folder) }
                     .testTag("collection_folder_${folder.id}")
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = null,
-                        tint = glass.accentCyan,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = folder.name,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = glass.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                Box(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(glass.glassSurfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (coverItem != null) {
+                        val descriptor = UniversalFileFormatResolver.resolve(coverItem.displayName, coverItem.mimeType)
+                        CollectionVisualCoverOrIcon(
+                            item = coverItem, descriptor = descriptor,
+                            isPhoto = coverItem.category == "PHOTO",
+                            isVideo = coverItem.category == "VIDEO",
+                            isMusic = coverItem.category == "MUSIC",
+                            isCloudOnly = coverItem.id in missingLocalItemIds,
+                            isCompactCard = false, orchestrator = orchestrator,
+                            lowEndMode = lowEndMode,
+                            isPreviewBandwidthBusy = isPreviewBandwidthBusy
                         )
-                        Text(
-                            text = "$itemCount item",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = glass.textSecondary
-                        )
+                    } else {
+                        Icon(Icons.Default.Folder, contentDescription = null,
+                            tint = glass.accentCyan, modifier = Modifier.size(56.dp))
                     }
-                    Box {
+                    Box(Modifier.align(Alignment.TopEnd)) {
                         IconButton(
                             onClick = { menuExpanded = true },
                             modifier = Modifier.testTag("btn_folder_menu_${folder.id}")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
+                            Icon(Icons.Default.MoreVert,
                                 contentDescription = "Opsi Folder ${folder.name}",
-                                tint = glass.textPrimary
-                            )
+                                tint = Color.White)
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
-                        ) {
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
                                 text = { Text("Buka Folder") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.FolderOpen,
-                                        contentDescription = null,
-                                        tint = glass.accentCyan
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenFolder(folder)
-                                }
-                            )
+                                leadingIcon = { Icon(Icons.Default.FolderOpen, null, tint = glass.accentCyan) },
+                                onClick = { menuExpanded = false; onOpenFolder(folder) })
+                            DropdownMenuItem(
+                                text = { Text("Ganti Sampul") },
+                                leadingIcon = { Icon(Icons.Default.Image, null, tint = glass.accentCyan) },
+                                onClick = { menuExpanded = false; coverPickerFolder = folder },
+                                modifier = Modifier.testTag("menu_cover_folder_${folder.id}"))
                             DropdownMenuItem(
                                 text = { Text("Ganti Nama") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = null,
-                                        tint = glass.accentCyan
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRenameFolderClick(folder)
-                                },
-                                modifier = Modifier.testTag("menu_rename_folder_${folder.id}")
-                            )
+                                leadingIcon = { Icon(Icons.Default.Edit, null, tint = glass.accentCyan) },
+                                onClick = { menuExpanded = false; onRenameFolderClick(folder) },
+                                modifier = Modifier.testTag("menu_rename_folder_${folder.id}"))
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Hapus Folder...",
-                                        color = glass.statusError,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = glass.statusError
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDeleteFolderClick(folder)
-                                },
-                                modifier = Modifier.testTag("menu_delete_folder_${folder.id}")
-                            )
+                                text = { Text("Hapus Folder...", color = glass.statusError, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = glass.statusError) },
+                                onClick = { menuExpanded = false; onDeleteFolderClick(folder) },
+                                modifier = Modifier.testTag("menu_delete_folder_${folder.id}"))
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(folder.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = glass.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$itemCount item", style = MaterialTheme.typography.bodySmall,
+                    color = glass.textSecondary)
             }
         }
     }

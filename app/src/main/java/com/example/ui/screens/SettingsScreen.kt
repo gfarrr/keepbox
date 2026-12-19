@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonPin
@@ -119,6 +121,7 @@ private val OptionTileShape14 = RoundedCornerShape(14.dp)
 private val CalloutShape14 = RoundedCornerShape(14.dp)
 private val TextFieldShape16 = RoundedCornerShape(16.dp)
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: BackupSettingsState,
@@ -163,6 +166,9 @@ fun SettingsScreen(
     onSendSnapshotToTelegram: () -> Unit,
     onChangeThemeMode: (String) -> Unit,
     onChangeThemeColorPreset: (String) -> Unit = {},
+    onChangeEqSettings: (Boolean, String, List<Int>) -> Unit = { _, _, _ -> },
+    onChangeAppLanguage: (String) -> Unit = {},
+    onChangeLyricsTargetLanguage: (String) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
     onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
@@ -229,7 +235,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsMenuGroup(title = "Bot Telegram") {
+                SettingsMenuGroup(title = com.example.ui.tr("Bot Telegram", "Telegram Bots")) {
                     SettingsMenuRow(
                         icon = Icons.Default.SmartToy,
                         title = "A. Backup Bot",
@@ -268,10 +274,10 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsMenuGroup(title = "Backup & Jaringan") {
+                SettingsMenuGroup(title = com.example.ui.tr("Backup & Jaringan", "Backup & Network")) {
                     SettingsMenuRow(
                         icon = Icons.Default.Wifi,
-                        title = "Jaringan & Data",
+                        title = com.example.ui.tr("Jaringan & Data", "Network & Data"),
                         subtitle = settings.networkPolicy.label,
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_network",
@@ -280,7 +286,7 @@ fun SettingsScreen(
                     SettingsMenuDivider()
                     SettingsMenuRow(
                         icon = Icons.Default.Speed,
-                        title = "Performa Upload",
+                        title = com.example.ui.tr("Performa Upload", "Upload Performance"),
                         subtitle = "${settings.maxConcurrentUploads} file bersamaan · ${settings.uploadSpeedMode.label}",
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_upload_performance",
@@ -289,7 +295,7 @@ fun SettingsScreen(
                     SettingsMenuDivider()
                     SettingsMenuRow(
                         icon = Icons.Default.CloudSync,
-                        title = "Auto Backup & Kategori",
+                        title = com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories"),
                         subtitle = if (settings.autoBackupEnabled) {
                             "Aktif · ${monitoredFolders.size} folder SAF"
                         } else {
@@ -303,10 +309,10 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsMenuGroup(title = "Penyimpanan & Tampilan") {
+                SettingsMenuGroup(title = com.example.ui.tr("Penyimpanan & Tampilan", "Storage & Appearance")) {
                     SettingsMenuRow(
                         icon = Icons.Default.DeleteOutline,
-                        title = "Cache Pratinjau",
+                        title = com.example.ui.tr("Cache Pratinjau", "Preview Cache"),
                         subtitle = "${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)} · otomatis: ${settings.autoClearCacheInterval.label}",
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_preview_cache",
@@ -315,7 +321,7 @@ fun SettingsScreen(
                     SettingsMenuDivider()
                     SettingsMenuRow(
                         icon = Icons.Default.Storage,
-                        title = "Katalog & Pemulihan Indeks",
+                        title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
                         subtitle = "Cadangkan indeks file_id untuk ganti perangkat",
                         iconTint = glass.accentViolet,
                         testTag = "settings_menu_catalog",
@@ -324,11 +330,33 @@ fun SettingsScreen(
                     SettingsMenuDivider()
                     SettingsMenuRow(
                         icon = Icons.Default.Palette,
-                        title = "Tampilan Liquid Glass",
+                        title = com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance"),
                         subtitle = "${themeModeLabel(settings.darkThemeMode)} · ${LiquidColorPreset.fromNameOrDefault(settings.themeColorPreset).displayName}",
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_appearance",
                         onClick = { selectedCategory = SettingsCategory.APPEARANCE }
+                    )
+                }
+            }
+
+            item {
+                SettingsMenuGroup(title = com.example.ui.tr("Musik", "Music")) {
+                    SettingsMenuRow(
+                        icon = Icons.Default.Equalizer,
+                        title = com.example.ui.tr("Equalizer Musik", "Music Equalizer"),
+                        subtitle = if (settings.eqEnabled) "Aktif · ${settings.eqPreset}" else "Mati",
+                        iconTint = glass.accentCyan,
+                        testTag = "settings_menu_equalizer",
+                        onClick = { selectedCategory = SettingsCategory.EQUALIZER }
+                    )
+                    SettingsMenuDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Default.Language,
+                        title = com.example.ui.tr("Bahasa", "Language"),
+                        subtitle = if (settings.appLanguage == "en") "English" else "Indonesia",
+                        iconTint = glass.accentCyan,
+                        testTag = "settings_menu_language",
+                        onClick = { selectedCategory = SettingsCategory.LANGUAGE }
                     )
                 }
             }
@@ -475,7 +503,7 @@ fun SettingsScreen(
                             )
                             if (backupBot.config != null) {
                                 LiquidGlassButton(
-                                    text = "Hapus",
+                                    text = com.example.ui.tr("Hapus", "Delete"),
                                     icon = Icons.Default.LinkOff,
                                     onClick = { onDisconnectBot(true) },
                                     enabled = !backupBotForm.isBusy,
@@ -726,7 +754,7 @@ fun SettingsScreen(
                     LiquidGlassCard {
                         LiquidSectionHeader(
                             icon = Icons.Default.Wifi,
-                            title = "Jaringan & Data",
+                            title = com.example.ui.tr("Jaringan & Data", "Network & Data"),
                             subtitle = "Atur jaringan yang diizinkan untuk backup otomatis",
                             iconTint = glass.accentCyan
                         )
@@ -768,7 +796,7 @@ fun SettingsScreen(
                     ) {
                         LiquidSectionHeader(
                             icon = Icons.Default.Speed,
-                            title = "Performa Upload",
+                            title = com.example.ui.tr("Performa Upload", "Upload Performance"),
                             subtitle = "Concurrency & ritme batas laju Telegram",
                             iconTint = glass.accentCyan
                         )
@@ -875,7 +903,7 @@ fun SettingsScreen(
                     LiquidGlassCard {
                         LiquidSectionHeader(
                             icon = Icons.Default.CloudSync,
-                            title = "Auto Backup & Kategori",
+                            title = com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories"),
                             subtitle = "Pilih media dan batas kondisi perangkat",
                             iconTint = glass.accentCyan
                         )
@@ -1056,7 +1084,7 @@ fun SettingsScreen(
                     ) {
                         LiquidSectionHeader(
                             icon = Icons.Default.DeleteOutline,
-                            title = "Cache Pratinjau",
+                            title = com.example.ui.tr("Cache Pratinjau", "Preview Cache"),
                             subtitle = "Bebaskan ruang cache foto, vidio, & musik",
                             iconTint = glass.accentCyan,
                             trailing = {
@@ -1161,7 +1189,7 @@ fun SettingsScreen(
                     LiquidGlassCard {
                         LiquidSectionHeader(
                             icon = Icons.Default.Storage,
-                            title = "Katalog & Pemulihan Indeks",
+                            title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
                             subtitle = "Cadangkan indeks file_id untuk ganti perangkat",
                             iconTint = glass.accentViolet
                         )
@@ -1206,13 +1234,164 @@ fun SettingsScreen(
                     }
                 }
             }
+            SettingsCategory.EQUALIZER -> {
+                item {
+                    LiquidGlassCard {
+                        LiquidSectionHeader(
+                            icon = Icons.Default.Equalizer,
+                            title = com.example.ui.tr("Equalizer Musik", "Music Equalizer"),
+                            subtitle = "Atur suara pemutar musik Keepbox",
+                            iconTint = glass.accentCyan
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingToggleRow(
+                            title = com.example.ui.tr("Aktifkan Equalizer", "Enable Equalizer"),
+                            subtitle = "Berlaku untuk musik yang diputar di Keepbox",
+                            checked = settings.eqEnabled,
+                            onCheckedChange = { enabled ->
+                                onChangeEqSettings(enabled, settings.eqPreset, settings.eqBandLevelsMb)
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val presets = remember {
+                            listOf(
+                                "FLAT" to listOf(0, 0, 0, 0, 0),
+                                "BASS" to listOf(600, 400, 0, -200, -200),
+                                "TREBLE" to listOf(-200, -100, 0, 400, 600),
+                                "VOKAL" to listOf(-300, 0, 500, 400, 0),
+                                "POP" to listOf(300, 100, 300, 200, 300),
+                                "ROCK" to listOf(500, 200, -100, 300, 500)
+                            )
+                        }
+                        Text("Preset", style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            presets.forEach { (name, levels) ->
+                                LiquidOptionChip(
+                                    label = name.lowercase().replaceFirstChar { it.uppercase() },
+                                    selected = settings.eqPreset == name,
+                                    onClick = { onChangeEqSettings(true, name, levels) },
+                                    testTag = "eq_preset_${name.lowercase()}"
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3,6 kHz", "14 kHz")
+                        bandLabels.forEachIndexed { index, label ->
+                            var localDb by remember(index, settings.eqBandLevelsMb.getOrElse(index) { 0 }) {
+                                mutableStateOf(settings.eqBandLevelsMb.getOrElse(index) { 0 } / 100f)
+                            }
+                            val levelDb = localDb
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, color = glass.textPrimary)
+                                Text(
+                                    "${if (levelDb > 0) "+" else ""}${levelDb.toInt()} dB",
+                                    style = MaterialTheme.typography.bodyMedium, color = glass.textSecondary
+                                )
+                            }
+                            Slider(
+                                value = levelDb,
+                                onValueChange = { value -> localDb = value },
+                                onValueChangeFinished = {
+                                    val newLevels = settings.eqBandLevelsMb.toMutableList()
+                                    while (newLevels.size < 5) newLevels.add(0)
+                                    newLevels[index] = (localDb * 100).toInt()
+                                    onChangeEqSettings(settings.eqEnabled, "CUSTOM", newLevels)
+                                },
+                                valueRange = -12f..12f,
+                                steps = 23,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = glass.accentCyan,
+                                    activeTrackColor = glass.accentCyan
+                                ),
+                                modifier = Modifier.testTag("eq_band_$index")
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsCategory.LANGUAGE -> {
+                item {
+                    LiquidGlassCard {
+                        LiquidSectionHeader(
+                            icon = Icons.Default.Language,
+                            title = com.example.ui.tr("Bahasa Aplikasi", "App Language"),
+                            subtitle = com.example.ui.tr("Bahasa tampilan Keepbox", "Keepbox display language"),
+                            iconTint = glass.accentCyan
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidOptionChip(
+                                label = "Indonesia",
+                                selected = settings.appLanguage != "en",
+                                onClick = { onChangeAppLanguage("id") },
+                                testTag = "app_language_id"
+                            )
+                            LiquidOptionChip(
+                                label = "English",
+                                selected = settings.appLanguage == "en",
+                                onClick = { onChangeAppLanguage("en") },
+                                testTag = "app_language_en"
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 14.dp),
+                            color = glass.divider
+                        )
+                        Text(
+                            com.example.ui.tr("Bahasa Terjemahan Lirik", "Lyrics Translation Language"),
+                            style = MaterialTheme.typography.titleSmall, color = glass.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            com.example.ui.tr(
+                                "Pilih Mati untuk menyembunyikan tombol Terjemahkan di pemutar musik.",
+                                "Choose Off to hide the Translate button in the music player."
+                            ),
+                            style = MaterialTheme.typography.bodySmall, color = glass.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val targetLanguages = remember {
+                            listOf(
+                                "off" to "Mati / Off", "id" to "Indonesia", "en" to "English",
+                                "ms" to "Melayu", "ja" to "日本語", "ko" to "한국어",
+                                "zh" to "中文", "ar" to "العربية", "es" to "Español",
+                                "fr" to "Français", "de" to "Deutsch", "pt" to "Português",
+                                "ru" to "Русский", "hi" to "हिन्दी", "th" to "ไทย",
+                                "vi" to "Tiếng Việt"
+                            )
+                        }
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            targetLanguages.forEach { (code, label) ->
+                                LiquidOptionChip(
+                                    label = label,
+                                    selected = settings.lyricsTargetLanguage == code,
+                                    onClick = { onChangeLyricsTargetLanguage(code) },
+                                    testTag = "lyrics_target_$code"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             SettingsCategory.APPEARANCE -> {
                 // Section 5: Tema Liquid Glass & Transparansi Batasan Platform
                 item {
                     LiquidGlassCard {
                         LiquidSectionHeader(
                             icon = Icons.Default.Palette,
-                            title = "Tampilan Liquid Glass",
+                            title = com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance"),
                             subtitle = "Palet lembut & nyaman di mata untuk siang maupun malam",
                             iconTint = glass.accentCyan
                         )
@@ -1330,7 +1509,9 @@ private enum class SettingsCategory(val title: String) {
     AUTO_BACKUP("Auto Backup & Kategori"),
     PREVIEW_CACHE("Cache Pratinjau"),
     CATALOG("Katalog & Pemulihan Indeks"),
-    APPEARANCE("Tampilan Liquid Glass")
+    APPEARANCE("Tampilan Liquid Glass"),
+    EQUALIZER("Equalizer Musik"),
+    LANGUAGE("Bahasa")
 }
 
 private fun themeModeLabel(mode: String): String = when (mode) {
@@ -1460,7 +1641,7 @@ private fun SettingsDonationFooter() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         LiquidGlassButton(
-            text = "Donasi",
+            text = com.example.ui.tr("Donasi", "Donate"),
             icon = Icons.Default.Favorite,
             onClick = { copiedLabel = null; showDonation = true },
             isPrimary = false,
@@ -1515,7 +1696,7 @@ private fun SettingsDonationFooter() {
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 listOf(
-                    "USDT · Jaringan Ethereum (ERC-20)" to
+                    "USDT · Jaringan BEP20" to
                         "0x902808fac9d9C698C16674450a3E585Ca322501e",
                     "USDT · Jaringan Tron (TRC-20)" to
                         "TMvaX8ejQry14f8suxnKeU3svxzssbwRgz",
@@ -1541,7 +1722,7 @@ private fun SettingsDonationFooter() {
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 LiquidGlassButton(
-                    text = "Tutup",
+                    text = com.example.ui.tr("Tutup", "Close"),
                     onClick = { showDonation = false },
                     modifier = Modifier.fillMaxWidth(),
                     isPrimary = false

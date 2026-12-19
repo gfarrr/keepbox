@@ -394,7 +394,7 @@ fun HomeDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LiquidGlassButton(
-                        text = "Pilih File",
+                        text = com.example.ui.tr("Pilih File", "Choose File"),
                         icon = Icons.Default.CloudUpload,
                         onClick = onPickFilesForBackup,
                         modifier = Modifier.weight(1f),
@@ -418,7 +418,7 @@ fun HomeDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LiquidGlassButton(
-                        text = "Backup Sekarang",
+                        text = com.example.ui.tr("Backup Sekarang", "Back Up Now"),
                         icon = Icons.Default.CloudSync,
                         onClick = onTriggerBackupNow,
                         modifier = Modifier.weight(1f),
@@ -511,7 +511,7 @@ fun HomeDashboardScreen(
                         testTag = "shortcut_collection"
                     )
                     LiquidGlassButton(
-                        text = "Log & Antrean",
+                        text = com.example.ui.tr("Log & Antrean", "Log & Queue"),
                         icon = Icons.AutoMirrored.Filled.ListAlt,
                         onClick = onNavigateToActivity,
                         modifier = Modifier.weight(1f),
