@@ -358,7 +358,7 @@ class AppPreferencesRepository(private val context: Context) {
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             eqPreset = prefs[Keys.EQ_PRESET] ?: "FLAT",
             eqBandLevelsMb = (prefs[Keys.EQ_BANDS] ?: "0,0,0,0,0").split(",")
-                .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1200, 1200) }
+                .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1500, 1500) }
                 .let { if (it.size == 5) it else listOf(0, 0, 0, 0, 0) },
             appLanguage = prefs[Keys.APP_LANGUAGE] ?: "id",
             lyricsTargetLanguage = prefs[Keys.LYRICS_TARGET_LANGUAGE] ?: "id"
@@ -525,7 +525,7 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
-        val bands = (bandLevelsMb + List(5) { 0 }).take(5).map { it.coerceIn(-1200, 1200) }
+        val bands = (bandLevelsMb + List(5) { 0 }).take(5).map { it.coerceIn(-1500, 1500) }
         latestCachedSnapshot = latestCachedSnapshot.copy(
             eqEnabled = enabled, eqPreset = preset, eqBandLevelsMb = bands
         )
