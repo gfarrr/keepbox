@@ -51,10 +51,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,10 +75,10 @@ private val PillShape50 = RoundedCornerShape(50)
 private val ButtonShape16 = RoundedCornerShape(16.dp)
 private val SegmentRailShape18 = RoundedCornerShape(18.dp)
 private val SegmentPillShape14 = RoundedCornerShape(14.dp)
-private val BottomBarShape28 = RoundedCornerShape(28.dp)
-private val BottomPillShape20 = RoundedCornerShape(20.dp)
+private val BottomBarShape32 = RoundedCornerShape(32.dp)
+private val BottomPillShape24 = RoundedCornerShape(24.dp)
 private val IconBadgeShape12 = RoundedCornerShape(12.dp)
-private val SnackbarShape18 = RoundedCornerShape(18.dp)
+private val SnackbarShape24 = RoundedCornerShape(24.dp)
 
 /**
  * Latar belakang utama bergaya Liquid Glass dengan shader ter-cache via drawWithCache
@@ -105,7 +107,7 @@ fun LiquidGlassBackdrop(
                 val cyanRadius = (width * 0.72f).coerceAtLeast(1f)
                 val cyanOrbBrush = if (lowEndMode) null else {
                     Brush.radialGradient(
-                        colors = listOf(glass.orbCyan, Color.Transparent),
+                        colors = listOf(glass.orbCyan.copy(alpha = (glass.orbCyan.alpha * 1.6f).coerceAtMost(0.30f)), Color.Transparent),
                         center = cyanCenter,
                         radius = cyanRadius
                     )
@@ -114,7 +116,7 @@ fun LiquidGlassBackdrop(
                 val violetRadius = (width * 0.76f).coerceAtLeast(1f)
                 val violetOrbBrush = if (lowEndMode) null else {
                     Brush.radialGradient(
-                        colors = listOf(glass.orbViolet, Color.Transparent),
+                        colors = listOf(glass.orbViolet.copy(alpha = (glass.orbViolet.alpha * 1.6f).coerceAtMost(0.30f)), Color.Transparent),
                         center = violetCenter,
                         radius = violetRadius
                     )
@@ -139,6 +141,77 @@ fun LiquidGlassBackdrop(
             },
         content = content
     )
+}
+
+/**
+ * Material frosted glass bersama untuk seluruh permukaan Keepbox.
+ *
+ * Resepnya meniru rasa kaca buram ala Mornye tanpa blur realtime dan tanpa
+ * pustaka tambahan, agar tetap ringan di Android 11: tint tembus pandang
+ * yang menggelap halus ke bawah, kilau specular putih di sisi atas yang
+ * memudar di tengah, border highlight gradasi atas-ke-bawah, dan bayangan
+ * lembut. Konten di belakang permukaan terlihat samar menembus tint;
+ * kartu memakai material yang sama sebagai kaca palsu di atas backdrop.
+ * Mode low-end memakai tint + border saja, tanpa gradasi/shadow.
+ * Ukuran dan padding pemanggil tidak diubah material ini.
+ */
+@Composable
+fun Modifier.frostedGlassSurface(
+    shape: Shape,
+    tint: Color,
+    shadowElevation: Dp = 10.dp,
+    highlight: Color? = null,
+    highlightBottom: Color? = null,
+    bottomAlphaFactor: Float = 0.86f,
+    borderWidth: Dp = 1.dp
+): Modifier {
+    val glass = LocalLiquidGlassColors.current
+    val lowEndMode = LocalLowEndRenderMode.current
+    val fillBrush = remember(tint, bottomAlphaFactor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                tint,
+                tint.copy(alpha = (tint.alpha * bottomAlphaFactor).coerceIn(0.30f, 0.98f))
+            )
+        )
+    }
+    val specularBrush = remember(glass.isDark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (glass.isDark) 0.13f else 0.38f),
+            0.42f to Color.White.copy(alpha = 0f),
+            1f to Color.Black.copy(alpha = if (glass.isDark) 0.10f else 0.04f)
+        )
+    }
+    val borderBrush = remember(highlight, highlightBottom, glass) {
+        Brush.verticalGradient(
+            colors = listOf(
+                highlight ?: glass.glassBorderTop,
+                highlightBottom ?: glass.glassBorderBottom
+            )
+        )
+    }
+    if (lowEndMode) {
+        return this
+            .clip(shape)
+            .background(color = tint, shape = shape)
+            .border(
+                width = borderWidth,
+                color = highlight ?: if (glass.isDark) glass.glassBorderTop else glass.fieldBorder,
+                shape = shape
+            )
+    }
+    return this
+        .shadow(
+            elevation = shadowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = if (glass.isDark) 0.45f else 0.18f),
+            spotColor = Color.Black.copy(alpha = if (glass.isDark) 0.45f else 0.18f)
+        )
+        .clip(shape)
+        .background(brush = fillBrush, shape = shape)
+        .background(brush = specularBrush, shape = shape)
+        .border(width = borderWidth, brush = borderBrush, shape = shape)
 }
 
 /**
@@ -337,7 +410,6 @@ fun LiquidGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
-    val lowEndMode = LocalLowEndRenderMode.current
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val baseSurface = when {
         isDialog -> glass.dialogSurface
@@ -351,42 +423,19 @@ fun LiquidGlassCard(
         }
     }
 
-    val surfaceModifier = if (lowEndMode) {
-        Modifier
-            .clip(shape)
-            .background(color = baseSurface, shape = shape)
-            .border(
-                width = 1.dp,
-                color = if (glass.isDark) topHighlight else glass.fieldBorder,
-                shape = shape
-            )
-    } else {
-        val bottomHighlight = remember(accentGlow, glass.glassBorderBottom, glass.isDark) {
-            accentGlow?.copy(alpha = if (glass.isDark) 0.16f else 0.18f) ?: glass.glassBorderBottom
-        }
-        val borderBrush = remember(topHighlight, bottomHighlight) {
-            Brush.linearGradient(colors = listOf(topHighlight, bottomHighlight))
-        }
-        val fillBrush = remember(baseSurface, isDialog, glass.isDark) {
-            val bottomAlpha = if (isDialog) {
-                baseSurface.alpha
-            } else if (glass.isDark) {
-                (baseSurface.alpha * 0.84f).coerceIn(0.45f, 0.96f)
-            } else {
-                (baseSurface.alpha * 0.86f).coerceIn(0.68f, 0.96f)
-            }
-            Brush.verticalGradient(
-                colors = listOf(
-                    baseSurface,
-                    baseSurface.copy(alpha = bottomAlpha)
-                )
-            )
-        }
-        Modifier
-            .clip(shape)
-            .background(brush = fillBrush, shape = shape)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
+    val bottomHighlight = remember(accentGlow, glass.glassBorderBottom, glass.isDark) {
+        accentGlow?.copy(alpha = if (glass.isDark) 0.16f else 0.18f) ?: glass.glassBorderBottom
     }
+    val surfaceModifier = Modifier.frostedGlassSurface(
+        shape = shape,
+        tint = baseSurface,
+        shadowElevation = if (isDialog || elevated) 10.dp else 3.dp,
+        highlight = topHighlight,
+        highlightBottom = bottomHighlight,
+        // Dialog menjaga tint bawahnya agar teks padat tetap terbaca;
+        // kartu biasa melarut lebih tembus ke backdrop.
+        bottomAlphaFactor = if (isDialog) 0.96f else 0.86f
+    )
 
     val clickMod = when {
         onClick != null && onLongClick != null -> {
@@ -439,9 +488,13 @@ fun LiquidSectionHeader(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(IconBadgeShape12)
-                    .background(iconBg)
-                    .border(1.dp, iconBorder, IconBadgeShape12),
+                    .frostedGlassSurface(
+                        shape = IconBadgeShape12,
+                        tint = iconBg,
+                        shadowElevation = 2.dp,
+                        highlight = iconBorder,
+                        highlightBottom = iconBorder.copy(alpha = iconBorder.alpha * 0.5f)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -503,9 +556,13 @@ fun LiquidStatusPill(
     }
     Row(
         modifier = modifier
-            .clip(PillShape50)
-            .background(bgColor)
-            .border(1.dp, borderColor, PillShape50)
+            .frostedGlassSurface(
+                shape = PillShape50,
+                tint = bgColor,
+                shadowElevation = 2.dp,
+                highlight = borderColor,
+                highlightBottom = borderColor.copy(alpha = borderColor.alpha * 0.5f)
+            )
             .padding(horizontal = hPad, vertical = vPad),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -553,9 +610,11 @@ fun LiquidSegmentedBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(SegmentRailShape18)
-            .background(glass.fieldSurface)
-            .border(1.dp, glass.fieldBorder, SegmentRailShape18)
+            .frostedGlassSurface(
+                shape = SegmentRailShape18,
+                tint = glass.fieldSurface,
+                shadowElevation = 4.dp
+            )
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -636,9 +695,13 @@ fun LiquidOptionChip(
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 38.dp)
-            .clip(PillShape50)
-            .background(bgColor)
-            .border(1.dp, borderColor, PillShape50)
+            .frostedGlassSurface(
+                shape = PillShape50,
+                tint = bgColor,
+                shadowElevation = 3.dp,
+                highlight = borderColor,
+                highlightBottom = borderColor.copy(alpha = borderColor.alpha * 0.5f)
+            )
             .clickable(onClick = onClick)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .padding(horizontal = 13.dp, vertical = 8.dp),
@@ -722,6 +785,7 @@ fun LiquidGlassButton(
         shape = ButtonShape16,
         color = Color.Transparent,
         border = borderStroke,
+        shadowElevation = if (isPrimary && enabled) 6.dp else 3.dp,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
@@ -729,6 +793,13 @@ fun LiquidGlassButton(
         Row(
             modifier = Modifier
                 .background(bgBrush)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.30f),
+                        0.45f to Color.White.copy(alpha = 0f),
+                        1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.03f)
+                    )
+                )
                 .padding(contentPadding),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
@@ -768,10 +839,10 @@ fun LiquidGlassSnackbar(
             )
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .fillMaxWidth(),
-        shape = SnackbarShape18,
+        shape = SnackbarShape24,
         color = glass.dialogSurface,
-        border = BorderStroke(1.dp, glass.fieldBorder),
-        shadowElevation = 6.dp
+        border = BorderStroke(1.dp, glass.glassBorderTop),
+        shadowElevation = 12.dp
     ) {
         Row(
             modifier = Modifier
@@ -820,8 +891,10 @@ data class LiquidNavItem(
 )
 
 /**
- * Navigasi bawah bergaya Liquid Glass yang menghormati WindowInsets.navigationBars
- * dengan permukaan frosted dock beropasitas tinggi agar tidak bertabrakan dengan konten di belakangnya.
+ * Navigasi bawah pill frosted melayang yang menghormati
+ * WindowInsets.navigationBars. Tint dock tembus pandang agar konten yang
+ * berjalan di belakangnya terlihat samar; label tetap terbaca karena tint
+ * gelap/terang palet menjaga kontras teks.
  */
 @Composable
 fun LiquidGlassBottomBar(
@@ -831,39 +904,14 @@ fun LiquidGlassBottomBar(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassColors.current
-    val lowEndMode = LocalLowEndRenderMode.current
-    val barBgBrush = remember(glass) {
-        Brush.verticalGradient(
-            colors = listOf(
-                glass.dockSurface,
-                glass.dockSurface.copy(alpha = (glass.dockSurface.alpha + 0.04f).coerceAtMost(0.98f))
-            )
+    val barSurfaceModifier = Modifier
+        .fillMaxWidth()
+        .frostedGlassSurface(
+            shape = BottomBarShape32,
+            tint = glass.dockSurface,
+            shadowElevation = 16.dp
         )
-    }
-    val barBorderBrush = remember(glass) {
-        Brush.verticalGradient(
-            colors = listOf(
-                if (glass.isDark) glass.glassBorderTop else glass.fieldBorder.copy(alpha = 0.28f),
-                glass.fieldBorder.copy(alpha = 0.16f)
-            )
-        )
-    }
-
-    val barSurfaceModifier = if (lowEndMode) {
-        Modifier
-            .fillMaxWidth()
-            .clip(BottomBarShape28)
-            .background(glass.dockSurface, BottomBarShape28)
-            .border(1.dp, glass.fieldBorder, BottomBarShape28)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .clip(BottomBarShape28)
-            .background(barBgBrush)
-            .border(1.dp, barBorderBrush, BottomBarShape28)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
-    }
+        .padding(horizontal = 6.dp, vertical = 6.dp)
 
     Box(
         modifier = modifier
@@ -883,7 +931,7 @@ fun LiquidGlassBottomBar(
             items.forEach { item ->
                 val isSelected = item.route == selectedRoute
                 val itemBg = if (isSelected) {
-                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.18f else 0.13f)
+                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.16f)
                 } else {
                     Color.Transparent
                 }
@@ -893,14 +941,24 @@ fun LiquidGlassBottomBar(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clip(BottomPillShape20)
+                        .clip(BottomPillShape24)
                         .background(itemBg)
+                        .then(
+                            if (isSelected) {
+                                Modifier.background(
+                                    Brush.verticalGradient(
+                                        0f to Color.White.copy(alpha = if (glass.isDark) 0.14f else 0.30f),
+                                        0.5f to Color.White.copy(alpha = 0f)
+                                    )
+                                )
+                            } else Modifier
+                        )
                         .then(
                             if (isSelected) {
                                 Modifier.border(
                                     1.dp,
-                                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.36f else 0.28f),
-                                    BottomPillShape20
+                                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.45f else 0.36f),
+                                    BottomPillShape24
                                 )
                             } else Modifier
                         )
