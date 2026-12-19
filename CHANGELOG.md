@@ -1,5 +1,18 @@
 ## Catatan Rilis
 
+### v1.6.0 (Build 175)
+
+- **Logo di Notifikasi:** Notifikasi siaga dan selesai kini menampilkan logo Keepbox sebagai ikon besar, sehingga di perangkat yang menampilkan ikon aplikasi pada notifikasi tidak lagi muncul ikon awan lama.
+- **Folder Berbentuk Album:** Halaman Folder di Koleksi kini berbentuk kotak-kotak dengan sampul besar, nama folder, dan jumlah isi di bawahnya. Sampul mengikuti item teratas yang memiliki sampul dan dapat diganti manual melalui menu folder. Angka jumlah isi tidak lagi terpotong.
+- **Tombol Opsi Koleksi:** Tombol titik tiga di Koleksi dan Folder kini kecil dan proporsional, berupa kaca tembus pandang dengan ikon terang dan border putih, tetap terlihat di sampul apa pun dan tidak lagi lingkaran hitam pekat berukuran besar.
+- **Koleksi Tidak Lagi Tampak Kosong Saat Memuat:** Selama katalog dimuat, Koleksi menampilkan indikator memuat, bukan pesan belum ada file. Pesan kosong hanya muncul bila koleksi benar-benar kosong.
+- **Chip Koleksi Tidak Terpotong:** Chip status dan tombol lihat/putar pada kartu Koleksi mode daftar kini menyesuaikan lebar kartu dan tidak lagi terpotong di tepi kanan.
+- **Equalizer Musik:** Pengaturan baru Equalizer Musik di Pengaturan, berisi saklar aktif/nonaktif, preset yang wajar dan tidak terlalu tajam, lima band frekuensi, serta Bass Boost dan Treble Boost yang berdiri sendiri: menggeser Boost tidak mengubah band atau preset Equalizer, dan mengubah Equalizer tidak mengubah nilai Boost. Pemutar musik tidak berubah tampilannya.
+- **Terjemahan Lirik:** Tombol Terjemahkan pada panel lirik menampilkan terjemahan di bawah baris asli, dengan efek sapuan yang mengikuti lirik per kata secara sinkron dan berurutan dari baris pertama ke baris berikutnya. Terjemahan diambil dari internet dan hanya disimpan di cache.
+- **Bahasa Terjemahan Lirik:** Target bahasa terjemahan lirik dapat dipilih di Pengaturan dari banyak bahasa, termasuk opsi Mati untuk menyembunyikan tombol Terjemahkan sepenuhnya dari pemutar.
+- **Bahasa Indonesia & Inggris:** Pilihan bahasa aplikasi di Pengaturan. Terjemahan Inggris merata di tampilan, dialog, pesan, dan notifikasi, langsung berubah tanpa kehilangan data.
+- **Donasi USDT BEP20:** Label alamat donasi USDT diperbarui menjadi jaringan BEP20, alamatnya tetap sama.
+
 ### v1.6.0-beta.3 (Build 174)
 
 - **Preset Equalizer Lebih Normal:** Preset Equalizer dibuat lebih wajar dan tidak lagi terlalu tajam, tetap terasa tanpa menusuk telinga.
