@@ -11,6 +11,7 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -322,7 +323,7 @@ fun InAppMediaPreviewDialog(
         if (deferHeavyContent &&
             transitionTarget == androidx.compose.animation.EnterExitState.Visible
         ) {
-            delay(300L)
+            delay(420L)
             if (animatedVisibilityScope?.transition?.targetState ==
                 androidx.compose.animation.EnterExitState.Visible
             ) {
@@ -331,7 +332,7 @@ fun InAppMediaPreviewDialog(
         }
     }
     val effectiveHeavyContentReady = heavyContentReady
-    val backdropAnimMillis = if (effectiveHeavyContentReady) 450 else 0
+    val backdropAnimMillis = if (deferHeavyContent) 0 else 450
     val defaultBackdropTop = if (glass.isDark) {
         if (state.isAudio) Color(0xFF040B16) else Color(0xEB040B16)
     } else {
@@ -379,6 +380,20 @@ fun InAppMediaPreviewDialog(
             Modifier
         }
 
+    // Isi pemutar dari Koleksi memudar masuk sambil naik sedikit di
+    // atas latar pekat yang sudah menutup halaman belakang seketika.
+    // Dari mini player tidak ada animasi isi tambahan: fade overlay
+    // dan sampul terbang yang sudah mulus tetap berjalan sendiri.
+    val contentEnterProgress = remember(deferHeavyContent) {
+        Animatable(if (deferHeavyContent) 0f else 1f)
+    }
+    LaunchedEffect(deferHeavyContent) {
+        if (deferHeavyContent) {
+            contentEnterProgress.animateTo(1f, animationSpec = tween(durationMillis = 220))
+        }
+    }
+    val contentRisePx = with(LocalDensity.current) { 24.dp.toPx() }
+
     val previewContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -405,7 +420,12 @@ fun InAppMediaPreviewDialog(
                 .testTag("in_app_media_preview_dialog")
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = contentEnterProgress.value
+                        translationY = (1f - contentEnterProgress.value) * contentRisePx
+                    },
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 // Header bar
@@ -542,7 +562,8 @@ fun InAppMediaPreviewDialog(
                                 onStopPlayback = onMusicStopPlayback,
                                 onSeekRequestToFraction = onSeekRequestToFraction,
                                 coverSharedModifier = coverSharedModifier,
-                                heavyContentReady = effectiveHeavyContentReady
+                                heavyContentReady = effectiveHeavyContentReady,
+                                animateColors = !deferHeavyContent
                             )
                         }
 
@@ -1400,7 +1421,8 @@ fun InAppMusicPlayerView(
     onStopPlayback: (() -> Unit)? = null,
     onSeekRequestToFraction: (Float) -> Unit = {},
     coverSharedModifier: Modifier = Modifier,
-    heavyContentReady: Boolean = true
+    heavyContentReady: Boolean = true,
+    animateColors: Boolean = true
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -1425,7 +1447,7 @@ fun InAppMusicPlayerView(
     // Saat dibuka dari Koleksi, panel lirik dan animasi warna menunggu
     // transisi masuk selesai agar tidak berebut frame dengan pemuatan
     // lagu baru. Musiknya sendiri tetap langsung berjalan.
-    val colorAnimMillis = if (heavyContentReady) 420 else 0
+    val colorAnimMillis = if (animateColors) 420 else 0
     val animatedPanelTop by animateColorAsState(
         targetValue = Color(resolvedUi.panelTopArgb),
         animationSpec = tween(durationMillis = colorAnimMillis),
@@ -1475,8 +1497,13 @@ fun InAppMusicPlayerView(
         sharedPlayer ?: createBackupExoPlayer(context, itemId = itemId, isVideo = false)
     }
     var boundUri by remember(itemId) { mutableStateOf<Uri?>(null) }
+    // Sampul diambil dari cache bersama Koleksi/mini player agar
+    // langsung tampil di frame pertama, tidak hilang sesaat saat
+    // lagu ditekan; dekode tajam menyusul di latar belakang.
     var coverBitmap by remember(itemId, state.coverFile?.absolutePath) {
-        mutableStateOf<ImageBitmap?>(null)
+        mutableStateOf<ImageBitmap?>(
+            CollectionCoverMemoryCache.get("${itemId}_${state.item.sha256}")
+        )
     }
     var isExoBuffering by remember(itemId) {
         mutableStateOf(
@@ -1594,10 +1621,11 @@ fun InAppMusicPlayerView(
         if (f != null) {
             val decoded = withContext(Dispatchers.IO) {
                 if (f.exists() && f.length() > 0L) {
-                    runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+                    decodeSampledBitmapFromPath(f.absolutePath, maxDim = 384)
                 } else null
             }
             if (decoded != null) {
+                CollectionCoverMemoryCache.put("${itemId}_${state.item.sha256}", decoded)
                 coverBitmap = decoded
             }
         }
@@ -1885,8 +1913,12 @@ fun InAppMusicPlayerView(
             // Mode B: Header Ringkas + Panel Lirik Per Kata (transisi pure alpha + translationY, tanpa shrink/expand LazyColumn)
             androidx.compose.animation.AnimatedVisibility(
                 visible = heavyContentReady && hasLyrics && showLyrics,
-                enter = fadeIn(animationSpec = tween(180)) +
-                    slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 },
+                enter = if (animateColors) {
+                    fadeIn(animationSpec = tween(180)) +
+                        slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 }
+                } else {
+                    fadeIn(animationSpec = tween(140))
+                },
                 exit = fadeOut(animationSpec = tween(140)) +
                     slideOutVertically(animationSpec = tween(150)) { fullHeight -> fullHeight / 16 },
                 modifier = Modifier.fillMaxSize()
@@ -2378,17 +2410,20 @@ fun LiquidMusicMiniPlayerBar(
     val glass = LocalLiquidGlassColors.current
     val coverFile = preview?.coverFile
     var coverBitmap by remember(activeItem.id, coverFile?.absolutePath) {
-        mutableStateOf<ImageBitmap?>(null)
+        mutableStateOf<ImageBitmap?>(
+            CollectionCoverMemoryCache.get("${activeItem.id}_${activeItem.sha256}")
+        )
     }
 
     LaunchedEffect(activeItem.id, coverFile?.absolutePath) {
         if (coverFile != null) {
             val decoded = withContext(Dispatchers.IO) {
                 if (coverFile.exists() && coverFile.length() > 0L) {
-                    runCatching { BitmapFactory.decodeFile(coverFile.absolutePath)?.asImageBitmap() }.getOrNull()
+                    decodeSampledBitmapFromPath(coverFile.absolutePath, maxDim = 256)
                 } else null
             }
             if (decoded != null) {
+                CollectionCoverMemoryCache.put("${activeItem.id}_${activeItem.sha256}", decoded)
                 coverBitmap = decoded
             }
         }
