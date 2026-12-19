@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.3 (Build 178)
+
+- **Animasi Sampul Pemutar:** Pemutar musik kini terbuka sebagai lapisan penuh di dalam aplikasi. Sampul lagu membesar terbang dari mini player menjadi sampul pemutar, dan saat ditutup kembali mengecil mendarat di mini player, dengan latar yang digelapkan rapi tanpa bayangan tumpang tindih. Cara kerja pemutaran, lirik, dan backup otomatis tidak berubah.
+
 ### v1.7.0-beta.2 (Build 177)
 
 - **Mini Player Lebih Rapi:** Bilah progres mini player pindah ke bagian bawah di dalam pill dengan inset mengikuti lengkungan, sampul lagu lebih besar hampir setinggi pill, dan ukuran judul serta nama artis disesuaikan agar seimbang dan tetap jelas terbaca.
