@@ -271,7 +271,11 @@ fun InAppMediaPreviewDialog(
     onDismiss: () -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    audioOverlay: Boolean = false
+    audioOverlay: Boolean = false,
+    // True saat dibuka dengan mengetuk lagu di Koleksi: latar langsung
+    // pekat tanpa animasi warna dan lirik ditunda sesaat agar transisi
+    // masuk tidak berebut frame dengan pemuatan lagu baru.
+    deferHeavyContent: Boolean = false
 ) {
     if (state == null) return
     val glass = LocalLiquidGlassColors.current
@@ -304,16 +308,48 @@ fun InAppMediaPreviewDialog(
             defaultBackdropBottomArgb = glass.bgBottom.toArgb()
         )
     }
-    val defaultBackdropTop = if (glass.isDark) Color(0xEB040B16) else glass.bgTop.copy(alpha = 0.96f)
-    val defaultBackdropBottom = if (glass.isDark) Color(0xF5030710) else glass.bgBottom.copy(alpha = 0.98f)
+    // Penundaan konten berat hanya sekali saat membuka dari Koleksi,
+    // bukan setiap ganti lagu: setelah transisi masuk selesai, lirik
+    // dan animasi warna berjalan normal selama sesi player ini.
+    var heavyContentReady by remember(deferHeavyContent) {
+        mutableStateOf(!deferHeavyContent)
+    }
+    // Latch sekali jalan: penundaan hanya menyalakan konten berat bila
+    // player masih terbuka saat waktunya selesai. Menutup player tidak
+    // pernah mematikan lirik lagi di tengah animasi keluar.
+    val transitionTarget = animatedVisibilityScope?.transition?.targetState
+    LaunchedEffect(deferHeavyContent, transitionTarget) {
+        if (deferHeavyContent &&
+            transitionTarget == androidx.compose.animation.EnterExitState.Visible
+        ) {
+            delay(300L)
+            if (animatedVisibilityScope?.transition?.targetState ==
+                androidx.compose.animation.EnterExitState.Visible
+            ) {
+                heavyContentReady = true
+            }
+        }
+    }
+    val effectiveHeavyContentReady = heavyContentReady
+    val backdropAnimMillis = if (effectiveHeavyContentReady) 450 else 0
+    val defaultBackdropTop = if (glass.isDark) {
+        if (state.isAudio) Color(0xFF040B16) else Color(0xEB040B16)
+    } else {
+        glass.bgTop.copy(alpha = if (state.isAudio) 1f else 0.96f)
+    }
+    val defaultBackdropBottom = if (glass.isDark) {
+        if (state.isAudio) Color(0xFF030710) else Color(0xF5030710)
+    } else {
+        glass.bgBottom.copy(alpha = if (state.isAudio) 1f else 0.98f)
+    }
     val animatedDialogBackdropTop by animateColorAsState(
-        targetValue = resolvedAudioUi?.let { Color(it.backdropTopArgb) } ?: defaultBackdropTop,
-        animationSpec = tween(durationMillis = 450),
+        targetValue = resolvedAudioUi?.let { Color(it.backdropTopArgb).copy(alpha = 1f) } ?: defaultBackdropTop,
+        animationSpec = tween(durationMillis = backdropAnimMillis),
         label = "music_dialog_backdrop_top"
     )
     val animatedDialogBackdropBottom by animateColorAsState(
-        targetValue = resolvedAudioUi?.let { Color(it.backdropBottomArgb) } ?: defaultBackdropBottom,
-        animationSpec = tween(durationMillis = 450),
+        targetValue = resolvedAudioUi?.let { Color(it.backdropBottomArgb).copy(alpha = 1f) } ?: defaultBackdropBottom,
+        animationSpec = tween(durationMillis = backdropAnimMillis),
         label = "music_dialog_backdrop_bottom"
     )
     val cardAccentGlow = if (resolvedAudioUi != null && activeAudioPalette?.isFromCover == true) {
@@ -328,7 +364,7 @@ fun InAppMediaPreviewDialog(
     // host. Foto/vidio tetap Dialog seperti sebelumnya.
     val useAudioOverlay = audioOverlay && state.isAudio
     val coverSharedModifier: Modifier =
-        if (useAudioOverlay && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        if (useAudioOverlay && !deferHeavyContent && sharedTransitionScope != null && animatedVisibilityScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedElement(
                     rememberSharedContentState(key = "music-cover-${item.id}"),
@@ -505,7 +541,8 @@ fun InAppMediaPreviewDialog(
                                 onToggleShuffle = onMusicToggleShuffle,
                                 onStopPlayback = onMusicStopPlayback,
                                 onSeekRequestToFraction = onSeekRequestToFraction,
-                                coverSharedModifier = coverSharedModifier
+                                coverSharedModifier = coverSharedModifier,
+                                heavyContentReady = effectiveHeavyContentReady
                             )
                         }
 
@@ -1362,7 +1399,8 @@ fun InAppMusicPlayerView(
     onToggleShuffle: (() -> Unit)? = null,
     onStopPlayback: (() -> Unit)? = null,
     onSeekRequestToFraction: (Float) -> Unit = {},
-    coverSharedModifier: Modifier = Modifier
+    coverSharedModifier: Modifier = Modifier,
+    heavyContentReady: Boolean = true
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -1384,19 +1422,23 @@ fun InAppMusicPlayerView(
         defaultBackdropTopArgb = glass.bgTop.toArgb(),
         defaultBackdropBottomArgb = glass.bgBottom.toArgb()
     )
+    // Saat dibuka dari Koleksi, panel lirik dan animasi warna menunggu
+    // transisi masuk selesai agar tidak berebut frame dengan pemuatan
+    // lagu baru. Musiknya sendiri tetap langsung berjalan.
+    val colorAnimMillis = if (heavyContentReady) 420 else 0
     val animatedPanelTop by animateColorAsState(
         targetValue = Color(resolvedUi.panelTopArgb),
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = tween(durationMillis = colorAnimMillis),
         label = "music_panel_top"
     )
     val animatedPanelBottom by animateColorAsState(
         targetValue = Color(resolvedUi.panelBottomArgb),
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = tween(durationMillis = colorAnimMillis),
         label = "music_panel_bottom"
     )
     val animatedAccent by animateColorAsState(
         targetValue = Color(resolvedUi.accentArgb),
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = tween(durationMillis = colorAnimMillis),
         label = "music_accent"
     )
     // Panel player memakai tint warna cover yang tembus pandang ala
@@ -1739,7 +1781,7 @@ fun InAppMusicPlayerView(
         ) {
             // Mode A: Tampilan Sampul Besar (saat tidak ada lirik atau lirik disembunyikan)
             androidx.compose.animation.AnimatedVisibility(
-                visible = !(hasLyrics && showLyrics),
+                visible = !(heavyContentReady && hasLyrics && showLyrics),
                 enter = fadeIn(animationSpec = tween(180)),
                 exit = fadeOut(animationSpec = tween(140)),
                 modifier = Modifier.fillMaxSize()
@@ -1769,7 +1811,7 @@ fun InAppMusicPlayerView(
                             // Shared element hanya pada cover mode yang
                             // sedang menjadi tujuan, agar tidak ada dua
                             // cover berkunci sama dalam satu waktu.
-                            modifier = if (!(hasLyrics && showLyrics)) {
+                            modifier = if (!(heavyContentReady && hasLyrics && showLyrics)) {
                                 coverSharedModifier
                             } else {
                                 Modifier
@@ -1842,7 +1884,7 @@ fun InAppMusicPlayerView(
 
             // Mode B: Header Ringkas + Panel Lirik Per Kata (transisi pure alpha + translationY, tanpa shrink/expand LazyColumn)
             androidx.compose.animation.AnimatedVisibility(
-                visible = hasLyrics && showLyrics,
+                visible = heavyContentReady && hasLyrics && showLyrics,
                 enter = fadeIn(animationSpec = tween(180)) +
                     slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 },
                 exit = fadeOut(animationSpec = tween(140)) +
@@ -1868,7 +1910,7 @@ fun InAppMusicPlayerView(
                             coverSize = 62.dp,
                             compact = true,
                             accentCyan = animatedAccent,
-                            modifier = if (hasLyrics && showLyrics) {
+                            modifier = if (heavyContentReady && hasLyrics && showLyrics) {
                                 coverSharedModifier
                             } else {
                                 Modifier
