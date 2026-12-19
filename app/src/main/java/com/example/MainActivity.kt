@@ -51,10 +51,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -392,24 +395,28 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     }
 
     LiquidGlassBackdrop {
+        // Bar bawah melayang di atas konten (bukan slot bottomBar Scaffold),
+        // jadi daftar halaman berjalan di belakang pill frosted. Tinggi bar
+        // diukur apa adanya, termasuk saat mini player muncul/hilang, lalu
+        // dipakai sebagai padding bawah konten agar item terakhir tetap
+        // dapat dijangkau dan tidak tertutup bar.
+        val density = LocalDensity.current
+        var bottomBarHeight by remember { mutableStateOf(96.dp) }
         Scaffold(
+            modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState) { data ->
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = bottomBarHeight)
+                ) { data ->
                     LiquidGlassSnackbar(snackbarData = data)
                 }
-            },
-            bottomBar = {
-                AppBottomBarHost(
-                    viewModel = viewModel,
-                    currentRoute = currentRoute,
-                    onSelectRoute = navigateToRoute
-                )
             }
         ) { innerPadding ->
             val layoutDirection = LocalLayoutDirection.current
-            val bottomContentPadding = (innerPadding.calculateBottomPadding() + 8.dp).coerceAtLeast(16.dp)
+            val bottomContentPadding = bottomBarHeight + 16.dp
             CachedTabHost(
                 currentRoute = currentRoute,
                 visitedRoutes = visitedRoutes,
@@ -456,6 +463,21 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                     )
                 }
             }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    bottomBarHeight = with(density) { size.height.toDp() }
+                }
+        ) {
+            AppBottomBarHost(
+                viewModel = viewModel,
+                currentRoute = currentRoute,
+                onSelectRoute = navigateToRoute
+            )
         }
 
         AppModalsHost(viewModel = viewModel)
