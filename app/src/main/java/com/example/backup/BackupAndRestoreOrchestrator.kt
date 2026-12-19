@@ -43,6 +43,7 @@ import com.example.network.TelegramBackupClient
 import com.example.security.SecureTokenStore
 import com.example.security.VerifiedBotConfig
 import com.example.ui.screens.CollectionCoverMemoryCache
+import com.example.ui.tr
 import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
 import com.example.worker.MediaTriggerJobService
@@ -827,14 +828,24 @@ class BackupAndRestoreOrchestrator(
                     val single = activeList.first()
                     val pctLabel = single.accurateProgressPercent?.let { " ($it%)" } ?: ""
                     val spdLabel = formatSpeedBytesPerSec(single.measuredSpeedBytesPerSec)?.let { " $it" } ?: ""
-                    "${single.canonicalStatus.displayLabel}: ${single.displayName}$pctLabel$spdLabel"
+                    when (single.canonicalStatus.displayLabel) {
+                        "Menunggu Antrean" -> tr("Menunggu Antrean", "Waiting in Queue")
+                        "Mengunggah" -> tr("Mengunggah", "Uploading")
+                        "Mengunduh" -> tr("Mengunduh", "Downloading")
+                        "Menyusun File" -> tr("Menyusun File", "Assembling File")
+                        "Memverifikasi SHA-256" -> tr("Memverifikasi SHA-256", "Verifying SHA-256")
+                        "Selesai" -> tr("Selesai", "Completed")
+                        "Dijeda" -> tr("Dijeda", "Paused")
+                        "Gagal" -> tr("Gagal", "Failed")
+                        else -> single.canonicalStatus.displayLabel
+                    } + ": ${single.displayName}$pctLabel$spdLabel"
                 }
                 activeList.size > 1 -> {
                     val spdLabel = speedSummary?.let { " $it" } ?: ""
-                    "Memproses ${activeList.size} file bersamaan$spdLabel"
+                    tr("Memproses ${activeList.size} file bersamaan$spdLabel", "Processing ${activeList.size} files at once$spdLabel")
                 }
-                waitingCount > 0 -> "Menunggu di antrean: $waitingCount file"
-                else -> "Memindai dan menyiapkan antrean transfer..."
+                waitingCount > 0 -> tr("Menunggu di antrean: $waitingCount file", "Waiting in queue: $waitingCount files")
+                else -> tr("Memindai dan menyiapkan antrean transfer...", "Scanning and preparing the transfer queue...")
             }
             val remainingCount = activeCount + waitingCount
 
@@ -848,9 +859,9 @@ class BackupAndRestoreOrchestrator(
             }
 
             val notificationTitle = if (activeCount > 0) {
-                "Transfer Telegram Berjalan ($activeCount aktif)"
+                tr("Transfer Telegram Berjalan ($activeCount aktif)", "Telegram Transfer Running ($activeCount active)")
             } else {
-                "Menyiapkan Antrean Backup ($waitingCount menunggu)"
+                tr("Menyiapkan Antrean Backup ($waitingCount menunggu)", "Preparing Backup Queue ($waitingCount waiting)")
             }
 
             BackupForegroundService.updateProgressNotification(
@@ -1058,7 +1069,7 @@ class BackupAndRestoreOrchestrator(
                         }
                         if (terminal != null) {
                             return@withContext EnqueueOutcome.Rejected(
-                                "Dilewati pemindaian otomatis karena berstatus ${terminal.status}"
+                                tr("Dilewati pemindaian otomatis karena berstatus ${terminal.status}", "Skipped by automatic scanning because its status is ${terminal.status}")
                             )
                         }
                     }
@@ -1109,7 +1120,7 @@ class BackupAndRestoreOrchestrator(
 
             if (isPendingInMediaStore) {
                 return@withContext EnqueueOutcome.Rejected(
-                    "File masih dalam proses penulisan sistem (IS_PENDING)."
+                    tr("File masih dalam proses penulisan sistem (IS_PENDING).", "The file is still being written by the system (IS_PENDING).")
                 )
             }
 
@@ -1129,7 +1140,7 @@ class BackupAndRestoreOrchestrator(
                 MediaDetectionAndScanner.isThumbnailOrCameraArtifact(descriptor.preservedFileName, uri.path)
             ) {
                 return@withContext EnqueueOutcome.Rejected(
-                    "Dilewati karena merupakan thumbnail kamera atau file sementara resolusi rendah."
+                    tr("Dilewati karena merupakan thumbnail kamera atau file sementara resolusi rendah.", "Skipped because it is a camera thumbnail or a low-resolution temporary file.")
                 )
             }
 
@@ -1234,7 +1245,7 @@ class BackupAndRestoreOrchestrator(
             if (limitValidation.isFailure) {
                 return@withContext EnqueueOutcome.Rejected(
                     limitValidation.exceptionOrNull()?.message
-                        ?: "File '${descriptor.preservedFileName}' tidak memenuhi batas ukuran Telegram Bot API."
+                        ?: tr("File '${descriptor.preservedFileName}' tidak memenuhi batas ukuran Telegram Bot API.", "File '${descriptor.preservedFileName}' does not meet the Telegram Bot API size limit.")
                 )
             }
 
@@ -1316,7 +1327,7 @@ class BackupAndRestoreOrchestrator(
                     }
                     if (terminalForUri != null && isAutoBackgroundScan) {
                         return@withLock EnqueueOutcome.Rejected(
-                            "Dilewati pemindaian otomatis karena berstatus ${terminalForUri.status}"
+                            tr("Dilewati pemindaian otomatis karena berstatus ${terminalForUri.status}", "Skipped by automatic scanning because its status is ${terminalForUri.status}")
                         )
                     }
                 }
@@ -1401,7 +1412,7 @@ class BackupAndRestoreOrchestrator(
                             (anyByHash.status == JobStatus.CANCELED.name || anyByHash.status == JobStatus.FAILED_PERMANENT.name)
                         ) {
                             return@withLock EnqueueOutcome.Rejected(
-                                "File identik sudah tercatat dengan status ${anyByHash.status}"
+                                tr("File identik sudah tercatat dengan status ${anyByHash.status}", "An identical file is already recorded with status ${anyByHash.status}")
                             )
                         }
                     }
@@ -1462,7 +1473,7 @@ class BackupAndRestoreOrchestrator(
 
             mutexOutcome
         } catch (e: Exception) {
-            EnqueueOutcome.Rejected("Gagal membaca file: ${e.message ?: "Izin akses ditolak"}")
+            EnqueueOutcome.Rejected(tr("Gagal membaca file: ${e.message ?: "Izin akses ditolak"}", "Failed to read the file: ${e.message ?: "Access denied"}"))
         }
         }
     }
@@ -2487,14 +2498,14 @@ class BackupAndRestoreOrchestrator(
             if (processedAnyInBatch && activeItemJobs.isEmpty()) {
                 runCatching {
                     val completionTitle = if (failedInBatchCount == 0) {
-                        "Transfer Selesai ($completedInBatchCount file berhasil)"
+                        tr("Transfer Selesai ($completedInBatchCount file berhasil)", "Transfer Complete ($completedInBatchCount files succeeded)")
                     } else {
-                        "Transfer Selesai ($completedInBatchCount berhasil, $failedInBatchCount tertunda/gagal)"
+                        tr("Transfer Selesai ($completedInBatchCount berhasil, $failedInBatchCount tertunda/gagal)", "Transfer Complete ($completedInBatchCount succeeded, $failedInBatchCount pending/failed)")
                     }
                     val completionBody = if (failedInBatchCount == 0) {
-                        "Seluruh $completedInBatchCount file dalam antrean telah diverifikasi dan selesai."
+                        tr("Seluruh $completedInBatchCount file dalam antrean telah diverifikasi dan selesai.", "All $completedInBatchCount files in the queue have been verified and completed.")
                     } else {
-                        "$completedInBatchCount file selesai, $failedInBatchCount file memerlukan perhatian/jadwal ulang."
+                        tr("$completedInBatchCount file selesai, $failedInBatchCount file memerlukan perhatian/jadwal ulang.", "$completedInBatchCount files completed, $failedInBatchCount files need attention/rescheduling.")
                     }
                     BackupForegroundService.postCompletionNotification(
                         context = context,
@@ -2893,7 +2904,7 @@ class BackupAndRestoreOrchestrator(
             currentPart = (item.uploadedParts + 1).coerceAtLeast(1),
             totalParts = item.totalParts.coerceAtLeast(1),
             transferredBytes = item.uploadedBytes.coerceAtLeast(0L),
-            statusNote = "Menyiapkan bagian ${(item.uploadedParts + 1).coerceAtLeast(1)}/${item.totalParts.coerceAtLeast(1)}...",
+            statusNote = tr("Menyiapkan bagian ${(item.uploadedParts + 1).coerceAtLeast(1)}/${item.totalParts.coerceAtLeast(1)}...", "Preparing part ${(item.uploadedParts + 1).coerceAtLeast(1)}/${item.totalParts.coerceAtLeast(1)}..."),
             operationType = TransferOperationType.UPLOAD,
             canonicalStatus = TransferCanonicalStatus.UPLOADING,
             startedAtMillis = jobStartedAtMillis,
@@ -3056,7 +3067,7 @@ class BackupAndRestoreOrchestrator(
                                         currentPart = spec.partIndex,
                                         totalParts = spec.totalParts,
                                         transferredBytes = partProgressMap.values.sum(),
-                                        statusNote = "Menunggu pratinjau media selesai...",
+                                        statusNote = tr("Menunggu pratinjau media selesai...", "Waiting for the media preview to finish..."),
                                         operationType = TransferOperationType.UPLOAD,
                                         canonicalStatus = TransferCanonicalStatus.UPLOADING,
                                         startedAtMillis = jobStartedAtMillis,
@@ -3159,7 +3170,7 @@ class BackupAndRestoreOrchestrator(
                                     currentPart = spec.partIndex,
                                     totalParts = spec.totalParts,
                                     transferredBytes = liveSoFar,
-                                    statusNote = "Menyiapkan bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})...",
+                                    statusNote = tr("Menyiapkan bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})...", "Preparing part ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})..."),
                                     operationType = TransferOperationType.UPLOAD,
                                     canonicalStatus = TransferCanonicalStatus.UPLOADING,
                                     startedAtMillis = jobStartedAtMillis,
@@ -3184,7 +3195,7 @@ class BackupAndRestoreOrchestrator(
                                                 currentPart = spec.partIndex,
                                                 totalParts = spec.totalParts,
                                                 transferredBytes = curTransferred,
-                                                statusNote = "Menyiapkan bagian ${spec.partIndex}/${spec.totalParts} (${formatBytes(stagedBytes)}/${formatBytes(spec.lengthBytes)})...",
+                                                statusNote = tr("Menyiapkan bagian ${spec.partIndex}/${spec.totalParts} (${formatBytes(stagedBytes)}/${formatBytes(spec.lengthBytes)})...", "Preparing part ${spec.partIndex}/${spec.totalParts} (${formatBytes(stagedBytes)}/${formatBytes(spec.lengthBytes)})..."),
                                                 operationType = TransferOperationType.UPLOAD,
                                                 canonicalStatus = TransferCanonicalStatus.UPLOADING,
                                                 startedAtMillis = jobStartedAtMillis,
@@ -3437,7 +3448,7 @@ class BackupAndRestoreOrchestrator(
                                             currentPart = spec.partIndex,
                                             totalParts = spec.totalParts,
                                             transferredBytes = partProgressMap.values.sum(),
-                                            statusNote = "Mengunggah bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})...",
+                                            statusNote = tr("Mengunggah bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})...", "Uploading part ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})..."),
                                             operationType = TransferOperationType.UPLOAD,
                                             canonicalStatus = TransferCanonicalStatus.UPLOADING,
                                             startedAtMillis = jobStartedAtMillis,
@@ -3468,7 +3479,7 @@ class BackupAndRestoreOrchestrator(
                                                     currentPart = spec.partIndex,
                                                     totalParts = spec.totalParts,
                                                     transferredBytes = liveTotalBytes,
-                                                    statusNote = "Mengunggah bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})",
+                                                    statusNote = tr("Mengunggah bagian ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})", "Uploading part ${spec.partIndex}/${spec.totalParts} (Mode ${currentSpeedMode.label})"),
                                                     operationType = TransferOperationType.UPLOAD,
                                                     canonicalStatus = TransferCanonicalStatus.UPLOADING,
                                                     startedAtMillis = jobStartedAtMillis,
@@ -3533,9 +3544,9 @@ class BackupAndRestoreOrchestrator(
                                                         totalParts = spec.totalParts,
                                                         transferredBytes = combinedSoFar,
                                                         statusNote = if (postChunkSpeedMode.interChunkDelayMs > 0L) {
-                                                            "Jeda mode ${postChunkSpeedMode.label} (${postChunkSpeedMode.interChunkDelayMs} ms) sebelum bagian berikutnya..."
+                                                            tr("Jeda mode ${postChunkSpeedMode.label} (${postChunkSpeedMode.interChunkDelayMs} ms) sebelum bagian berikutnya...", "Mode ${postChunkSpeedMode.label} pause (${postChunkSpeedMode.interChunkDelayMs} ms) before the next part...")
                                                         } else {
-                                                            "Bagian ${spec.partIndex}/${spec.totalParts} selesai..."
+                                                            tr("Bagian ${spec.partIndex}/${spec.totalParts} selesai...", "Part ${spec.partIndex}/${spec.totalParts} done...")
                                                         },
                                                         operationType = TransferOperationType.UPLOAD,
                                                         canonicalStatus = TransferCanonicalStatus.UPLOADING,
@@ -4008,7 +4019,7 @@ class BackupAndRestoreOrchestrator(
         isUserInteractive: Boolean = true
     ): Result<PreparedCollectionMedia> = withContext(Dispatchers.IO) {
         val item = dao.getItemById(itemId)
-            ?: return@withContext Result.failure(IllegalArgumentException("Data koleksi tidak ditemukan."))
+            ?: return@withContext Result.failure(IllegalArgumentException(tr("Data koleksi tidak ditemukan.", "Collection data not found.")))
         prepareItemForPreviewOrOpen(item, isUserInteractive = isUserInteractive)
     }
 
@@ -4310,7 +4321,7 @@ class BackupAndRestoreOrchestrator(
         // 3. Jika file lokal sudah tidak ada di perangkat, streaming/ambil dari Telegram ke cache pratinjau internal
         val botConfig = tokenStore.getBackupBotConfig()
             ?: return@withContext Result.failure(
-                IllegalStateException("File lokal sudah tidak tersedia di perangkat dan Backup Bot belum dikonfigurasi untuk mengambil dari Telegram.")
+                IllegalStateException(tr("File lokal sudah tidak tersedia di perangkat dan Backup Bot belum dikonfigurasi untuk mengambil dari Telegram.", "The local file is no longer available on the device and the Backup Bot is not configured yet to fetch it from Telegram."))
             )
 
         val (resolvedBackupItem, parts) = resolveEffectiveBackupAndParts(item)
@@ -4326,7 +4337,7 @@ class BackupAndRestoreOrchestrator(
             )
         if (!isPartsComplete) {
             return@withContext Result.failure(
-                IllegalStateException("File lokal tidak ditemukan dan bagian backup di Telegram belum lengkap (${parts.size}/$effectiveTotalParts).")
+                IllegalStateException(tr("File lokal tidak ditemukan dan bagian backup di Telegram belum lengkap (${parts.size}/$effectiveTotalParts).", "The local file was not found and the backup parts on Telegram are incomplete (${parts.size}/$effectiveTotalParts)."))
             )
         }
 
@@ -4544,7 +4555,7 @@ class BackupAndRestoreOrchestrator(
                             totalParts = effectiveTotalParts,
                             transferredBytes = totalDownloadedNow,
                             totalBytes = totalExpectedBytes,
-                            statusNote = "Mengunduh pratinjau ${item.displayName}...",
+                            statusNote = tr("Mengunduh pratinjau ${item.displayName}...", "Downloading preview ${item.displayName}..."),
                             operationType = TransferOperationType.DOWNLOAD,
                             canonicalStatus = TransferCanonicalStatus.DOWNLOADING,
                             measuredSpeedBytesPerSec = liveSpeed,
@@ -4686,7 +4697,7 @@ class BackupAndRestoreOrchestrator(
                     }
                 } catch (abort: AbortPreviewDownloadException) {
                     seekPartChannel.close()
-                    val err = IllegalStateException("Gagal memuat file dari Telegram: ${abort.apiError.description}")
+                    val err = IllegalStateException(tr("Gagal memuat file dari Telegram: ${abort.apiError.description}", "Failed to load the file from Telegram: ${abort.apiError.description}"))
                     mediaSession?.onFailed(err)
                     if (isUserInteractive) {
                         recordStatusTransition(item.id, TransferCanonicalStatus.FAILED.name)
@@ -4744,7 +4755,7 @@ class BackupAndRestoreOrchestrator(
 
             if (!isVerified) {
                 tempFinalFile.delete()
-                val err = IllegalStateException("Verifikasi integritas SHA-256 gagal saat menyiapkan file dari Telegram.")
+                val err = IllegalStateException(tr("Verifikasi integritas SHA-256 gagal saat menyiapkan file dari Telegram.", "SHA-256 integrity verification failed while preparing the file from Telegram."))
                 mediaSession?.onFailed(err)
                 if (isUserInteractive) {
                     recordStatusTransition(item.id, TransferCanonicalStatus.FAILED.name)
@@ -4958,7 +4969,7 @@ class BackupAndRestoreOrchestrator(
      */
     suspend fun restoreBackedUpFile(itemId: String): Result<String> = withContext(Dispatchers.IO) {
         val initialItem = dao.getItemById(itemId)
-            ?: return@withContext Result.failure(IllegalArgumentException("Data item backup tidak ditemukan."))
+            ?: return@withContext Result.failure(IllegalArgumentException(tr("Data item backup tidak ditemukan.", "Backup item data not found.")))
         restoreBackedUpFile(initialItem)
     }
 
@@ -4968,12 +4979,12 @@ class BackupAndRestoreOrchestrator(
         val effectiveTotalParts = if (item.totalParts > 0) item.totalParts else parts.size
 
         val botConfig = tokenStore.getBackupBotConfig()
-            ?: return@withContext Result.failure(IllegalStateException("Backup Bot belum dikonfigurasi."))
+            ?: return@withContext Result.failure(IllegalStateException(tr("Backup Bot belum dikonfigurasi.", "The Backup Bot is not configured yet.")))
 
         if (item.botId != 0L && item.botId != botConfig.effectiveBotId) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    "File ini dicadangkan menggunakan Bot ID ${item.botId}, sedangkan Backup Bot aktif saat ini adalah ID ${botConfig.effectiveBotId}. Telegram mengikat file_id pada bot pengunggah asli."
+                    tr("File ini dicadangkan menggunakan Bot ID ${item.botId}, sedangkan Backup Bot aktif saat ini adalah ID ${botConfig.effectiveBotId}. Telegram mengikat file_id pada bot pengunggah asli.", "This file was backed up using Bot ID ${item.botId}, while the currently active Backup Bot is ID ${botConfig.effectiveBotId}. Telegram binds file_id to the original uploading bot.")
                 )
             )
         }
@@ -4985,7 +4996,7 @@ class BackupAndRestoreOrchestrator(
             )
         if (!isPartsComplete) {
             return@withContext Result.failure(
-                IllegalStateException("Metadata bagian file tidak lengkap (${parts.size}/$effectiveTotalParts bagian).")
+                IllegalStateException(tr("Metadata bagian file tidak lengkap (${parts.size}/$effectiveTotalParts bagian).", "File part metadata is incomplete (${parts.size}/$effectiveTotalParts parts)."))
             )
         }
 
@@ -4996,7 +5007,7 @@ class BackupAndRestoreOrchestrator(
 
         if (!IntegrityChecker.hasEnoughFreeDiskSpace(restoreTempDir, item.sizeBytes * 2)) {
             return@withContext Result.failure(
-                IllegalStateException("Ruang penyimpanan perangkat tidak cukup untuk mengunduh dan menyusun ulang file (${formatBytes(item.sizeBytes)}).")
+                IllegalStateException(tr("Ruang penyimpanan perangkat tidak cukup untuk mengunduh dan menyusun ulang file (${formatBytes(item.sizeBytes)}).", "Not enough device storage to download and reassemble the file (${formatBytes(item.sizeBytes)})."))
             )
         }
 
@@ -5012,7 +5023,7 @@ class BackupAndRestoreOrchestrator(
             currentPart = 1,
             totalParts = effectiveTotalParts.coerceAtLeast(1),
             transferredBytes = 0L,
-            statusNote = "Menyiapkan unduhan ${item.displayName}...",
+            statusNote = tr("Menyiapkan unduhan ${item.displayName}...", "Preparing download ${item.displayName}..."),
             operationType = TransferOperationType.RESTORE,
             canonicalStatus = TransferCanonicalStatus.DOWNLOADING,
             startedAtMillis = restoreStartedAt,
@@ -5063,7 +5074,7 @@ class BackupAndRestoreOrchestrator(
                                             currentPart = part.partIndex,
                                             totalParts = effectiveTotalParts,
                                             transferredBytes = liveTransferred,
-                                            statusNote = "Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram",
+                                            statusNote = tr("Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram", "Downloading part ${part.partIndex}/$effectiveTotalParts from Telegram"),
                                             operationType = TransferOperationType.RESTORE,
                                             canonicalStatus = TransferCanonicalStatus.DOWNLOADING,
                                             startedAtMillis = restoreStartedAt,
@@ -5121,9 +5132,9 @@ class BackupAndRestoreOrchestrator(
                         totalParts = effectiveTotalParts,
                         transferredBytes = written,
                         statusNote = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) {
-                            "Memverifikasi SHA-256 akhir..."
+                            tr("Memverifikasi SHA-256 akhir...", "Verifying the final SHA-256...")
                         } else {
-                            "Menyusun bagian file (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})..."
+                            tr("Menyusun bagian file (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})...", "Assembling file parts (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})...")
                         },
                         operationType = TransferOperationType.RESTORE,
                         canonicalStatus = currentRestoreStage,
@@ -5145,9 +5156,9 @@ class BackupAndRestoreOrchestrator(
                         totalParts = effectiveTotalParts,
                         transferredBytes = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) item.sizeBytes else 0L,
                         statusNote = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) {
-                            "Memverifikasi SHA-256 akhir terhadap hash asli..."
+                            tr("Memverifikasi SHA-256 akhir terhadap hash asli...", "Verifying the final SHA-256 against the original hash...")
                         } else {
-                            "Menyusun bagian file secara berurutan..."
+                            tr("Menyusun bagian file secara berurutan...", "Assembling file parts in order...")
                         },
                         operationType = TransferOperationType.RESTORE,
                         canonicalStatus = currentRestoreStage,
@@ -6968,7 +6979,7 @@ class BackupAndRestoreOrchestrator(
                             localFileDeleted = localDeleted,
                             telegramMessagesDeleted = 0,
                             coverPreserved = coverFile != null,
-                            summaryMessage = "File asli '${effectiveItem.displayName}' dihapus dari perangkat. Sampul & cadangan di Koleksi tetap dipertahankan."
+                            summaryMessage = tr("File asli '${effectiveItem.displayName}' dihapus dari perangkat. Sampul & cadangan di Koleksi tetap dipertahankan.", "The original file '${effectiveItem.displayName}' was deleted from the device. The cover & backup in Collection are kept.")
                         )
                     )
                 }
@@ -7104,13 +7115,13 @@ class BackupAndRestoreOrchestrator(
                             localFileDeleted = localDeleted,
                             telegramMessagesDeleted = tgDeleted,
                             coverPreserved = false,
-                            summaryMessage = "'${effectiveItem.displayName}' berhasil dihapus permanen."
+                            summaryMessage = tr("'${effectiveItem.displayName}' berhasil dihapus permanen.", "'${effectiveItem.displayName}' was permanently deleted.")
                         )
                     )
                 }
             }
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("Gagal menghapus file: ${e.message ?: "Kesalahan tidak diketahui"}"))
+            Result.failure(IllegalStateException(tr("Gagal menghapus file: ${e.message ?: "Kesalahan tidak diketahui"}", "Failed to delete the file: ${e.message ?: "Unknown error"}")))
         }
     }
 
@@ -7140,7 +7151,7 @@ class BackupAndRestoreOrchestrator(
                         telegramMessagesDeletedCount = 0,
                         skippedCount = 0,
                         affectedIds = emptySet(),
-                        summaryMessage = "Tidak ada file yang dipilih untuk dihapus."
+                        summaryMessage = tr("Tidak ada file yang dipilih untuk dihapus.", "No files selected for deletion.")
                     )
                 )
             }
@@ -7350,7 +7361,7 @@ class BackupAndRestoreOrchestrator(
 
                     val tgDeleted = deletedTelegramMessagesCount.get()
                     val totalSize = effectiveTargets.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-                    val summary = "${effectiveTargets.size} file (${formatBytes(totalSize)}) berhasil dihapus permanen."
+                    val summary = tr("${effectiveTargets.size} file (${formatBytes(totalSize)}) berhasil dihapus permanen.", "${effectiveTargets.size} files (${formatBytes(totalSize)}) were permanently deleted.")
                     logger.log(
                         level = "WARN",
                         category = "CATALOG",
@@ -7374,7 +7385,7 @@ class BackupAndRestoreOrchestrator(
                 }
             }
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("Gagal menghapus file terpilih: ${e.message ?: "Kesalahan tidak diketahui"}"))
+            Result.failure(IllegalStateException(tr("Gagal menghapus file terpilih: ${e.message ?: "Kesalahan tidak diketahui"}", "Failed to delete the selected files: ${e.message ?: "Unknown error"}")))
         }
     }
 
@@ -7427,7 +7438,7 @@ class BackupAndRestoreOrchestrator(
         fun formatSpeedBytesPerSec(bytesPerSec: Long?): String? {
             val bps = bytesPerSec ?: return null
             if (bps <= 0L) return null
-            return "${formatBytes(bps)}/dtk"
+            return tr("${formatBytes(bps)}/dtk", "${formatBytes(bps)}/s")
         }
     }
 }
