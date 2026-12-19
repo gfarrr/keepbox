@@ -200,6 +200,7 @@ import com.example.ui.tr
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidStatusPill
+import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidElectricCyan
 import com.example.ui.theme.LocalLiquidGlassColors
 import java.text.SimpleDateFormat
@@ -1344,8 +1345,23 @@ fun InAppMusicPlayerView(
         animationSpec = tween(durationMillis = 420),
         label = "music_accent"
     )
-    val panelBrush = remember(animatedPanelTop, animatedPanelBottom) {
-        Brush.verticalGradient(colors = listOf(animatedPanelTop, animatedPanelBottom))
+    // Panel player memakai tint warna cover yang tembus pandang ala
+    // frosted glass; alpha diturunkan di sini agar extractor warna cover
+    // dan logika pemutaran tidak berubah sama sekali.
+    val panelBrush = remember(animatedPanelTop, animatedPanelBottom, glass.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                animatedPanelTop.copy(alpha = if (glass.isDark) 0.80f else 0.88f),
+                animatedPanelBottom.copy(alpha = if (glass.isDark) 0.72f else 0.84f)
+            )
+        )
+    }
+    val panelSpecularBrush = remember(glass.isDark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (glass.isDark) 0.12f else 0.34f),
+            0.42f to Color.White.copy(alpha = 0f),
+            1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.03f)
+        )
     }
     val panelBorderColor = if (activePalette.isFromCover) {
         animatedAccent.copy(alpha = if (glass.isDark) 0.34f else 0.30f)
@@ -1677,9 +1693,10 @@ fun InAppMusicPlayerView(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(panelBrush)
-                        .border(1.dp, panelBorderColor, RoundedCornerShape(18.dp))
+                        .background(panelSpecularBrush)
+                        .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1774,9 +1791,10 @@ fun InAppMusicPlayerView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(panelBrush)
-                            .border(1.dp, panelBorderColor, RoundedCornerShape(18.dp))
+                            .background(panelSpecularBrush)
+                            .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1894,9 +1912,10 @@ fun InAppMusicPlayerView(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(panelBrush)
-                .border(1.dp, panelBorderColor, RoundedCornerShape(18.dp))
+                .background(panelSpecularBrush)
+                .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .testTag("music_controls_bar")
         ) {
@@ -2079,8 +2098,8 @@ fun InAppMusicPlayerView(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            val circleActiveBg = if (glass.isDark) Color(0x22FFFFFF) else Color.Black.copy(alpha = 0.07f)
-            val circleSecondaryBg = if (glass.isDark) Color(0x18FFFFFF) else Color.Black.copy(alpha = 0.06f)
+            val circleActiveBg = if (glass.isDark) Color(0x33FFFFFF) else Color.Black.copy(alpha = 0.08f)
+            val circleSecondaryBg = if (glass.isDark) Color(0x26FFFFFF) else Color.Black.copy(alpha = 0.07f)
             val circleDisabledBg = if (glass.isDark) Color(0x0DFFFFFF) else Color.Black.copy(alpha = 0.03f)
 
             Row(
@@ -2295,12 +2314,13 @@ fun LiquidMusicMiniPlayerBar(
     val animatedMiniBg by animateColorAsState(
         targetValue = if (coverPalette.isFromCover) {
             lerp(
-                glass.dockSurface.copy(alpha = 0.96f),
-                Color(resolvedMiniUi.panelTopArgb),
+                glass.dockSurface,
+                Color(resolvedMiniUi.panelTopArgb)
+                    .copy(alpha = if (glass.isDark) 0.68f else 0.80f),
                 if (glass.isDark) 0.44f else 0.58f
             )
         } else {
-            glass.dockSurface.copy(alpha = 0.96f)
+            glass.dockSurface
         },
         animationSpec = tween(durationMillis = 420),
         label = "mini_player_bg"
@@ -2327,9 +2347,13 @@ fun LiquidMusicMiniPlayerBar(
                     .only(WindowInsetsSides.Horizontal)
             )
             .padding(horizontal = 14.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(animatedMiniBg)
-            .border(1.dp, miniBorderColor, RoundedCornerShape(20.dp))
+            .frostedGlassSurface(
+                shape = RoundedCornerShape(32.dp),
+                tint = animatedMiniBg,
+                shadowElevation = 16.dp,
+                highlight = miniBorderColor,
+                highlightBottom = miniBorderColor.copy(alpha = miniBorderColor.alpha * 0.5f)
+            )
             .testTag("music_mini_player_container")
     ) {
         // Bilah progres mini selalu terlihat: cukup tebal, menjorok dari
@@ -2808,15 +2832,21 @@ private fun MusicLyricsPanel(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(24.dp))
             .let { mod ->
                 if (panelBrush != null) mod.background(panelBrush)
                 else mod.background(if (glass.isDark) Color(0x99061224) else glass.glassSurfaceElevated)
             }
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.30f),
+                    0.42f to Color.White.copy(alpha = 0f)
+                )
+            )
             .border(
                 1.dp,
                 panelBorderColor ?: if (glass.isDark) glass.glassBorderTop else glass.fieldBorder,
-                RoundedCornerShape(18.dp)
+                RoundedCornerShape(24.dp)
             )
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("music_lyrics_panel")

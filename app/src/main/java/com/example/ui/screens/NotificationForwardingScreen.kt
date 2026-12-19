@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
+import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.tr
 import kotlinx.coroutines.Dispatchers
@@ -179,7 +181,16 @@ fun NotificationForwardingScreen(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("btn_notification_back")) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .frostedGlassSurface(
+                            shape = CircleShape,
+                            tint = glass.fieldSurface,
+                            shadowElevation = 4.dp
+                        )
+                        .testTag("btn_notification_back")
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = tr("Kembali", "Back"),

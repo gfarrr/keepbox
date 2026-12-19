@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,6 +157,7 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidStatusPill
+import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.theme.LocalLowEndRenderMode
 import java.io.File
@@ -201,6 +203,12 @@ private val CloudBadgeBgColor = Color(0xCC061326)
 private fun Modifier.moreButtonGlass(): Modifier = this
     .clip(CircleShape)
     .background(MoreButtonBgColor)
+    .background(
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.18f),
+            0.5f to Color.White.copy(alpha = 0f)
+        )
+    )
     .border(1.dp, MoreButtonBorderColor, CircleShape)
 
 /**
@@ -776,9 +784,13 @@ fun CollectionScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(glass.dockSurface)
-                    .border(1.dp, glass.accentCyan.copy(alpha = 0.50f), RoundedCornerShape(18.dp))
+                    .frostedGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        tint = glass.dockSurface,
+                        shadowElevation = 10.dp,
+                        highlight = glass.accentCyan.copy(alpha = 0.50f),
+                        highlightBottom = glass.accentCyan.copy(alpha = 0.22f)
+                    )
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("collection_selection_action_bar"),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -938,7 +950,11 @@ fun CollectionScreen(
                         )
                         DropdownMenu(
                             expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false }
+                            onDismissRequest = { sortMenuExpanded = false },
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = glass.dialogSurface,
+                            shadowElevation = 16.dp,
+                            border = BorderStroke(1.dp, glass.glassBorderTop)
                         ) {
                             SortOption.entries.forEach { option ->
                                 DropdownMenuItem(
@@ -1031,9 +1047,11 @@ fun CollectionScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(glass.dockSurface)
-                    .border(1.dp, glass.fieldBorder, RoundedCornerShape(16.dp))
+                    .frostedGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        tint = glass.dockSurface,
+                        shadowElevation = 8.dp
+                    )
                     .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("collection_open_folder_bar"),
                 verticalAlignment = Alignment.CenterVertically
@@ -1467,6 +1485,10 @@ fun CollectionScreen(
         folderPendingDelete?.let { folder ->
             AlertDialog(
                 onDismissRequest = { folderPendingDelete = null },
+                shape = RoundedCornerShape(28.dp),
+                containerColor = glass.dialogSurface,
+                titleContentColor = glass.textPrimary,
+                textContentColor = glass.textSecondary,
                 title = { Text(tr("Hapus Folder '${folder.name}'?", "Delete Folder '${folder.name}'?")) },
                 text = {
                     Text(
@@ -2143,9 +2165,14 @@ private fun GalleryGridTile(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(TileShape16)
-            .background(glass.glassSurfaceElevated)
-            .border(width = borderWidth, color = borderColor, shape = TileShape16)
+            .frostedGlassSurface(
+                shape = TileShape16,
+                tint = glass.glassSurfaceElevated,
+                shadowElevation = 2.dp,
+                highlight = borderColor,
+                highlightBottom = borderColor.copy(alpha = borderColor.alpha * 0.5f),
+                borderWidth = borderWidth
+            )
             .combinedClickable(
                 onClick = {
                     if (isMultiSelectMode) {
@@ -2604,7 +2631,11 @@ private fun CollectionItemDropdownMenu(
     val glass = LocalLiquidGlassColors.current
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = glass.dialogSurface,
+        shadowElevation = 16.dp,
+        border = BorderStroke(1.dp, glass.glassBorderTop)
     ) {
         DropdownMenuItem(
             text = {
@@ -2863,6 +2894,10 @@ private fun CollectionFolderList(
         val candidates = items.filter { collectionItemKey(it) in keys }
         AlertDialog(
             onDismissRequest = { coverPickerFolder = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = glass.dialogSurface,
+            titleContentColor = glass.textPrimary,
+            textContentColor = glass.textSecondary,
             title = { Text(tr("Sampul Folder ${folder.name}", "Cover for Folder ${folder.name}")) },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
@@ -3012,7 +3047,14 @@ private fun CollectionFolderList(
                             testTag = "btn_folder_menu_${folder.id}",
                             onClick = { menuExpanded = true }
                         )
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = glass.dialogSurface,
+                            shadowElevation = 16.dp,
+                            border = BorderStroke(1.dp, glass.glassBorderTop)
+                        ) {
                             DropdownMenuItem(
                                 text = { Text(tr("Buka Folder", "Open Folder")) },
                                 leadingIcon = { Icon(Icons.Default.FolderOpen, null, tint = glass.accentCyan) },
@@ -3060,6 +3102,10 @@ private fun CollectionFolderPickerDialog(
     val glass = LocalLiquidGlassColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = glass.dialogSurface,
+        titleContentColor = glass.textPrimary,
+        textContentColor = glass.textSecondary,
         title = { Text(title) },
         text = {
             Column(
@@ -3156,6 +3202,10 @@ private fun CollectionFolderNameDialog(
     val cleanName = name.trim()
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = glass.dialogSurface,
+        titleContentColor = glass.textPrimary,
+        textContentColor = glass.textSecondary,
         title = { Text(title) },
         text = {
             OutlinedTextField(

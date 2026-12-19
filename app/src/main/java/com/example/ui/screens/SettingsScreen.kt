@@ -112,6 +112,7 @@ import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidSegmentOption
 import com.example.ui.components.LiquidSegmentedBar
 import com.example.ui.components.LiquidStatusPill
+import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidColorPreset
 import com.example.ui.theme.LocalLiquidGlassColors
 
@@ -390,7 +391,13 @@ fun SettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = { selectedCategory = null },
-                    modifier = Modifier.testTag("btn_settings_subpage_back")
+                    modifier = Modifier
+                        .frostedGlassSurface(
+                            shape = CircleShape,
+                            tint = glass.fieldSurface,
+                            shadowElevation = 4.dp
+                        )
+                        .testTag("btn_settings_subpage_back")
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
