@@ -42,6 +42,8 @@ import com.example.ServiceLocator
 import com.example.data.prefs.NetworkPolicyMode
 import com.example.logging.BackgroundEventLog
 import com.example.security.SecureTokenStore
+import com.example.ui.AppLanguageState
+import com.example.ui.tr
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +89,62 @@ internal object KeepboxNotificationIcon {
                 if (full.width > 192) Bitmap.createScaledBitmap(full, 192, 192, true) else full
             }
         }.getOrNull()?.also { cached = it }
+    }
+}
+
+/**
+ * Bahasa notifikasi: [AppLanguageState] hanya diisi MainActivity/ViewModel,
+ * sedangkan proses bisa hidup dari boot/service/worker tanpa UI sehingga
+ * state tetap bawaan "id" walau preferensi tersimpan "en". Sinkronkan
+ * sekali per proses dari preferensi tersimpan agar tr() pada notifikasi
+ * benar; sesudah itu perubahan bahasa dari UI memperbarui state langsung.
+ *
+ * Di main thread snapshot yang belum terhidrasi bisa masih bawaan "id",
+ * jadi state tidak ditimpa dari sana (kecuali "en" dari cache, yang hanya
+ * bisa berasal dari preferensi/UI): hidrasi otoritatif berjalan asinkron
+ * di engineScope agar promosi FGS/main thread tidak pernah terblokir.
+ * Di luar main thread dipakai getOrHydrateCachedSnapshot(), pola yang
+ * sudah dipakai jalur worker di file ini. Kegagalan apa pun diabaikan:
+ * notifikasi tetap tampil dengan bahasa terakhir yang diketahui.
+ */
+internal object NotificationLanguageSync {
+    private val synced = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val asyncHydrationStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun sync(context: Context) {
+        if (synced.get()) return
+        runCatching {
+            val locator = ServiceLocator.getInstance(context.applicationContext)
+            val onMainThread = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+            if (!onMainThread && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                apply(locator.preferences.getOrHydrateCachedSnapshot().appLanguage)
+                synced.set(true)
+                return
+            }
+            if (locator.preferences.getCachedSnapshot().appLanguage == "en") {
+                apply("en")
+            }
+            if (asyncHydrationStarted.compareAndSet(false, true)) {
+                locator.engineScope.launch {
+                    runCatching {
+                        apply(locator.preferences.getSnapshot().appLanguage)
+                        synced.set(true)
+                    }.onFailure { asyncHydrationStarted.set(false) }
+                }
+            }
+        }
+    }
+
+    /** Hanya untuk reset diagnostik/test agar sinkronisasi bisa diulang. */
+    fun resetForTesting() {
+        synced.set(false)
+        asyncHydrationStarted.set(false)
+    }
+
+    private fun apply(code: String) {
+        if ((code == "en" || code == "id") && AppLanguageState.code != code) {
+            AppLanguageState.code = code
+        }
     }
 }
 
@@ -1960,6 +2018,7 @@ class BackupForegroundService : Service() {
             stopReason = "NONE"
         )
 
+        NotificationLanguageSync.sync(applicationContext)
         if (isProcessRestart) {
             transitionLifecycleState(ServiceLifecycleState.RECOVERING)
             SystemDiagnosticTracker.recordServiceLifecycle(
@@ -1995,8 +2054,8 @@ class BackupForegroundService : Service() {
                 postTransientAutoRecoveryNotification(
                     context = applicationContext,
                     triggerSource = "START_STICKY_PROCESS_RESTART",
-                    title = "Auto-Recovery Aktif • Aplikasi Hidup Kembali",
-                    content = "Sistem memulihkan layanan Auto Backup, memindai file baru & melanjutkan antrean.",
+                    title = tr("Auto-Recovery Aktif • Aplikasi Hidup Kembali", "Auto-Recovery Active • App Is Back"),
+                    content = tr("Sistem memulihkan layanan Auto Backup, memindai file baru & melanjutkan antrean.", "The system restored the Auto Backup service, is scanning for new files, and resuming the queue."),
                     bypassCooldown = true,
                     timeoutMs = 60_000L
                 )
@@ -2073,8 +2132,8 @@ class BackupForegroundService : Service() {
             val initialNotification = if (standbyModeActive && isStandbyIntentAction) {
                 buildUploadNotification(
                     context = this,
-                    title = STANDBY_NOTIFICATION_TITLE,
-                    content = STANDBY_NOTIFICATION_CONTENT,
+                    title = tr(STANDBY_NOTIFICATION_TITLE, "Keepbox Standby"),
+                    content = tr(STANDBY_NOTIFICATION_CONTENT, "Keepbox is on standby, watching for new photos, videos, music, and files in the background"),
                     progressPercent = null,
                     isOngoing = true,
                     indeterminate = false,
@@ -2083,8 +2142,8 @@ class BackupForegroundService : Service() {
             } else {
                 buildUploadNotification(
                     context = this,
-                    title = "Menyiapkan Antrean Backup",
-                    content = "Memeriksa antrean transfer...",
+                    title = tr("Menyiapkan Antrean Backup", "Preparing Backup Queue"),
+                    content = tr("Memeriksa antrean transfer...", "Checking the transfer queue..."),
                     progressPercent = null,
                     isOngoing = true,
                     indeterminate = true,
@@ -2873,11 +2932,12 @@ class BackupForegroundService : Service() {
             )
             BackupSyncWorker.enqueuePendingRecoveryWork(appCtx, triggerSource = "FGS_TIMEOUT")
             if (snap.autoBackupEnabled) {
+                NotificationLanguageSync.sync(appCtx)
                 postTransientAutoRecoveryNotification(
                     context = appCtx,
                     triggerSource = "FGS_DATA_SYNC_TIMEOUT",
-                    title = "Auto-Recovery • Dialihkan ke Latar Belakang",
-                    content = "Batas waktu sesi transfer tercapai; kelanjutan backup otomatis dialihkan aman ke WorkManager.",
+                    title = tr("Auto-Recovery • Dialihkan ke Latar Belakang", "Auto-Recovery • Moved to Background"),
+                    content = tr("Batas waktu sesi transfer tercapai; kelanjutan backup otomatis dialihkan aman ke WorkManager.", "The transfer session time limit was reached; automatic backup will safely continue via WorkManager."),
                     bypassCooldown = true
                 )
             }
@@ -3452,6 +3512,7 @@ class BackupForegroundService : Service() {
         }
 
         fun clearRecordedNotifications() {
+            NotificationLanguageSync.resetForTesting()
             synchronized(historyListLock) {
                 recordedNotifications.clear()
                 recordedRecoveryNotifications.clear()
@@ -3578,7 +3639,7 @@ class BackupForegroundService : Service() {
         fun postTransientAutoRecoveryNotification(
             context: Context,
             triggerSource: String,
-            title: String = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
+            title: String = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
             content: String,
             recoveredCount: Int = 0,
             pendingCount: Int = 0,
@@ -3586,6 +3647,7 @@ class BackupForegroundService : Service() {
             timeoutMs: Long = TRANSIENT_RECOVERY_TIMEOUT_MS
         ): Boolean {
             val appCtx = context.applicationContext
+            NotificationLanguageSync.sync(appCtx)
             val locator = ServiceLocator.getInstance(appCtx)
             if (!locator.preferences.getOrHydrateCachedSnapshot().autoBackupEnabled) {
                 return false
@@ -3722,6 +3784,7 @@ class BackupForegroundService : Service() {
                 NotificationIconMode.COMPLETED_BOX
             }
         ): Notification {
+            NotificationLanguageSync.sync(context)
             ensureChannel(context)
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -3800,8 +3863,8 @@ class BackupForegroundService : Service() {
                         cancelIntent,
                         pendingIntentFlags
                     )
-                    builder.addAction(android.R.drawable.ic_media_pause, "Jeda", pausePendingIntent)
-                    builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Batal", cancelPendingIntent)
+                    builder.addAction(android.R.drawable.ic_media_pause, tr("Jeda", "Pause"), pausePendingIntent)
+                    builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, tr("Batal", "Cancel"), cancelPendingIntent)
                 }
 
                 if (progressPercent != null && progressPercent > 0) {
@@ -3872,6 +3935,7 @@ class BackupForegroundService : Service() {
             forceUpdate: Boolean = false,
             iconMode: NotificationIconMode = NotificationIconMode.UPLOADING_ANIMATED_UP
         ) {
+            NotificationLanguageSync.sync(context)
             val callSeq = notificationCallSeq.incrementAndGet()
             val now = System.currentTimeMillis()
             val iconChanged = iconMode != lastNotifiedIconMode
@@ -3949,6 +4013,7 @@ class BackupForegroundService : Service() {
             completedFilesCount: Int,
             failedFilesCount: Int = 0
         ) {
+            NotificationLanguageSync.sync(context)
             val now = System.currentTimeMillis()
             // Invalide trailing progres: update 100% yang tertahan throttle
             // tidak boleh muncul lagi setelah transfer dinyatakan selesai.
@@ -4009,9 +4074,10 @@ class BackupForegroundService : Service() {
          */
         fun enterStandbyMonitoringMode(context: Context, forceUpdate: Boolean = false) {
             val appCtx = context.applicationContext
+            NotificationLanguageSync.sync(appCtx)
             val now = System.currentTimeMillis()
-            val standbyTitle = STANDBY_NOTIFICATION_TITLE
-            val standbyContent = STANDBY_NOTIFICATION_CONTENT
+            val standbyTitle = tr(STANDBY_NOTIFICATION_TITLE, "Keepbox Standby")
+            val standbyContent = tr(STANDBY_NOTIFICATION_CONTENT, "Keepbox is on standby, watching for new photos, videos, music, and files in the background")
             val standbyKey = "STANDBY|$standbyTitle|$standbyContent"
             // Gerbang hanya berlaku bila yang terakhir diposting ke 4109
             // memang siaga ini; forceUpdate (transisi drained) melewatinya.
@@ -4799,10 +4865,11 @@ class MediaTriggerJobService : JobService() {
             }
             val queuedTotal = scannedCount + safCount
             if (queuedTotal > 0) {
+                NotificationLanguageSync.sync(appCtx)
                 BackupForegroundService.postTransientAutoRecoveryNotification(
                     context = appCtx,
                     triggerSource = "NATIVE_JOB_$jobId",
-                    content = "Pemulihan latar belakang menemukan $queuedTotal file baru dan memasukkannya ke antrean backup.",
+                    content = tr("Pemulihan latar belakang menemukan $queuedTotal file baru dan memasukkannya ke antrean backup.", "Background recovery found $queuedTotal new files and added them to the backup queue."),
                     pendingCount = queuedTotal,
                     timeoutMs = 60_000L
                 )
@@ -5330,10 +5397,11 @@ class MediaContentTriggerWorker(
 
     companion object {
         internal fun buildForegroundNotification(context: Context): Notification {
+            NotificationLanguageSync.sync(context)
             return BackupForegroundService.buildUploadNotification(
                 context = context,
-                title = "Memeriksa File Baru",
-                content = "Memeriksa file terbaru untuk Auto Backup...",
+                title = tr("Memeriksa File Baru", "Checking for New Files"),
+                content = tr("Memeriksa file terbaru untuk Auto Backup...", "Checking the latest files for Auto Backup..."),
                 progressPercent = null,
                 iconMode = NotificationIconMode.STANDBY_SCAN_BOX
             )
@@ -5439,10 +5507,11 @@ class SafReconciliationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
+        NotificationLanguageSync.sync(applicationContext)
         val notification = BackupForegroundService.buildUploadNotification(
             context = applicationContext,
-            title = "Memeriksa Folder Terpantau",
-            content = "Menyelaraskan perubahan folder SAF...",
+            title = tr("Memeriksa Folder Terpantau", "Checking Monitored Folders"),
+            content = tr("Menyelaraskan perubahan folder SAF...", "Syncing SAF folder changes..."),
             progressPercent = null,
             iconMode = NotificationIconMode.STANDBY_SCAN_BOX
         )
@@ -5546,10 +5615,11 @@ class BackupSyncWorker(
 
     companion object {
         internal fun buildForegroundNotification(context: Context): Notification {
+            NotificationLanguageSync.sync(context)
             return BackupForegroundService.buildUploadNotification(
                 context = context,
-                title = "Memproses Antrean Backup",
-                content = "Memeriksa & menyiapkan antrean Auto Backup...",
+                title = tr("Memproses Antrean Backup", "Processing Backup Queue"),
+                content = tr("Memeriksa & menyiapkan antrean Auto Backup...", "Checking and preparing the Auto Backup queue..."),
                 progressPercent = null,
                 iconMode = NotificationIconMode.STANDBY_SCAN_BOX
             )
@@ -6089,20 +6159,21 @@ class BackupSyncWorker(
                         totalNewlyQueued > 0 &&
                         (recoveredViaPendingFollowUp || !netAllowedForCatchUp || remainingPendingCount > 0)
                     ) {
+                        NotificationLanguageSync.sync(appCtx)
                         val notifTitle = if (recoveredViaPendingFollowUp) {
-                            "Auto-Recovery Latar Belakang • File Baru Terdeteksi"
+                            tr("Auto-Recovery Latar Belakang • File Baru Terdeteksi", "Background Auto-Recovery • New Files Detected")
                         } else {
-                            "Auto Backup Latar Belakang • Antrean Tersimpan"
+                            tr("Auto Backup Latar Belakang • Antrean Tersimpan", "Background Auto Backup • Queue Saved")
                         }
                         val notifBody = when {
                             recoveredViaPendingFollowUp && remainingPendingCount > 0 ->
-                                "Berhasil menangkap $totalNewlyQueued file kamera/media setelah penulisan selesai ($remainingPendingCount menunggu antrean)."
+                                tr("Berhasil menangkap $totalNewlyQueued file kamera/media setelah penulisan selesai ($remainingPendingCount menunggu antrean).", "Captured $totalNewlyQueued camera/media files after writing finished ($remainingPendingCount waiting in queue).")
                             recoveredViaPendingFollowUp ->
-                                "Berhasil menangkap & memproses $totalNewlyQueued file kamera/media di latar belakang."
+                                tr("Berhasil menangkap & memproses $totalNewlyQueued file kamera/media di latar belakang.", "Captured and processed $totalNewlyQueued camera/media files in the background.")
                             !netAllowedForCatchUp ->
-                                "Terdeteksi $totalNewlyQueued file baru. Menunggu koneksi sesuai kebijakan jaringan untuk mengunggah otomatis."
+                                tr("Terdeteksi $totalNewlyQueued file baru. Menunggu koneksi sesuai kebijakan jaringan untuk mengunggah otomatis.", "Detected $totalNewlyQueued new files. Waiting for a connection that matches your network policy to upload automatically.")
                             else ->
-                                "Mendeteksi $totalNewlyQueued file baru & meneruskan $remainingPendingCount item ke antrean latar belakang."
+                                tr("Mendeteksi $totalNewlyQueued file baru & meneruskan $remainingPendingCount item ke antrean latar belakang.", "Detected $totalNewlyQueued new files and forwarded $remainingPendingCount items to the background queue.")
                         }
                         BackupForegroundService.postTransientAutoRecoveryNotification(
                             context = appCtx,
@@ -6524,16 +6595,17 @@ class BackupSyncWorker(
                 if (shouldNotifyInBackground &&
                     (totalRecoveredNow > 0 || totalEnqueued > 0 || remainingQueue > 0)
                 ) {
+                    NotificationLanguageSync.sync(appCtx)
                     val summaryContent = when {
                         totalRecoveredNow > 0 || totalEnqueued > 0 ->
-                            "Memulihkan $totalRecoveredNow job & mendeteksi $totalEnqueued file baru ($remainingQueue antrean aktif). Aplikasi tetap hidup."
+                            tr("Memulihkan $totalRecoveredNow job & mendeteksi $totalEnqueued file baru ($remainingQueue antrean aktif). Aplikasi tetap hidup.", "Recovered $totalRecoveredNow jobs and detected $totalEnqueued new files ($remainingQueue active in queue). The app is still running.")
                         else ->
-                            "Auto-Recovery aktif memantau & memproses $remainingQueue antrean cadangan di latar belakang."
+                            tr("Auto-Recovery aktif memantau & memproses $remainingQueue antrean cadangan di latar belakang.", "Auto-Recovery is actively monitoring and processing $remainingQueue backup queue items in the background.")
                     }
                     BackupForegroundService.postTransientAutoRecoveryNotification(
                         context = appCtx,
                         triggerSource = triggerSource,
-                        title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
+                        title = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
                         content = summaryContent,
                         recoveredCount = totalRecoveredNow,
                         pendingCount = remainingQueue,
@@ -6767,10 +6839,11 @@ class BackupSyncWorker(
                 }
 
                 if (totalSafQueued > 0) {
+                    NotificationLanguageSync.sync(appCtx)
                     BackupForegroundService.postTransientAutoRecoveryNotification(
                         context = appCtx,
                         triggerSource = "SAF_RECONCILIATION",
-                        content = "Folder terpantau menemukan $totalSafQueued file baru dan memasukkannya ke antrean backup.",
+                        content = tr("Folder terpantau menemukan $totalSafQueued file baru dan memasukkannya ke antrean backup.", "Monitored folders found $totalSafQueued new files and added them to the backup queue."),
                         pendingCount = totalSafQueued,
                         timeoutMs = 60_000L
                     )
@@ -7072,18 +7145,19 @@ class BackupSyncWorker(
                 if (isRecoveryTrigger && isInBackgroundOrTest &&
                     (totalRecoveredInPass > 0 || remainingPending > 0 || totalScannedInPass > 0)
                 ) {
+                    NotificationLanguageSync.sync(appCtx)
                     val recoveryMsg = when {
                         totalRecoveredInPass > 0 ->
-                            "Memulihkan $totalRecoveredInPass proses backup terputus ($remainingPending antrean aktif)."
+                            tr("Memulihkan $totalRecoveredInPass proses backup terputus ($remainingPending antrean aktif).", "Recovered $totalRecoveredInPass interrupted backup processes ($remainingPending active in queue).")
                         remainingPending > 0 ->
-                            "Melanjutkan $remainingPending file dalam antrean backup otomatis."
+                            tr("Melanjutkan $remainingPending file dalam antrean backup otomatis.", "Resuming $remainingPending files in the automatic backup queue.")
                         else ->
-                            "Menemukan & memproses $totalScannedInPass file baru saat pemulihan latar belakang."
+                            tr("Menemukan & memproses $totalScannedInPass file baru saat pemulihan latar belakang.", "Found and processed $totalScannedInPass new files during background recovery.")
                     }
                     BackupForegroundService.postTransientAutoRecoveryNotification(
                         context = appCtx,
                         triggerSource = triggerSource,
-                        title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
+                        title = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
                         content = recoveryMsg,
                         recoveredCount = totalRecoveredInPass,
                         pendingCount = remainingPending,
@@ -8527,11 +8601,12 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     kotlinx.coroutines.runBlocking { locator.dao.getPendingItemsForWorker().size }
                 }.getOrDefault(0)
                 if (isCriticalBootOrUpdate || pendingCount > 0) {
+                    NotificationLanguageSync.sync(appCtx)
                     BackupForegroundService.postTransientAutoRecoveryNotification(
                         context = appCtx,
                         triggerSource = "BOOT_RECEIVER:$action",
-                        title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
-                        content = "Pemantau Auto Backup, pemindaian file baru & antrean dipulihkan aktif.",
+                        title = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
+                        content = tr("Pemantau Auto Backup, pemindaian file baru & antrean dipulihkan aktif.", "Auto Backup monitoring, new-file scanning, and the queue have been restored."),
                         pendingCount = pendingCount,
                         bypassCooldown = isCriticalBootOrUpdate,
                         timeoutMs = if (isWatchdogCycle) 60_000L else 0L
@@ -8636,14 +8711,15 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     }
                     val pendingCount = locator.dao.getPendingItemsForWorker().size
                     if (recovered > 0 || pendingCount > 0) {
+                        NotificationLanguageSync.sync(appCtx)
                         BackupForegroundService.postTransientAutoRecoveryNotification(
                             context = appCtx,
                             triggerSource = "BOOT_RECEIVER:$action",
-                            title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
+                            title = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
                             content = if (recovered > 0 || pendingCount > 0) {
-                                "Memulihkan $recovered job terputus & memindai file baru ($pendingCount antrean menunggu)."
+                                tr("Memulihkan $recovered job terputus & memindai file baru ($pendingCount antrean menunggu).", "Recovering $recovered interrupted jobs and scanning for new files ($pendingCount waiting in queue).")
                             } else {
-                                "Pemantau Auto Backup & pemindaian file baru dipulihkan aktif."
+                                tr("Pemantau Auto Backup & pemindaian file baru dipulihkan aktif.", "Auto Backup monitoring and new-file scanning have been restored.")
                             },
                             recoveredCount = recovered,
                             pendingCount = pendingCount,
