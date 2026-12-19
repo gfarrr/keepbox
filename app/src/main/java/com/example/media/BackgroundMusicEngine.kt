@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
@@ -262,41 +263,108 @@ class BackgroundMusicEngine(
     fun getExistingExoPlayer(): ExoPlayer? = sharedExoPlayer
 
     // Equalizer musik: setelan hanya dari Pengaturan, diterapkan ke sesi audio player.
+    // Level disimpan dalam milliBel (100 mB = 1 dB), rentang UI/prefs ±1500 mB
+    // (±15 dB) agar seluruh rentang band perangkat terpakai; perangkat yang
+    // rentangnya lebih sempit tetap aman karena level di-coerce ke bandLevelRange.
     @Volatile private var eqEnabled: Boolean = false
     @Volatile private var eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
     private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
     private var equalizerSessionId: Int = 0
 
     fun applyEqualizerSettings(enabled: Boolean, bandLevelsMb: List<Int>) {
         eqEnabled = enabled
         eqBandLevelsMb = (bandLevelsMb + List(5) { 0 }).take(5)
+            .map { it.coerceIn(-1500, 1500) }
         sharedExoPlayer?.let { attachEqualizer(it) }
+    }
+
+    /**
+     * Kekuatan BassBoost (0..1000) diturunkan dari band rendah tertinggi
+     * (60/230 Hz): +15 dB di band rendah = 850, preset Bass (+14 dB) ≈ 793,
+     * Pop (+7 dB) ≈ 396, Flat/potongan bass = 0 (efek mati). Dengan begitu
+     * BassBoost selalu ikut saklar equalizer dan ikut tersimpan lewat level
+     * band yang sudah dipersist, tanpa setelan terpisah. Virtualizer sengaja
+     * tidak dipakai: hasilnya sangat tergantung speaker/headphone dan mudah
+     * membuat vokal terdengar kosong di speaker ponsel.
+     */
+    private fun bassBoostStrength(): Short {
+        val lowBoostMb = maxOf(eqBandLevelsMb[0], eqBandLevelsMb[1]).coerceIn(0, 1500)
+        return (lowBoostMb * 850 / 1500).toShort()
+    }
+
+    /**
+     * Headroom lembut anti-distorsi: boost besar diturunkan sebagian lewat
+     * volume player (bukan penuh, agar equalizer tetap terasa jelas lebih
+     * keras/berkarakter, bukan sekadar lebih pelan). Boost ≤ +6 dB tanpa
+     * penurunan; +14 dB (preset Bass) ≈ -2,4 dB; maksimum -3 dB.
+     * Equalizer mati = volume kembali 1f persis seperti semula.
+     */
+    private fun eqHeadroomVolume(): Float {
+        if (!eqEnabled) return 1f
+        val maxBoostDb = (eqBandLevelsMb.maxOrNull() ?: 0).coerceAtLeast(0) / 100f
+        val headroomDb = ((maxBoostDb - 6f).coerceAtLeast(0f) * 0.3f).coerceAtMost(3f)
+        return Math.pow(10.0, -headroomDb / 20.0).toFloat()
     }
 
     private fun attachEqualizer(player: ExoPlayer) {
         runCatching {
+            // Headroom/restore volume berlaku walau sesi audio belum terbentuk.
+            player.volume = eqHeadroomVolume()
             val sessionId = player.audioSessionId
             if (sessionId == 0) return
             if (equalizer == null || equalizerSessionId != sessionId) {
                 runCatching { equalizer?.release() }
+                runCatching { bassBoost?.release() }
+                equalizer = null
+                bassBoost = null
+                // Prioritas 0 = tertinggi: efek ini yang menang bila ada
+                // aplikasi/efek lain yang berebut sesi audio yang sama.
                 equalizer = Equalizer(0, sessionId)
+                // BassBoost opsional per perangkat: kegagalannya tidak boleh
+                // menggagalkan equalizer utama.
+                bassBoost = runCatching { BassBoost(0, sessionId) }.getOrNull()
                 equalizerSessionId = sessionId
             }
             val eq = equalizer ?: return
-            val targetsHz = intArrayOf(60, 230, 910, 3600, 14000)
+            // Petakan 5 titik UI (60/230/910/3600/14000 Hz) ke SEMUA band
+            // perangkat dengan interpolasi log-frekuensi. Perangkat 5 band
+            // standar menerima level persis seperti setelan; perangkat dengan
+            // band lebih banyak tidak lagi menyisakan band di tengah pada 0 dB
+            // (yang dulu membuat kurva terasa lebih lemah dari setelannya).
+            val targetsHz = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
             val bandRange = eq.bandLevelRange
-            for (i in targetsHz.indices) {
-                var bestBand: Short = 0
-                var bestDiff = Int.MAX_VALUE
-                for (band in 0 until eq.numberOfBands) {
-                    val freqHz = eq.getCenterFreq(band.toShort()) / 1000
-                    val diff = kotlin.math.abs(freqHz - targetsHz[i])
-                    if (diff < bestDiff) { bestDiff = diff; bestBand = band.toShort() }
+            for (band in 0 until eq.numberOfBands) {
+                val freqHz = (eq.getCenterFreq(band.toShort()) / 1000).toDouble()
+                    .coerceAtLeast(1.0)
+                val levelMb = when {
+                    freqHz <= targetsHz.first() -> eqBandLevelsMb.first().toDouble()
+                    freqHz >= targetsHz.last() -> eqBandLevelsMb.last().toDouble()
+                    else -> {
+                        var upper = 1
+                        while (upper < targetsHz.lastIndex && freqHz > targetsHz[upper]) upper++
+                        val lower = upper - 1
+                        val fraction = (kotlin.math.ln(freqHz) - kotlin.math.ln(targetsHz[lower])) /
+                            (kotlin.math.ln(targetsHz[upper]) - kotlin.math.ln(targetsHz[lower]))
+                        eqBandLevelsMb[lower] +
+                            (eqBandLevelsMb[upper] - eqBandLevelsMb[lower]) * fraction
+                    }
                 }
-                val level = eqBandLevelsMb[i].coerceIn(bandRange[0].toInt(), bandRange[1].toInt())
-                eq.setBandLevel(bestBand, level.toShort())
+                val level = levelMb.toInt()
+                    .coerceIn(bandRange[0].toInt(), bandRange[1].toInt())
+                eq.setBandLevel(band.toShort(), level.toShort())
             }
             eq.enabled = eqEnabled
+            runCatching {
+                val bass = bassBoost ?: return@runCatching
+                if (bass.strengthSupported) {
+                    val strength = bassBoostStrength()
+                    bass.setStrength(strength)
+                    bass.enabled = eqEnabled && strength > 0
+                } else {
+                    bass.enabled = false
+                }
+            }
         }
     }
 
