@@ -1,5 +1,17 @@
 ## Catatan Rilis
 
+### v1.6.0-beta.1 (Build 172)
+
+- **Logo di Notifikasi:** Notifikasi siaga dan selesai kini menampilkan logo Keepbox sebagai ikon besar, sehingga di perangkat yang menampilkan ikon aplikasi pada notifikasi tidak lagi muncul ikon awan lama.
+- **Folder Berbentuk Album:** Halaman Folder di Koleksi kini berbentuk kotak-kotak dengan sampul besar, nama folder, dan jumlah isi di bawahnya. Sampul mengikuti item teratas yang memiliki sampul dan dapat diganti manual melalui menu folder.
+- **Donasi USDT BEP20:** Label alamat donasi USDT diperbarui menjadi jaringan BEP20, alamatnya tetap sama.
+- **Chip Koleksi Tidak Terpotong:** Chip status dan tombol lihat/putar pada kartu Koleksi mode daftar kini menyesuaikan lebar kartu dan tidak lagi terpotong di tepi kanan.
+- **Equalizer Musik:** Pengaturan baru Equalizer Musik di Pengaturan, berisi saklar aktif, preset, dan lima band frekuensi. Pemutar musik tidak berubah tampilannya.
+- **Bahasa Indonesia & Inggris:** Pilihan bahasa aplikasi di Pengaturan, tampilan utama diterjemahkan dan langsung berubah tanpa kehilangan data.
+- **Bahasa Terjemahan Lirik:** Target bahasa terjemahan lirik dapat dipilih di Pengaturan dari banyak bahasa, termasuk opsi Mati untuk menyembunyikan tombol Terjemahkan.
+- **Terjemahan Lirik:** Tombol Terjemahkan pada panel lirik menampilkan terjemahan di bawah baris asli. Terjemahan diambil dari internet dan hanya disimpan di cache, sapuan lirik per kata tetap berjalan seperti sebelumnya.
+
+
 ### v1.5.3 (Build 171)
 
 - **Logo di Notifikasi:** Ikon notifikasi siaga dan selesai kini memakai huruf K logo Keepbox, menggantikan ikon lama, agar selaras dengan ikon aplikasi baru. Data dan pengaturan tetap utuh setelah update.
