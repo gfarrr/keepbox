@@ -186,8 +186,18 @@ private val TileBottomScrimBrush = Brush.verticalGradient(
     colors = listOf(Color.Transparent, Color(0xCC040A14))
 )
 private val BadgeDarkBgColor = Color(0xD907101F)
-private val MoreButtonBgColor = Color(0x88040A14)
+// Tombol titik 3 (dan overlay Play): kaca gelap tembus pandang, bukan lingkaran
+// hitam pekat. Alpha ~0.40 + border putih tipis supaya ikon putih tetap terlihat
+// di sampul terang maupun gelap, tapi sampul di bawahnya masih tembus.
+private val MoreButtonBgColor = Color(0x66040A14)
+private val MoreButtonBorderColor = Color.White.copy(alpha = 0.35f)
 private val CloudBadgeBgColor = Color(0xCC061326)
+
+/** Latar kaca bersama untuk tombol titik 3 grid/folder/list dan overlay Play. */
+private fun Modifier.moreButtonGlass(): Modifier = this
+    .clip(CircleShape)
+    .background(MoreButtonBgColor)
+    .border(1.dp, MoreButtonBorderColor, CircleShape)
 
 private val localVideoThumbSemaphore = Semaphore(1)
 private val localCoverExtractSemaphore = Semaphore(1)
@@ -384,6 +394,50 @@ internal data class CollectionScreenSnapshot(
     val visibleItems: List<BackupItemEntity> = emptyList()
 )
 
+/**
+ * Snapshot beserta input persis yang dipakai membangunnya.
+ *
+ * Dulu status "sedang menyiapkan" hanya boolean sekali pakai: setelah snapshot
+ * pertama (sering kosong/kecil, katalog belum datang) selesai, boolean itu mati
+ * selamanya. Saat daftar besar tiba, snapshot lama yang kosong tetap tampil
+ * selama build async di Dispatchers.Default berjalan, sehingga Koleksi
+ * menampilkan empty-state "Belum Ada File..." + header 0 item padahal chip
+ * status sudah menunjukkan ribuan item. Dengan mencatat input pembangunnya,
+ * UI bisa tahu snapshot sedang basi untuk input saat ini dan menampilkan
+ * loading, bukan empty-state.
+ *
+ * Referensi disimpan apa adanya (bukan salinan): perbandingan identitas (===)
+ * adalah jalur cepat tiap recomposition; kesetaraan isi (==) hanya dicek bila
+ * identitas berbeda, mis. ganti tab yang menghasilkan daftar baru berisi sama
+ * (LaunchedEffect tidak jalan ulang untuk key yang setara, jadi snapshot lama
+ * memang masih valid dan tidak boleh dianggap basi selamanya).
+ */
+private class BuiltCollectionSnapshot(
+    val snapshot: CollectionScreenSnapshot,
+    val items: List<BackupItemEntity>?,
+    val missingLocalItemIds: Set<String>?,
+    val selectedStatusFilter: CollectionStatusFilter?,
+    val isGridView: Boolean?,
+    val languageCode: String?
+) {
+    fun isStaleFor(
+        items: List<BackupItemEntity>,
+        missingLocalItemIds: Set<String>,
+        selectedStatusFilter: CollectionStatusFilter,
+        isGridView: Boolean,
+        languageCode: String
+    ): Boolean {
+        if (this.selectedStatusFilter != selectedStatusFilter) return true
+        if (this.isGridView != isGridView) return true
+        if (this.languageCode != languageCode) return true
+        if (this.items !== items && this.items != items) return true
+        if (this.missingLocalItemIds !== missingLocalItemIds &&
+            this.missingLocalItemIds != missingLocalItemIds
+        ) return true
+        return false
+    }
+}
+
 internal fun buildCollectionSnapshot(
     items: List<BackupItemEntity>,
     missingLocalItemIds: Set<String>,
@@ -509,6 +563,7 @@ internal fun buildCollectionSnapshot(
 @Composable
 fun CollectionScreen(
     items: List<BackupItemEntity>,
+    isCatalogLoaded: Boolean = true,
     missingLocalItemIds: Set<String> = emptySet(),
     selectedTab: CollectionTab,
     searchQuery: String,
@@ -580,33 +635,84 @@ fun CollectionScreen(
     var isGridView by remember { mutableStateOf(true) }
     var selectedStatusFilter by remember { mutableStateOf(CollectionStatusFilter.ALL) }
 
-    var isPreparingInitialSnapshot by remember { mutableStateOf(items.size > 15) }
-    var snapshot by remember {
+    val languageCode = com.example.ui.AppLanguageState.code
+    var builtSnapshot by remember {
         mutableStateOf(
             if (items.size <= 15) {
-                buildCollectionSnapshot(items, missingLocalItemIds, selectedStatusFilter, isGridView)
+                BuiltCollectionSnapshot(
+                    snapshot = buildCollectionSnapshot(items, missingLocalItemIds, selectedStatusFilter, isGridView),
+                    items = items,
+                    missingLocalItemIds = missingLocalItemIds,
+                    selectedStatusFilter = selectedStatusFilter,
+                    isGridView = isGridView,
+                    languageCode = languageCode
+                )
             } else {
-                CollectionScreenSnapshot()
+                // Belum dibangun untuk input apa pun: basi sampai effect selesai.
+                BuiltCollectionSnapshot(
+                    snapshot = CollectionScreenSnapshot(),
+                    items = null,
+                    missingLocalItemIds = null,
+                    selectedStatusFilter = null,
+                    isGridView = null,
+                    languageCode = null
+                )
             }
         )
     }
 
-    LaunchedEffect(items, missingLocalItemIds, selectedStatusFilter, isGridView, com.example.ui.AppLanguageState.code) {
-        snapshot = if (items.size <= 15) {
+    LaunchedEffect(items, missingLocalItemIds, selectedStatusFilter, isGridView, languageCode) {
+        val built = if (items.size <= 15) {
             buildCollectionSnapshot(items, missingLocalItemIds, selectedStatusFilter, isGridView)
         } else {
             withContext(Dispatchers.Default) {
                 buildCollectionSnapshot(items, missingLocalItemIds, selectedStatusFilter, isGridView)
             }
         }
-        isPreparingInitialSnapshot = false
+        // Satu penulisan state: snapshot + input pembangunnya selalu sepasang.
+        // Bila input berubah di tengah build, effect lama dibatalkan dan
+        // penulisan ini tidak terjadi, jadi snapshot basi tidak pernah
+        // ditandai sebagai snapshot untuk input terbaru.
+        builtSnapshot = BuiltCollectionSnapshot(
+            snapshot = built,
+            items = items,
+            missingLocalItemIds = missingLocalItemIds,
+            selectedStatusFilter = selectedStatusFilter,
+            isGridView = isGridView,
+            languageCode = languageCode
+        )
     }
 
+    val snapshot = builtSnapshot.snapshot
+    // Basi = snapshot yang tampil belum dibangun dari input saat ini (daftar
+    // besar baru tiba / ganti tab / pencarian / filter / grid / bahasa) dan
+    // build-nya masih berjalan. Selama basi, baris kosong berarti "memuat",
+    // bukan "tidak ada file".
+    // Di-cache: daftar baru yang isinya sama tidak memicu LaunchedEffect,
+    // jadi tanpa remember equality O(n) berulang tiap recomposition.
+    val isSnapshotStale = remember(
+        builtSnapshot, items, missingLocalItemIds,
+        selectedStatusFilter, isGridView, languageCode
+    ) {
+        builtSnapshot.isStaleFor(
+            items, missingLocalItemIds, selectedStatusFilter, isGridView, languageCode
+        )
+    }
     val backedUpCount = snapshot.backedUpCount
     val cloudOnlyCount = snapshot.cloudOnlyCount
     val inProgressCount = snapshot.inProgressCount
     val notBackedUpCount = snapshot.notBackedUpCount
     val flattenedRows = snapshot.rows
+    // Header jangan mengklaim 0 (atau jumlah tab lama) selama build berjalan:
+    // items dari ViewModel sudah terfilter tab/pencarian/folder/Love, jadi
+    // untuk filter status Semua jumlah tampil persis items.size. Untuk filter
+    // status lain jumlah subsetnya belum diketahui sampai build selesai,
+    // jadi pertahankan angka snapshot sebelumnya daripada mengarang.
+    val headerDisplayedCount = if (isSnapshotStale && selectedStatusFilter == CollectionStatusFilter.ALL) {
+        items.size
+    } else {
+        snapshot.displayedCount
+    }
 
     val listState = rememberLazyListState()
 
@@ -748,10 +854,10 @@ fun CollectionScreen(
                         text = when {
                             isFolderListVisible -> tr("${folders.size} folder • Album & playlist buatanmu", "${folders.size} folders • Your albums & playlists")
                             selectedTab == CollectionTab.FOLDER && openFolder != null ->
-                                tr("${snapshot.displayedCount} item di folder ${openFolder.name}", "${snapshot.displayedCount} items in folder ${openFolder.name}")
+                                tr("${headerDisplayedCount} item di folder ${openFolder.name}", "${headerDisplayedCount} items in folder ${openFolder.name}")
                             selectedTab == CollectionTab.LOVE ->
-                                tr("${snapshot.displayedCount} item bertanda Love", "${snapshot.displayedCount} Love-marked items")
-                            else -> tr("${snapshot.displayedCount} item • Ketuk untuk lihat langsung", "${snapshot.displayedCount} items • Tap to view instantly")
+                                tr("${headerDisplayedCount} item bertanda Love", "${headerDisplayedCount} Love-marked items")
+                            else -> tr("${headerDisplayedCount} item • Ketuk untuk lihat langsung", "${headerDisplayedCount} items • Tap to view instantly")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = glass.textSecondary,
@@ -951,7 +1057,7 @@ fun CollectionScreen(
                 testTag = "filter_status_all"
             )
             StatusFilterChip(
-                label = tr("Sudah Backup ($backedUpCount)", "Backed Up ($backedUpCount)"),
+                label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Sudah Backup (…)", "Backed Up (…)") else tr("Sudah Backup ($backedUpCount)", "Backed Up ($backedUpCount)"),
                 icon = Icons.Default.CheckCircle,
                 accentColor = glass.statusSuccess,
                 selected = selectedStatusFilter == CollectionStatusFilter.BACKED_UP,
@@ -965,7 +1071,7 @@ fun CollectionScreen(
                 testTag = "filter_status_backed_up"
             )
             StatusFilterChip(
-                label = tr("Hanya Cloud ($cloudOnlyCount)", "Cloud Only ($cloudOnlyCount)"),
+                label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Hanya Cloud (…)", "Cloud Only (…)") else tr("Hanya Cloud ($cloudOnlyCount)", "Cloud Only ($cloudOnlyCount)"),
                 icon = Icons.Default.CloudDone,
                 accentColor = glass.badgeCloudOnly,
                 selected = selectedStatusFilter == CollectionStatusFilter.CLOUD_ONLY,
@@ -979,7 +1085,7 @@ fun CollectionScreen(
                 testTag = "filter_status_cloud_only"
             )
             StatusFilterChip(
-                label = tr("Proses ($inProgressCount)", "In Progress ($inProgressCount)"),
+                label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Proses (…)", "In Progress (…)") else tr("Proses ($inProgressCount)", "In Progress ($inProgressCount)"),
                 icon = Icons.Default.Schedule,
                 accentColor = glass.statusWarning,
                 selected = selectedStatusFilter == CollectionStatusFilter.IN_PROGRESS,
@@ -993,7 +1099,7 @@ fun CollectionScreen(
                 testTag = "filter_status_in_progress"
             )
             StatusFilterChip(
-                label = tr("Belum Backup ($notBackedUpCount)", "Not Backed Up ($notBackedUpCount)"),
+                label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Belum Backup (…)", "Not Backed Up (…)") else tr("Belum Backup ($notBackedUpCount)", "Not Backed Up ($notBackedUpCount)"),
                 icon = Icons.Default.CloudUpload,
                 accentColor = glass.badgeInfo,
                 selected = selectedStatusFilter == CollectionStatusFilter.NOT_BACKED_UP,
@@ -1010,7 +1116,7 @@ fun CollectionScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (isFolderListVisible) {
+        if (isFolderListVisible && isCatalogLoaded) {
             CollectionFolderList(
                 folders = folders,
                 folderMemberships = folderMemberships,
@@ -1030,14 +1136,30 @@ fun CollectionScreen(
                 },
                 onDeleteFolderClick = { folder -> folderPendingDelete = folder }
             )
-        } else if (flattenedRows.isEmpty() && isPreparingInitialSnapshot && items.isNotEmpty()) {
+        } else if ((flattenedRows.isEmpty() && (isSnapshotStale || !isCatalogLoaded)) || (isFolderListVisible && !isCatalogLoaded)) {
+            // Snapshot untuk input saat ini belum selesai dibangun (daftar
+            // besar baru tiba, ganti tab/pencarian/filter/grid/bahasa):
+            // baris kosong di sini berarti memuat, bukan koleksi kosong.
+            // Empty-state di bawah hanya tampil bila snapshot sudah dibangun
+            // untuk input saat ini dan hasilnya memang kosong/terfilter habis.
+            // Bila baris lama masih ada (ganti tab antar daftar besar), baris
+            // lama tetap ditampilkan sampai build selesai, tanpa kedip spinner.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = bottomContentPadding),
+                    .padding(bottom = bottomContentPadding)
+                    .testTag("collection_loading"),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = glass.accentCyan)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = glass.accentCyan)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = tr("Memuat koleksi...", "Loading collection..."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = glass.textSecondary
+                    )
+                }
             }
         } else if (flattenedRows.isEmpty()) {
             // Empty State
@@ -2029,8 +2151,7 @@ private fun GalleryGridTile(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MoreButtonBgColor),
+                    .moreButtonGlass(),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -2077,8 +2198,7 @@ private fun GalleryGridTile(
                             onClick = { optionsMenuExpanded = true },
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(MoreButtonBgColor)
+                                .moreButtonGlass()
                                 .testTag("btn_more_${item.id}")
                         ) {
                             Icon(
@@ -2285,8 +2405,7 @@ private fun CollectionItemCard(
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
-                                .clip(CircleShape)
-                                .background(MoreButtonBgColor),
+                                .moreButtonGlass(),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -2384,17 +2503,23 @@ private fun CollectionItemCard(
 
                 Spacer(modifier = Modifier.width(4.dp))
 
-                // Tombol titik 3 (MoreVert) untuk opsi pengunduhan, backup sekarang, buka aplikasi pihak ke-3, rincian, dan hapus file
+                // Tombol titik 3 (MoreVert) untuk opsi pengunduhan, backup sekarang, buka aplikasi pihak ke-3, rincian, dan hapus file.
+                // Kaca yang sama dengan grid/folder supaya konsisten; ukuran 40dp
+                // tetap rapi di kartu list (sebelumnya ikon polos tanpa latar).
                 if (!isMultiSelectMode) {
                     Box {
                         IconButton(
                             onClick = { optionsMenuExpanded = true },
-                            modifier = Modifier.testTag("btn_more_${item.id}")
+                            modifier = Modifier
+                                .size(40.dp)
+                                .moreButtonGlass()
+                                .testTag("btn_more_${item.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = tr("Opsi Koleksi & Pengunduhan", "Collection & Download Options"),
-                                tint = glass.textPrimary
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
@@ -2853,14 +2978,18 @@ private fun CollectionFolderList(
                         Icon(Icons.Default.Folder, contentDescription = null,
                             tint = glass.accentCyan, modifier = Modifier.size(56.dp))
                     }
-                    Box(Modifier.align(Alignment.TopEnd)) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier.testTag("btn_folder_menu_${folder.id}")
+                            modifier = Modifier
+                                .size(40.dp)
+                                .moreButtonGlass()
+                                .testTag("btn_folder_menu_${folder.id}")
                         ) {
                             Icon(Icons.Default.MoreVert,
                                 contentDescription = tr("Opsi Folder ${folder.name}", "Options for Folder ${folder.name}"),
-                                tint = Color.White)
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(

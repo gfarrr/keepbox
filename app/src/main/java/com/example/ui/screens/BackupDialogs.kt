@@ -126,6 +126,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -133,6 +134,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -151,6 +153,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -3144,11 +3147,157 @@ internal fun computeLineWipeProgressExact(
 }
 
 /**
+ * Snapshot satu baris visual hasil layout teks untuk sapuan karaoke.
+ * [weight] = jumlah karakter terlihat di baris itu (tanpa spasi ekor hasil
+ * wrap), dipakai membagi progres sapuan antarbaris secara berurutan.
+ */
+private data class SweepTextLine(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+    val weight: Float
+)
+
+private fun TextLayoutResult.toSweepTextLines(): List<SweepTextLine> =
+    List(lineCount) { lineIndex ->
+        val visibleStart = getLineStart(lineIndex)
+        val visibleEnd = getLineEnd(lineIndex, visibleEnd = true)
+        SweepTextLine(
+            left = getLineLeft(lineIndex),
+            right = getLineRight(lineIndex),
+            top = getLineTop(lineIndex),
+            bottom = getLineBottom(lineIndex),
+            weight = (visibleEnd - visibleStart).coerceAtLeast(0).toFloat()
+        )
+    }
+
+/**
+ * State layout untuk sapuan. Sengaja TIDAK dibaca di fase komposisi — hanya
+ * ditulis dari onTextLayout (berubah saat teks/ukuran berubah saja) dan
+ * dibaca di dalam drawWithContent, jadi perubahan layout hanya menginvalidasi
+ * draw, bukan rekomposisi. Nilai list yang sama persis juga tidak
+ * menginvalidasi apa pun (structural equality policy bawaan mutableStateOf).
+ */
+@Composable
+private fun rememberSweepTextLinesState() =
+    remember { mutableStateOf<List<SweepTextLine>?>(null) }
+
+/**
+ * Sapu mask teks yang sudah digambar (drawContent) dengan warna aktif ->
+ * upcoming secara BERURUTAN mengikuti urutan baca.
+ *
+ * Satu baris / layout belum diketahui: persis perilaku lama, satu brush
+ * horizontal selebar Text.
+ *
+ * Banyak baris (wrap): progres [progress] dipetakan ke total bobot karakter
+ * semua baris; tiap baris dapat progres lokal
+ * clamp((progress * totalWeight - weightBeforeLine) / lineWeight), jadi
+ * baris ke-2 baru mulai tersapu setelah baris ke-1 selesai — bukan paralel
+ * kiri-ke-kanan di semua baris sekaligus. Tiap baris dicat SrcIn hanya pada
+ * pita vertikalnya sendiri (batas antarbaris di tengah celah top/bottom,
+ * baris pertama mulai di 0 dan terakhir sampai dasar Text, jadi tidak ada
+ * celah/tumpang tindih yang menyisakan mask putih), selebar penuh Text agar
+ * overhang glyph horizontal tetap kena warna; brush-nya sendiri digeser ke
+ * left/right baris itu. Feather di ujung baris menyambung ke awal baris
+ * berikutnya karena progres lokal baris berikutnya mulai > 0 tepat saat
+ * baris sebelumnya mendekati 1.
+ *
+ * Asumsi LTR (textAlign Start): urutan baris tetap benar untuk RTL, tapi
+ * arah sapuan di dalam baris tetap kiri-ke-kanan seperti perilaku lama.
+ */
+private fun DrawScope.drawSequentialKaraokeSweep(
+    lines: List<SweepTextLine>?,
+    progress: Float,
+    activeColor: Color,
+    upcomingColor: Color
+) {
+    val p = progress.coerceIn(0f, 1f)
+    when {
+        p <= 0f -> {
+            drawRect(color = upcomingColor, blendMode = BlendMode.SrcIn)
+            return
+        }
+        p >= 1f -> {
+            drawRect(color = activeColor, blendMode = BlendMode.SrcIn)
+            return
+        }
+    }
+    val totalWeight = lines?.sumOf { it.weight.toDouble() }?.toFloat() ?: 0f
+    if (lines == null || lines.size <= 1 || totalWeight <= 0f) {
+        drawRect(
+            brush = buildKaraokeSweepBrush(
+                wipeProgress = p,
+                tokenWidthPx = size.width,
+                activeColor = activeColor,
+                upcomingColor = upcomingColor
+            ),
+            blendMode = BlendMode.SrcIn
+        )
+        return
+    }
+    val sweptWeight = p * totalWeight
+    var weightBeforeLine = 0f
+    lines.forEachIndexed { index, line ->
+        val localProgress = if (line.weight > 0f) {
+            ((sweptWeight - weightBeforeLine) / line.weight).coerceIn(0f, 1f)
+        } else if (sweptWeight >= weightBeforeLine) {
+            1f
+        } else {
+            0f
+        }
+        weightBeforeLine += line.weight
+
+        val bandTop = if (index == 0) {
+            0f
+        } else {
+            ((lines[index - 1].bottom + line.top) / 2f).coerceIn(0f, size.height)
+        }
+        val bandBottom = if (index == lines.lastIndex) {
+            size.height
+        } else {
+            ((line.bottom + lines[index + 1].top) / 2f).coerceIn(bandTop, size.height)
+        }
+        if (bandBottom <= bandTop) return@forEachIndexed
+        val bandTopLeft = Offset(0f, bandTop)
+        val bandSize = Size(size.width, bandBottom - bandTop)
+        val lineWidthPx = (line.right - line.left).coerceAtLeast(0f)
+        when {
+            localProgress <= 0f || lineWidthPx <= 0f -> drawRect(
+                color = if (localProgress >= 1f) activeColor else upcomingColor,
+                topLeft = bandTopLeft,
+                size = bandSize,
+                blendMode = BlendMode.SrcIn
+            )
+            localProgress >= 1f -> drawRect(
+                color = activeColor,
+                topLeft = bandTopLeft,
+                size = bandSize,
+                blendMode = BlendMode.SrcIn
+            )
+            else -> drawRect(
+                brush = buildKaraokeSweepBrush(
+                    wipeProgress = localProgress,
+                    tokenWidthPx = lineWidthPx,
+                    activeColor = activeColor,
+                    upcomingColor = upcomingColor,
+                    startXOffsetPx = line.left
+                ),
+                topLeft = bandTopLeft,
+                size = bandSize,
+                blendMode = BlendMode.SrcIn
+            )
+        }
+    }
+}
+
+/**
  * Baris terjemahan dengan sapuan warna yang sama seperti ElrcSyllableToken:
  * teks dirender 1x sebagai mask putih, warna disapu di fase draw saja
  * (Offscreen + SrcIn + buildKaraokeSweepBrush). Posisi eksak dibaca di dalam
  * drawWithContent, jadi tidak ada rekomposisi per frame — hanya invalidasi
- * draw baris aktif ini, sama seperti token aslinya.
+ * draw baris aktif ini, sama seperti token aslinya. Terjemahan yang wrap
+ * jadi 2+ baris disapu berurutan per baris (drawSequentialKaraokeSweep).
  */
 @Composable
 private fun SweptTranslationText(
@@ -3167,33 +3316,27 @@ private fun SweptTranslationText(
     val baseMaskStyle = remember(textStyle) {
         textStyle.copy(color = Color.White)
     }
+    val sweepLinesState = rememberSweepTextLinesState()
     Text(
         text = text,
         style = baseMaskStyle,
         textAlign = TextAlign.Start,
+        onTextLayout = { sweepLinesState.value = it.toSweepTextLines() },
         modifier = modifier
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
             }
             .drawWithContent {
                 drawContent()
-                val p = computeLineWipeProgressExact(
-                    tokens = resolvedTokens,
-                    exactPosMs = exactPosMsProvider()
+                drawSequentialKaraokeSweep(
+                    lines = sweepLinesState.value,
+                    progress = computeLineWipeProgressExact(
+                        tokens = resolvedTokens,
+                        exactPosMs = exactPosMsProvider()
+                    ),
+                    activeColor = activeColor,
+                    upcomingColor = upcomingColor
                 )
-                when {
-                    p <= 0f -> drawRect(color = upcomingColor, blendMode = BlendMode.SrcIn)
-                    p >= 1f -> drawRect(color = activeColor, blendMode = BlendMode.SrcIn)
-                    else -> drawRect(
-                        brush = buildKaraokeSweepBrush(
-                            wipeProgress = p,
-                            tokenWidthPx = size.width,
-                            activeColor = activeColor,
-                            upcomingColor = upcomingColor
-                        ),
-                        blendMode = BlendMode.SrcIn
-                    )
-                }
             }
     )
 }
@@ -3255,7 +3398,11 @@ internal fun buildKaraokeSweepBrush(
     wipeProgress: Float,
     tokenWidthPx: Float,
     activeColor: Color,
-    upcomingColor: Color
+    upcomingColor: Color,
+    // Geser titik awal sapuan (mis. left baris visual hasil wrap yang tidak
+    // mulai di x=0); 0 = perilaku lama. Cabang tokenWidthPx <= 0 di bawah
+    // memakai stop fraksional selebar rect, jadi offset tidak berlaku di sana.
+    startXOffsetPx: Float = 0f
 ): Brush {
     val p = wipeProgress.coerceIn(0f, 1f)
     if (p <= 0f) return Brush.horizontalGradient(listOf(upcomingColor, upcomingColor))
@@ -3271,7 +3418,7 @@ internal fun buildKaraokeSweepBrush(
         return Brush.horizontalGradient(*stops.toTypedArray())
     }
     val featherPx = (tokenWidthPx * 0.34f).coerceIn(16f, 44f)
-    val gradStart = -featherPx + p * (tokenWidthPx + featherPx)
+    val gradStart = startXOffsetPx - featherPx + p * (tokenWidthPx + featherPx)
     val gradEnd = gradStart + featherPx
     return Brush.horizontalGradient(
         0.00f to activeColor,
@@ -3296,37 +3443,33 @@ private fun ElrcSyllableToken(
     val baseMaskStyle = remember(baseTextStyle) {
         baseTextStyle.copy(color = Color.White)
     }
+    val sweepLinesState = rememberSweepTextLinesState()
     // Render teks 1x saja dengan mask putih; sapuan warna diproses penuh di GPU drawWithContent (Offscreen + SrcIn)
     // tanpa rekomposisi atau pembuatan ulang TextStyle/Paragraph setiap frame!
+    // Token panjang (>24 char) yang wrap jadi 2+ baris disapu berurutan per
+    // baris visual, sama seperti terjemahan; token 1 baris persis seperti lama.
     Text(
         text = token.text,
         softWrap = allowMultiLineWrap,
         maxLines = if (allowMultiLineWrap) Int.MAX_VALUE else 1,
         style = baseMaskStyle,
+        onTextLayout = { sweepLinesState.value = it.toSweepTextLines() },
         modifier = Modifier
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
             }
             .drawWithContent {
                 drawContent()
-                val p = computeSyllableWipeProgressExact(
-                    startMs = token.startMs,
-                    endMs = token.endMs,
-                    exactPosMs = exactPosMsProvider()
+                drawSequentialKaraokeSweep(
+                    lines = sweepLinesState.value,
+                    progress = computeSyllableWipeProgressExact(
+                        startMs = token.startMs,
+                        endMs = token.endMs,
+                        exactPosMs = exactPosMsProvider()
+                    ),
+                    activeColor = activeColor,
+                    upcomingColor = upcomingColor
                 )
-                when {
-                    p <= 0f -> drawRect(color = upcomingColor, blendMode = BlendMode.SrcIn)
-                    p >= 1f -> drawRect(color = activeColor, blendMode = BlendMode.SrcIn)
-                    else -> {
-                        val sweepBrush = buildKaraokeSweepBrush(
-                            wipeProgress = p,
-                            tokenWidthPx = size.width,
-                            activeColor = activeColor,
-                            upcomingColor = upcomingColor
-                        )
-                        drawRect(brush = sweepBrush, blendMode = BlendMode.SrcIn)
-                    }
-                }
             }
             .testTag("elrc_syllable_token_${token.segmentIndex}")
     )
