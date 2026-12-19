@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.1 (Build 176)
+
+- **Tampilan Frosted Glass:** Seluruh permukaan aplikasi kini memakai material kaca buram yang sama: kartu, chip, menu, dialog, panel Pengaturan, kontrol pemutar, mini player, dan navigasi bawah terasa tembus pandang dengan highlight tepi atas dan bayangan lembut. Tata letak, urutan menu, dan fungsi tidak berubah.
+- **Bar Bawah Melayang:** Mini player dan navigasi bawah kini berbentuk pill kaca melayang, dan konten halaman berjalan di belakangnya. Item terakhir tetap dapat dijangkau dengan menggulir sampai bawah.
+- **Ringan di Perangkat Lama:** Efek kaca dibuat tanpa blur realtime dan tanpa pustaka tambahan, sehingga tetap ringan di perangkat Android lama. Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.6.0 (Build 175)
 
 - **Logo di Notifikasi:** Notifikasi siaga dan selesai kini menampilkan logo Keepbox sebagai ikon besar, sehingga di perangkat yang menampilkan ikon aplikasi pada notifikasi tidak lagi muncul ikon awan lama.
