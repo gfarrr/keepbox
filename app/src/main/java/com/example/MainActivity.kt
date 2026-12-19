@@ -21,6 +21,8 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -923,6 +925,7 @@ private fun AppModalsHost(
     val selectedDetailItem by viewModel.selectedDetailItem.collectAsStateWithLifecycle()
     val selectedDetailParts by viewModel.selectedDetailParts.collectAsStateWithLifecycle()
     val inAppMediaPreview by viewModel.inAppMediaPreview.collectAsStateWithLifecycle()
+    val musicPlayerOpenedFromMini by viewModel.musicPlayerOpenedFromMiniPlayer.collectAsStateWithLifecycle()
     val itemPendingDelete by viewModel.itemPendingDelete.collectAsStateWithLifecycle()
     val itemsPendingBatchDelete by viewModel.itemsPendingBatchDelete.collectAsStateWithLifecycle()
 
@@ -942,8 +945,20 @@ private fun AppModalsHost(
     }
     AnimatedVisibility(
         visible = audioPreview != null,
-        enter = fadeIn(animationSpec = tween(durationMillis = 220)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 280))
+        // Dari mini player: fade lembut, sampul terbang shared element.
+        // Dari Koleksi: pemutar naik sebagai lembar pekat dari bawah,
+        // tanpa fade tembus pandang ke halaman di belakang saat lagu
+        // baru, sampul, dan lirik sedang dimuat bersamaan.
+        enter = if (musicPlayerOpenedFromMini) {
+            fadeIn(animationSpec = tween(durationMillis = 220))
+        } else {
+            slideInVertically(animationSpec = tween(durationMillis = 280)) { fullHeight -> fullHeight }
+        },
+        exit = if (musicPlayerOpenedFromMini) {
+            fadeOut(animationSpec = tween(durationMillis = 280))
+        } else {
+            slideOutVertically(animationSpec = tween(durationMillis = 260)) { fullHeight -> fullHeight }
+        }
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
@@ -953,7 +968,8 @@ private fun AppModalsHost(
                 missingLocalItemIds = missingLocalItemIds,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = this,
-                audioOverlay = true
+                audioOverlay = true,
+                openedFromMiniPlayer = musicPlayerOpenedFromMini
             )
         }
     }
@@ -1030,7 +1046,8 @@ private fun InAppMediaPreviewHost(
     missingLocalItemIds: Set<String>,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope?,
-    audioOverlay: Boolean
+    audioOverlay: Boolean,
+    openedFromMiniPlayer: Boolean = true
 ) {
     val activePreview = inAppMediaPreview ?: return
     val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
@@ -1097,7 +1114,8 @@ private fun InAppMediaPreviewHost(
         onDismiss = viewModel::closeInAppMediaPreview,
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
-        audioOverlay = audioOverlay
+        audioOverlay = audioOverlay,
+        deferHeavyContent = audioOverlay && !openedFromMiniPlayer
     )
 }
 
