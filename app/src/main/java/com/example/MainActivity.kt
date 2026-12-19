@@ -15,6 +15,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -946,13 +947,14 @@ private fun AppModalsHost(
     AnimatedVisibility(
         visible = audioPreview != null,
         // Dari mini player: fade lembut, sampul terbang shared element.
-        // Dari Koleksi: pemutar naik sebagai lembar pekat dari bawah,
-        // tanpa fade tembus pandang ke halaman di belakang saat lagu
-        // baru, sampul, dan lirik sedang dimuat bersamaan.
+        // Dari Koleksi: latar pekat langsung menutup halaman belakang
+        // seketika (tanpa geseran satu layar penuh yang patah-patah di
+        // perangkat lama); isi pemutar memudar masuk sambil naik
+        // sedikit dari dalam dialog itu sendiri.
         enter = if (musicPlayerOpenedFromMini) {
             fadeIn(animationSpec = tween(durationMillis = 220))
         } else {
-            slideInVertically(animationSpec = tween(durationMillis = 280)) { fullHeight -> fullHeight }
+            EnterTransition.None
         },
         exit = if (musicPlayerOpenedFromMini) {
             fadeOut(animationSpec = tween(durationMillis = 280))
