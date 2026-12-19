@@ -146,6 +146,7 @@ import com.example.data.db.collectionBadgeState
 import com.example.data.db.effectiveGalleryTimestamp
 import com.example.ui.CollectionTab
 import com.example.ui.SortOption
+import com.example.ui.tr
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidHorizontalChipRow
@@ -397,7 +398,7 @@ internal fun buildCollectionSnapshot(
     var inProgress = 0
     var notBackedUp = 0
 
-    val locale = Locale.forLanguageTag("id-ID")
+    val locale = Locale.forLanguageTag(tr("id-ID", "en-US"))
     val dateGroupFormatter = SimpleDateFormat("EEEE, dd MMMM yyyy", locale)
     val timeFormatter = SimpleDateFormat("HH:mm", locale)
     val cal = Calendar.getInstance()
@@ -590,7 +591,7 @@ fun CollectionScreen(
         )
     }
 
-    LaunchedEffect(items, missingLocalItemIds, selectedStatusFilter, isGridView) {
+    LaunchedEffect(items, missingLocalItemIds, selectedStatusFilter, isGridView, com.example.ui.AppLanguageState.code) {
         snapshot = if (items.size <= 15) {
             buildCollectionSnapshot(items, missingLocalItemIds, selectedStatusFilter, isGridView)
         } else {
@@ -649,19 +650,19 @@ fun CollectionScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Batalkan Pilih Banyak File",
+                            contentDescription = tr("Batalkan Pilih Banyak File", "Cancel Multi-Select"),
                             tint = glass.textPrimary
                         )
                     }
                     Column(modifier = Modifier.padding(start = 4.dp)) {
                         Text(
-                            text = "${selectedItemIds.size} dipilih",
+                            text = tr("${selectedItemIds.size} dipilih", "${selectedItemIds.size} selected"),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = glass.accentCyan,
                             modifier = Modifier.testTag("text_selected_count")
                         )
                         Text(
-                            text = "Ketuk item untuk memilih atau batal",
+                            text = tr("Ketuk item untuk memilih atau batal", "Tap items to select or deselect"),
                             style = MaterialTheme.typography.labelSmall,
                             color = glass.textSecondary,
                             maxLines = 1,
@@ -696,7 +697,7 @@ fun CollectionScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.DoneAll,
-                            contentDescription = if (allVisibleSelected) "Batal Pilih Semua" else "Pilih Semua yang Tampil",
+                            contentDescription = if (allVisibleSelected) tr("Batal Pilih Semua", "Deselect All") else tr("Pilih Semua yang Tampil", "Select All Visible"),
                             tint = if (allVisibleSelected) glass.accentCyan else glass.textPrimary
                         )
                     }
@@ -713,13 +714,13 @@ fun CollectionScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.CreateNewFolder,
-                            contentDescription = "Masukkan ke Folder",
+                            contentDescription = tr("Masukkan ke Folder", "Add to Folder"),
                             tint = if (selectedItemIds.isNotEmpty()) glass.accentCyan else glass.textSecondary
                         )
                     }
 
                     LiquidGlassButton(
-                        text = if (selectedItemIds.isNotEmpty()) "Hapus (${selectedItemIds.size})" else "Hapus",
+                        text = if (selectedItemIds.isNotEmpty()) tr("Hapus (${selectedItemIds.size})", "Delete (${selectedItemIds.size})") else tr("Hapus", "Delete"),
                         icon = Icons.Default.Delete,
                         onClick = onBatchDeleteClick,
                         enabled = selectedItemIds.isNotEmpty(),
@@ -745,12 +746,12 @@ fun CollectionScreen(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = when {
-                            isFolderListVisible -> "${folders.size} folder • Album & playlist buatanmu"
+                            isFolderListVisible -> tr("${folders.size} folder • Album & playlist buatanmu", "${folders.size} folders • Your albums & playlists")
                             selectedTab == CollectionTab.FOLDER && openFolder != null ->
-                                "${snapshot.displayedCount} item di folder ${openFolder.name}"
+                                tr("${snapshot.displayedCount} item di folder ${openFolder.name}", "${snapshot.displayedCount} items in folder ${openFolder.name}")
                             selectedTab == CollectionTab.LOVE ->
-                                "${snapshot.displayedCount} item bertanda Love"
-                            else -> "${snapshot.displayedCount} item • Ketuk untuk lihat langsung"
+                                tr("${snapshot.displayedCount} item bertanda Love", "${snapshot.displayedCount} Love-marked items")
+                            else -> tr("${snapshot.displayedCount} item • Ketuk untuk lihat langsung", "${snapshot.displayedCount} items • Tap to view instantly")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = glass.textSecondary,
@@ -776,7 +777,7 @@ fun CollectionScreen(
                     ) {
                         Icon(
                             imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                            contentDescription = if (isGridView) "Tampilan Daftar" else "Tampilan Grid Galeri",
+                            contentDescription = if (isGridView) tr("Tampilan Daftar", "List View") else tr("Tampilan Grid Galeri", "Gallery Grid View"),
                             tint = glass.accentCyan
                         )
                     }
@@ -830,12 +831,12 @@ fun CollectionScreen(
                 )
             },
             leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = "Cari", tint = glass.accentCyan)
+                Icon(Icons.Default.Search, contentDescription = tr("Cari", "Search"), tint = glass.accentCyan)
             },
             trailingIcon = {
                 if (searchQuery.isNotBlank()) {
                     IconButton(onClick = { onSearchQueryChange("") }) {
-                        Icon(Icons.Default.Clear, contentDescription = "Hapus Pencarian", tint = glass.textSecondary)
+                        Icon(Icons.Default.Clear, contentDescription = tr("Hapus Pencarian", "Clear Search"), tint = glass.textSecondary)
                     }
                 }
             },
@@ -899,7 +900,7 @@ fun CollectionScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Kembali ke Daftar Folder",
+                        contentDescription = tr("Kembali ke Daftar Folder", "Back to Folder List"),
                         tint = glass.accentCyan
                     )
                 }
@@ -942,7 +943,7 @@ fun CollectionScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             StatusFilterChip(
-                label = "Semua (${items.size})",
+                label = tr("Semua (${items.size})", "All (${items.size})"),
                 icon = null,
                 accentColor = glass.accentCyan,
                 selected = selectedStatusFilter == CollectionStatusFilter.ALL,
@@ -950,7 +951,7 @@ fun CollectionScreen(
                 testTag = "filter_status_all"
             )
             StatusFilterChip(
-                label = "Sudah Backup ($backedUpCount)",
+                label = tr("Sudah Backup ($backedUpCount)", "Backed Up ($backedUpCount)"),
                 icon = Icons.Default.CheckCircle,
                 accentColor = glass.statusSuccess,
                 selected = selectedStatusFilter == CollectionStatusFilter.BACKED_UP,
@@ -964,7 +965,7 @@ fun CollectionScreen(
                 testTag = "filter_status_backed_up"
             )
             StatusFilterChip(
-                label = "Hanya Cloud ($cloudOnlyCount)",
+                label = tr("Hanya Cloud ($cloudOnlyCount)", "Cloud Only ($cloudOnlyCount)"),
                 icon = Icons.Default.CloudDone,
                 accentColor = glass.badgeCloudOnly,
                 selected = selectedStatusFilter == CollectionStatusFilter.CLOUD_ONLY,
@@ -978,7 +979,7 @@ fun CollectionScreen(
                 testTag = "filter_status_cloud_only"
             )
             StatusFilterChip(
-                label = "Proses ($inProgressCount)",
+                label = tr("Proses ($inProgressCount)", "In Progress ($inProgressCount)"),
                 icon = Icons.Default.Schedule,
                 accentColor = glass.statusWarning,
                 selected = selectedStatusFilter == CollectionStatusFilter.IN_PROGRESS,
@@ -992,7 +993,7 @@ fun CollectionScreen(
                 testTag = "filter_status_in_progress"
             )
             StatusFilterChip(
-                label = "Belum Backup ($notBackedUpCount)",
+                label = tr("Belum Backup ($notBackedUpCount)", "Not Backed Up ($notBackedUpCount)"),
                 icon = Icons.Default.CloudUpload,
                 accentColor = glass.badgeInfo,
                 selected = selectedStatusFilter == CollectionStatusFilter.NOT_BACKED_UP,
@@ -1063,12 +1064,12 @@ fun CollectionScreen(
                         Text(
                             text = when {
                                 searchQuery.isNotBlank() || selectedStatusFilter != CollectionStatusFilter.ALL ->
-                                    "Tidak Ada File yang Sesuai Filter"
+                                    tr("Tidak Ada File yang Sesuai Filter", "No Files Match the Filter")
                                 selectedTab == CollectionTab.LOVE ->
-                                    "Belum Ada File Bertanda Love"
+                                    tr("Belum Ada File Bertanda Love", "No Love-Marked Files Yet")
                                 selectedTab == CollectionTab.FOLDER && openFolder != null ->
-                                    "Folder ${openFolder.name} Masih Kosong"
-                                else -> "Belum Ada File di Kategori ${selectedTab.label}"
+                                    tr("Folder ${openFolder.name} Masih Kosong", "Folder ${openFolder.name} Is Still Empty")
+                                else -> tr("Belum Ada File di Kategori ${selectedTab.label}", "No Files in the ${selectedTab.label} Category Yet")
                             },
                             style = MaterialTheme.typography.titleLarge,
                             color = glass.textPrimary,
@@ -1078,11 +1079,11 @@ fun CollectionScreen(
                         Text(
                             text = when (selectedTab) {
                                 CollectionTab.LOVE ->
-                                    "Ketuk tombol love di dekat tombol tutup saat melihat foto, video, atau musik, dan file itu akan terkumpul di sini."
+                                    tr("Ketuk tombol love di dekat tombol tutup saat melihat foto, video, atau musik, dan file itu akan terkumpul di sini.", "Tap the love button near the close button while viewing a photo, video, or music, and that file will be collected here.")
                                 CollectionTab.FOLDER ->
-                                    "Gunakan Pilih Banyak File di Koleksi, lalu ketuk ikon folder di atas untuk memasukkan file ke folder ini. Satu file boleh masuk ke banyak folder."
+                                    tr("Gunakan Pilih Banyak File di Koleksi, lalu ketuk ikon folder di atas untuk memasukkan file ke folder ini. Satu file boleh masuk ke banyak folder.", "Use Select Multiple Files in Collection, then tap the folder icon above to add files to this folder. One file can be in many folders.")
                                 else ->
-                                    "Semua foto, video, dan file di perangkat akan tampil di sini dari terbaru hingga terlama lengkap dengan tanda status backup."
+                                    tr("Semua foto, video, dan file di perangkat akan tampil di sini dari terbaru hingga terlama lengkap dengan tanda status backup.", "All photos, videos, and files on the device will appear here from newest to oldest, complete with backup status badges.")
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = glass.textSecondary,
@@ -1090,7 +1091,7 @@ fun CollectionScreen(
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         LiquidGlassButton(
-                            text = "Pilih / Tambah File Perangkat",
+                            text = tr("Pilih / Tambah File Perangkat", "Select / Add Device Files"),
                             onClick = onPickFilesToBackup,
                             isPrimary = true
                         )
@@ -1143,7 +1144,7 @@ fun CollectionScreen(
                                             color = glass.accentCyan
                                         )
                                         Text(
-                                            text = "${row.count} item",
+                                            text = tr("${row.count} item", "${row.count} items"),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = glass.textSecondary
                                         )
@@ -1244,7 +1245,7 @@ fun CollectionScreen(
         // --- Dialog Love/Folder ---
         if (showAddSelectedToFolder) {
             CollectionFolderPickerDialog(
-                title = "Masukkan ${selectedItemIds.size} File ke Folder",
+                title = tr("Masukkan ${selectedItemIds.size} File ke Folder", "Add ${selectedItemIds.size} Files to Folder"),
                 folders = folders,
                 folderMemberships = folderMemberships,
                 onPickFolder = { folder ->
@@ -1261,7 +1262,7 @@ fun CollectionScreen(
 
         addToFolderForItem?.let { targetItem ->
             CollectionFolderPickerDialog(
-                title = "Masukkan ke Folder",
+                title = tr("Masukkan ke Folder", "Add to Folder"),
                 folders = folders,
                 folderMemberships = folderMemberships,
                 onPickFolder = { folder ->
@@ -1279,14 +1280,14 @@ fun CollectionScreen(
         folderNameDialog?.let { dialogState ->
             CollectionFolderNameDialog(
                 title = when (dialogState) {
-                    is FolderNameDialogState.Rename -> "Ganti Nama Folder"
-                    else -> "Folder Baru"
+                    is FolderNameDialogState.Rename -> tr("Ganti Nama Folder", "Rename Folder")
+                    else -> tr("Folder Baru", "New Folder")
                 },
                 initialName = (dialogState as? FolderNameDialogState.Rename)?.folder?.name ?: "",
                 confirmLabel = when (dialogState) {
-                    is FolderNameDialogState.Rename -> "Simpan"
-                    is FolderNameDialogState.Create -> "Buat Folder"
-                    else -> "Buat & Masukkan"
+                    is FolderNameDialogState.Rename -> tr("Simpan", "Save")
+                    is FolderNameDialogState.Create -> tr("Buat Folder", "Create Folder")
+                    else -> tr("Buat & Masukkan", "Create & Add")
                 },
                 onConfirm = { name ->
                     folderNameDialog = null
@@ -1304,11 +1305,10 @@ fun CollectionScreen(
         folderPendingDelete?.let { folder ->
             AlertDialog(
                 onDismissRequest = { folderPendingDelete = null },
-                title = { Text("Hapus Folder '${folder.name}'?") },
+                title = { Text(tr("Hapus Folder '${folder.name}'?", "Delete Folder '${folder.name}'?")) },
                 text = {
                     Text(
-                        "Hanya foldernya yang dihapus. File di dalamnya tetap aman " +
-                            "di perangkat dan di backup Telegram."
+                        tr("Hanya foldernya yang dihapus. File di dalamnya tetap aman di perangkat dan di backup Telegram.", "Only the folder will be deleted. The files inside stay safe on the device and in the Telegram backup.")
                     )
                 },
                 confirmButton = {
@@ -1319,12 +1319,12 @@ fun CollectionScreen(
                         },
                         modifier = Modifier.testTag("btn_confirm_delete_folder")
                     ) {
-                        Text("Hapus Folder", color = glass.statusError)
+                        Text(tr("Hapus Folder", "Delete Folder"), color = glass.statusError)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { folderPendingDelete = null }) {
-                        Text("Batal")
+                        Text(tr("Batal", "Cancel"))
                     }
                 }
             )
@@ -1594,24 +1594,24 @@ fun BackupStatusCornerBadge(
             Triple(
                 Icons.Default.CloudDone,
                 BadgeCloudOnlyColor,
-                "Hanya di Cloud (Sudah di-backup, tidak ada di lokal)"
+                tr("Hanya di Cloud (Sudah di-backup, tidak ada di lokal)", "Cloud Only (Backed up, not on this device)")
             )
         } else {
             Triple(
                 Icons.Default.CheckCircle,
                 BadgeGreenColor,
-                "Sudah di-backup (Tersedia di lokal & cloud)"
+                tr("Sudah di-backup (Tersedia di lokal & cloud)", "Backed up (Available locally & in the cloud)")
             )
         }
         CollectionBackupBadgeState.PROSES_BACKUP -> Triple(
             Icons.Default.Schedule,
             BadgeOrangeColor,
-            "Sedang proses backup (Jam Oranye)"
+            tr("Sedang proses backup (Jam Oranye)", "Backup in progress (Orange Clock)")
         )
         CollectionBackupBadgeState.BELUM_BACKUP -> Triple(
             Icons.Default.CloudUpload,
             BadgeBlueColor,
-            "Belum di-backup (Hanya di lokal)"
+            tr("Belum di-backup (Hanya di lokal)", "Not backed up (Local only)")
         )
     }
 
@@ -2035,7 +2035,7 @@ private fun GalleryGridTile(
             ) {
                 Icon(
                     imageVector = if (cell.isMusic) Icons.Default.AudioFile else Icons.Default.PlayArrow,
-                    contentDescription = if (cell.isMusic) "Putar Musik" else "Putar Vidio",
+                    contentDescription = if (cell.isMusic) tr("Putar Musik", "Play Music") else tr("Putar Vidio", "Play Video"),
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
                 )
@@ -2083,7 +2083,7 @@ private fun GalleryGridTile(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Opsi File",
+                                contentDescription = tr("Opsi File", "File Options"),
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -2133,7 +2133,7 @@ private fun GalleryGridTile(
             ) {
                 Icon(
                     imageVector = Icons.Default.CloudDone,
-                    contentDescription = "Hanya di Cloud",
+                    contentDescription = tr("Hanya di Cloud", "Cloud Only"),
                     tint = BadgeCloudOnlyColor,
                     modifier = Modifier.size(11.dp)
                 )
@@ -2163,7 +2163,7 @@ private fun GalleryGridTile(
             ) {
                 Icon(
                     imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = if (isSelected) "Terpilih" else "Belum dipilih",
+                    contentDescription = if (isSelected) tr("Terpilih", "Selected") else tr("Belum dipilih", "Not selected"),
                     tint = if (isSelected) Color(0xFF061224) else Color.White.copy(alpha = 0.85f),
                     modifier = Modifier.size(18.dp)
                 )
@@ -2254,7 +2254,7 @@ private fun CollectionItemCard(
                     ) {
                         Icon(
                             imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                            contentDescription = if (isSelected) "Terpilih" else "Belum dipilih",
+                            contentDescription = if (isSelected) tr("Terpilih", "Selected") else tr("Belum dipilih", "Not selected"),
                             tint = if (isSelected) Color(0xFF061224) else glass.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -2291,7 +2291,7 @@ private fun CollectionItemCard(
                         ) {
                             Icon(
                                 imageVector = if (cell.isMusic) Icons.Default.AudioFile else Icons.Default.PlayArrow,
-                                contentDescription = if (cell.isMusic) "Putar Musik" else "Putar Vidio",
+                                contentDescription = if (cell.isMusic) tr("Putar Musik", "Play Music") else tr("Putar Vidio", "Play Video"),
                                 tint = Color.White,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -2366,10 +2366,10 @@ private fun CollectionItemCard(
 
                         LiquidStatusPill(
                             text = when {
-                                cell.isPhoto -> "Lihat Foto"
-                                cell.isVideo -> "Putar Vidio"
-                                cell.isMusic -> "Putar Musik"
-                                else -> "Buka File"
+                                cell.isPhoto -> tr("Lihat Foto", "View Photo")
+                                cell.isVideo -> tr("Putar Vidio", "Play Video")
+                                cell.isMusic -> tr("Putar Musik", "Play Music")
+                                else -> tr("Buka File", "Open File")
                             },
                             color = glass.accentCyan,
                             icon = when {
@@ -2393,7 +2393,7 @@ private fun CollectionItemCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Opsi Koleksi & Pengunduhan",
+                                contentDescription = tr("Opsi Koleksi & Pengunduhan", "Collection & Download Options"),
                                 tint = glass.textPrimary
                             )
                         }
@@ -2459,10 +2459,10 @@ private fun CollectionItemDropdownMenu(
             text = {
                 Text(
                     when {
-                        isPhoto -> "Lihat Foto di Aplikasi"
-                        isVideo -> "Putar Vidio di Aplikasi"
-                        isMusic -> "Putar Musik di Aplikasi"
-                        else -> "Buka dengan Aplikasi Pihak ke-3"
+                        isPhoto -> tr("Lihat Foto di Aplikasi", "View Photo in App")
+                        isVideo -> tr("Putar Vidio di Aplikasi", "Play Video in App")
+                        isMusic -> tr("Putar Musik di Aplikasi", "Play Music in App")
+                        else -> tr("Buka dengan Aplikasi Pihak ke-3", "Open with Third-Party App")
                     }
                 )
             },
@@ -2486,7 +2486,7 @@ private fun CollectionItemDropdownMenu(
         )
 
         DropdownMenuItem(
-            text = { Text(if (isFavorite) "Hapus dari Love" else "Tandai Love") },
+            text = { Text(if (isFavorite) tr("Hapus dari Love", "Remove from Love") else tr("Tandai Love", "Mark as Love")) },
             leadingIcon = {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -2502,7 +2502,7 @@ private fun CollectionItemDropdownMenu(
         )
 
         DropdownMenuItem(
-            text = { Text("Masukkan ke Folder...") },
+            text = { Text(tr("Masukkan ke Folder...", "Add to Folder...")) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.CreateNewFolder,
@@ -2519,7 +2519,7 @@ private fun CollectionItemDropdownMenu(
 
         if (isInOpenFolder) {
             DropdownMenuItem(
-                text = { Text("Keluarkan dari Folder Ini") },
+                text = { Text(tr("Keluarkan dari Folder Ini", "Remove from This Folder")) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.FolderOpen,
@@ -2536,11 +2536,11 @@ private fun CollectionItemDropdownMenu(
         }
 
         DropdownMenuItem(
-            text = { Text("Pilih Banyak File") },
+            text = { Text(tr("Pilih Banyak File", "Select Multiple Files")) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Checklist,
-                    contentDescription = "Pilih Banyak File",
+                    contentDescription = tr("Pilih Banyak File", "Select Multiple Files"),
                     tint = glass.accentCyan
                 )
             },
@@ -2553,7 +2553,7 @@ private fun CollectionItemDropdownMenu(
 
         if (badgeState == CollectionBackupBadgeState.BELUM_BACKUP) {
             DropdownMenuItem(
-                text = { Text("Cadangkan Sekarang ke Telegram") },
+                text = { Text(tr("Cadangkan Sekarang ke Telegram", "Back Up to Telegram Now")) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.CloudUpload,
@@ -2571,7 +2571,7 @@ private fun CollectionItemDropdownMenu(
 
         if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) {
             DropdownMenuItem(
-                text = { Text("Unduh / Simpan File Asli ke Perangkat") },
+                text = { Text(tr("Unduh / Simpan File Asli ke Perangkat", "Download / Save Original File to Device")) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.CloudDownload,
@@ -2589,7 +2589,7 @@ private fun CollectionItemDropdownMenu(
 
         if (isPhoto || isVideo || isMusic) {
             DropdownMenuItem(
-                text = { Text("Buka dengan Aplikasi Pihak ke-3") },
+                text = { Text(tr("Buka dengan Aplikasi Pihak ke-3", "Open with Third-Party App")) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -2608,7 +2608,7 @@ private fun CollectionItemDropdownMenu(
         HorizontalDivider()
 
         DropdownMenuItem(
-            text = { Text("Rincian Status & SHA-256") },
+            text = { Text(tr("Rincian Status & SHA-256", "Status & SHA-256 Details")) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Info,
@@ -2626,7 +2626,7 @@ private fun CollectionItemDropdownMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "Hapus File...",
+                    text = tr("Hapus File...", "Delete File..."),
                     color = glass.statusError,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -2634,7 +2634,7 @@ private fun CollectionItemDropdownMenu(
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = "Hapus File",
+                    contentDescription = tr("Hapus File", "Delete File"),
                     tint = glass.statusError
                 )
             },
@@ -2712,7 +2712,7 @@ private fun CollectionFolderList(
         val candidates = items.filter { collectionItemKey(it) in keys }
         AlertDialog(
             onDismissRequest = { coverPickerFolder = null },
-            title = { Text("Sampul Folder ${folder.name}") },
+            title = { Text(tr("Sampul Folder ${folder.name}", "Cover for Folder ${folder.name}")) },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
                     item {
@@ -2727,7 +2727,7 @@ private fun CollectionFolderList(
                     ) {
                         Icon(Icons.Default.Folder, contentDescription = null, tint = glass.accentCyan)
                         Spacer(Modifier.width(10.dp))
-                        Text("Sampul Otomatis (item teratas)", color = glass.textPrimary)
+                        Text(tr("Sampul Otomatis (item teratas)", "Automatic Cover (top item)"), color = glass.textPrimary)
                     }
                     }
                     items(candidates, key = { it.id }) { item ->
@@ -2768,7 +2768,7 @@ private fun CollectionFolderList(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { coverPickerFolder = null }) { Text("Tutup") }
+                TextButton(onClick = { coverPickerFolder = null }) { Text(tr("Tutup", "Close")) }
             }
         )
     }
@@ -2790,10 +2790,10 @@ private fun CollectionFolderList(
                         tint = glass.accentCyan, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Buat Folder Baru",
+                        Text(tr("Buat Folder Baru", "Create New Folder"),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = glass.textPrimary)
-                        Text("Album foto/video atau playlist musik, namanya bebas",
+                        Text(tr("Album foto/video atau playlist musik, namanya bebas", "Photo/video album or music playlist, name it anything"),
                             style = MaterialTheme.typography.bodySmall, color = glass.textSecondary)
                     }
                 }
@@ -2807,14 +2807,12 @@ private fun CollectionFolderList(
                             tint = glass.accentCyan, modifier = Modifier.size(44.dp))
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            if (searchQuery.isBlank()) "Belum Ada Folder" else "Tidak Ada Folder yang Cocok",
+                            if (searchQuery.isBlank()) tr("Belum Ada Folder", "No Folders Yet") else tr("Tidak Ada Folder yang Cocok", "No Matching Folders"),
                             style = MaterialTheme.typography.titleLarge, color = glass.textPrimary,
                             textAlign = TextAlign.Center)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Buat folder untuk merapikan foto, video, dan musik. " +
-                                "Isi folder lewat Pilih Banyak File, lalu ketuk ikon folder di atas. " +
-                                "Satu file boleh masuk ke banyak folder, dan file aslinya tidak dipindah.",
+                            tr("Buat folder untuk merapikan foto, video, dan musik. Isi folder lewat Pilih Banyak File, lalu ketuk ikon folder di atas. Satu file boleh masuk ke banyak folder, dan file aslinya tidak dipindah.", "Create folders to organize photos, videos, and music. Fill them via Select Multiple Files, then tap the folder icon above. One file can be in many folders, and the original file is not moved."),
                             style = MaterialTheme.typography.bodyMedium, color = glass.textSecondary,
                             textAlign = TextAlign.Center)
                     }
@@ -2825,8 +2823,11 @@ private fun CollectionFolderList(
             var menuExpanded by remember(folder.id) { mutableStateOf(false) }
             val itemCount = folderMemberships[folder.id]?.size ?: 0
             val coverItem = coverItemFor(folder)
+            // Tanpa clip di Column luar: clip RoundedCornerShape(18.dp) di sini
+            // memotong glyph kiri-bawah teks jumlah item (baris terbawah tile,
+            // mis. "127 item" tampil "'27 item"). Sampul di bawah tetap ter-clip sendiri.
             Column(
-                modifier = Modifier.clip(RoundedCornerShape(18.dp))
+                modifier = Modifier
                     .clickable { onOpenFolder(folder) }
                     .testTag("collection_folder_${folder.id}")
             ) {
@@ -2858,26 +2859,26 @@ private fun CollectionFolderList(
                             modifier = Modifier.testTag("btn_folder_menu_${folder.id}")
                         ) {
                             Icon(Icons.Default.MoreVert,
-                                contentDescription = "Opsi Folder ${folder.name}",
+                                contentDescription = tr("Opsi Folder ${folder.name}", "Options for Folder ${folder.name}"),
                                 tint = Color.White)
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
-                                text = { Text("Buka Folder") },
+                                text = { Text(tr("Buka Folder", "Open Folder")) },
                                 leadingIcon = { Icon(Icons.Default.FolderOpen, null, tint = glass.accentCyan) },
                                 onClick = { menuExpanded = false; onOpenFolder(folder) })
                             DropdownMenuItem(
-                                text = { Text("Ganti Sampul") },
+                                text = { Text(tr("Ganti Sampul", "Change Cover")) },
                                 leadingIcon = { Icon(Icons.Default.Image, null, tint = glass.accentCyan) },
                                 onClick = { menuExpanded = false; coverPickerFolder = folder },
                                 modifier = Modifier.testTag("menu_cover_folder_${folder.id}"))
                             DropdownMenuItem(
-                                text = { Text("Ganti Nama") },
+                                text = { Text(tr("Ganti Nama", "Rename")) },
                                 leadingIcon = { Icon(Icons.Default.Edit, null, tint = glass.accentCyan) },
                                 onClick = { menuExpanded = false; onRenameFolderClick(folder) },
                                 modifier = Modifier.testTag("menu_rename_folder_${folder.id}"))
                             DropdownMenuItem(
-                                text = { Text("Hapus Folder...", color = glass.statusError, fontWeight = FontWeight.SemiBold) },
+                                text = { Text(tr("Hapus Folder...", "Delete Folder..."), color = glass.statusError, fontWeight = FontWeight.SemiBold) },
                                 leadingIcon = { Icon(Icons.Default.Delete, null, tint = glass.statusError) },
                                 onClick = { menuExpanded = false; onDeleteFolderClick(folder) },
                                 modifier = Modifier.testTag("menu_delete_folder_${folder.id}"))
@@ -2887,9 +2888,11 @@ private fun CollectionFolderList(
                 Spacer(Modifier.height(8.dp))
                 Text(folder.name,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = glass.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$itemCount item", style = MaterialTheme.typography.bodySmall,
-                    color = glass.textSecondary)
+                    color = glass.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+                Text(tr("$itemCount item", "$itemCount items"), style = MaterialTheme.typography.bodySmall,
+                    color = glass.textSecondary, maxLines = 1, softWrap = false,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
             }
         }
     }
@@ -2917,7 +2920,7 @@ private fun CollectionFolderPickerDialog(
             ) {
                 if (folders.isEmpty()) {
                     Text(
-                        text = "Belum ada folder. Buat folder baru di bawah, file langsung masuk ke dalamnya.",
+                        text = tr("Belum ada folder. Buat folder baru di bawah, file langsung masuk ke dalamnya.", "No folders yet. Create a new folder below and the file will go straight into it."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -2950,7 +2953,7 @@ private fun CollectionFolderPickerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "$itemCount item",
+                                text = tr("$itemCount item", "$itemCount items"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = glass.textSecondary
                             )
@@ -2974,7 +2977,7 @@ private fun CollectionFolderPickerDialog(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Buat Folder Baru...",
+                        text = tr("Buat Folder Baru...", "Create New Folder..."),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = glass.accentCyan
                     )
@@ -2984,7 +2987,7 @@ private fun CollectionFolderPickerDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(tr("Batal", "Cancel"))
             }
         }
     )
@@ -3013,7 +3016,7 @@ private fun CollectionFolderNameDialog(
                     .testTag("input_folder_name"),
                 placeholder = {
                     Text(
-                        text = "Nama folder, misalnya: Liburan",
+                        text = tr("Nama folder, misalnya: Liburan", "Folder name, e.g. Vacation"),
                         color = glass.textSecondary
                     )
                 },
@@ -3041,7 +3044,7 @@ private fun CollectionFolderNameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(tr("Batal", "Cancel"))
             }
         }
     )

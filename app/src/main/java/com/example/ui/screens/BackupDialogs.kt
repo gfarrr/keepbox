@@ -193,6 +193,7 @@ import com.example.data.db.collectionBadgeState
 import com.example.ui.DuplicateConfirmDialogState
 import com.example.ui.InAppMediaPreviewState
 import com.example.ui.PairingDialogUiState
+import com.example.ui.tr
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidStatusPill
@@ -212,7 +213,7 @@ import kotlinx.coroutines.withContext
 
 
 fun formatMediaDurationMinutes(positionMs: Long, durationMs: Long): String {
-    return "${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} menit"
+    return tr("${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} menit", "${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} min")
 }
 
 fun formatMmSs(millis: Long): String {
@@ -263,16 +264,16 @@ fun InAppMediaPreviewDialog(
     val item = state.item
     val badgeState = item.collectionBadgeState
     val statusTextLabel = if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP && isCloudOnly) {
-        "Hanya di Cloud"
+        tr("Hanya di Cloud", "Cloud Only")
     } else if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) {
-        "Lokal + Cloud"
+        tr("Lokal + Cloud", "Local + Cloud")
     } else {
         badgeState.label
     }
     val viewerRoleLabel = when {
-        state.isAudio -> "Pemutar Musik"
-        state.isVideo -> "Pemutar Vidio"
-        else -> "Penampil Foto"
+        state.isAudio -> tr("Pemutar Musik", "Music Player")
+        state.isVideo -> tr("Pemutar Vidio", "Video Player")
+        else -> tr("Penampil Foto", "Photo Viewer")
     }
 
     val activeAudioPalette = if (state.isAudio) {
@@ -395,9 +396,9 @@ fun InAppMediaPreviewDialog(
                                     Icons.Default.FavoriteBorder
                                 },
                                 contentDescription = if (isFavorite) {
-                                    "Hapus dari Love"
+                                    tr("Hapus dari Love", "Remove from Love")
                                 } else {
-                                    "Tandai Love"
+                                    tr("Tandai Love", "Mark as Love")
                                 },
                                 tint = if (isFavorite) Color(0xFFF472B6) else glass.textPrimary
                             )
@@ -408,7 +409,7 @@ fun InAppMediaPreviewDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Tutup Pratinjau",
+                                contentDescription = tr("Tutup Pratinjau", "Close Preview"),
                                 tint = glass.textPrimary
                             )
                         }
@@ -504,7 +505,7 @@ fun InAppMediaPreviewDialog(
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Text(
                                     text = liveTransferProgress?.statusNote
-                                        ?: "Menyiapkan foto asli tanpa perlu membuka aplikasi luar...",
+                                        ?: tr("Menyiapkan foto asli tanpa perlu membuka aplikasi luar...", "Preparing the original photo without opening an external app..."),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = glass.textPrimary,
                                     textAlign = TextAlign.Center
@@ -611,7 +612,7 @@ fun InAppMediaPreviewDialog(
                             }
                             CollectionBackupBadgeState.BELUM_BACKUP -> {
                                 LiquidGlassButton(
-                                    text = "Cadangkan",
+                                    text = tr("Cadangkan", "Back Up"),
                                     icon = Icons.Default.CloudUpload,
                                     onClick = {
                                         onBackupItemNow(item)
@@ -628,7 +629,7 @@ fun InAppMediaPreviewDialog(
                             }
                             CollectionBackupBadgeState.PROSES_BACKUP -> {
                                 LiquidGlassButton(
-                                    text = "Memproses",
+                                    text = tr("Memproses", "Processing"),
                                     icon = Icons.Default.Schedule,
                                     onClick = {},
                                     enabled = false,
@@ -663,7 +664,7 @@ fun InAppMediaPreviewDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Info,
-                                contentDescription = "Rincian SHA-256",
+                                contentDescription = tr("Rincian SHA-256", "SHA-256 Details"),
                                 tint = glass.accentCyan
                             )
                         }
@@ -673,7 +674,7 @@ fun InAppMediaPreviewDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
-                                contentDescription = "Hapus File",
+                                contentDescription = tr("Hapus File", "Delete File"),
                                 tint = glass.statusError
                             )
                         }
@@ -1109,11 +1110,11 @@ fun InAppVideoPlayerWithControls(
                     val byteSummary = if (downloadedBytes > 0L && totalBytes > 0L) {
                         val dlMb = String.format(java.util.Locale.getDefault(), "%.1f", downloadedBytes / (1024f * 1024f))
                         val totalMb = String.format(java.util.Locale.getDefault(), "%.1f", totalBytes / (1024f * 1024f))
-                        "$dlMb / $totalMb MB • Memutar otomatis saat siap"
+                        tr("$dlMb / $totalMb MB • Memutar otomatis saat siap", "$dlMb / $totalMb MB • Auto-plays when ready")
                     } else if (mediaUri == null || pct <= 0) {
-                        "Mengambil metadata & awal vidio..."
+                        tr("Mengambil metadata & awal vidio...", "Fetching metadata & the start of the video...")
                     } else {
-                        "Memutar otomatis saat buffer siap"
+                        tr("Memutar otomatis saat buffer siap", "Auto-plays when the buffer is ready")
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1136,9 +1137,9 @@ fun InAppVideoPlayerWithControls(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = if (mediaUri == null || pct <= 0) {
-                                "Menyiapkan pratinjau vidio..."
+                                tr("Menyiapkan pratinjau vidio...", "Preparing video preview...")
                             } else {
-                                "Memuat vidio ($pct%)..."
+                                tr("Memuat vidio ($pct%)...", "Loading video ($pct%)...")
                             },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = glass.textPrimary
@@ -1194,11 +1195,11 @@ fun InAppVideoPlayerWithControls(
                     modifier = Modifier.testTag("text_video_time_progress")
                 )
                 val statusText = when {
-                    hasPlayerError -> "Gagal Memuat (Ketuk Putar)"
-                    showBuffering && !hasPlaybackStarted -> "Memuat (${(effectiveBufferedFraction * 100).toInt()}%)"
+                    hasPlayerError -> tr("Gagal Memuat (Ketuk Putar)", "Failed to Load (Tap Play)")
+                    showBuffering && !hasPlaybackStarted -> tr("Memuat (${(effectiveBufferedFraction * 100).toInt()}%)", "Loading (${(effectiveBufferedFraction * 100).toInt()}%)")
                     showBuffering -> "Buffering (${(effectiveBufferedFraction * 100).toInt()}%)"
-                    isPlaying -> "Sedang Memutar"
-                    else -> "Dijeda"
+                    isPlaying -> tr("Sedang Memutar", "Now Playing")
+                    else -> tr("Dijeda", "Paused")
                 }
                 Text(
                     text = statusText,
@@ -1232,7 +1233,7 @@ fun InAppVideoPlayerWithControls(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LiquidGlassButton(
-                    text = "-10 dtk",
+                    text = tr("-10 dtk", "-10s"),
                     icon = Icons.Default.FastRewind,
                     onClick = {
                         val target = (currentPosMs - 10_000L).coerceAtLeast(0L)
@@ -1243,7 +1244,7 @@ fun InAppVideoPlayerWithControls(
                 )
 
                 LiquidGlassButton(
-                    text = if (showPauseAction) "Pause" else "Putar",
+                    text = if (showPauseAction) "Pause" else tr("Putar", "Play"),
                     icon = if (showPauseAction) Icons.Default.Pause else Icons.Default.PlayArrow,
                     onClick = {
                         if (exoPlayer.isPlaying || (playWhenReadyState && showBuffering)) {
@@ -1269,7 +1270,7 @@ fun InAppVideoPlayerWithControls(
                 )
 
                 LiquidGlassButton(
-                    text = "+10 dtk",
+                    text = tr("+10 dtk", "+10s"),
                     icon = Icons.Default.FastForward,
                     onClick = {
                         val maxDur = if (durationMs > 0L) durationMs else (currentPosMs + 60_000L)
@@ -1535,7 +1536,7 @@ fun InAppMusicPlayerView(
                 isExoBuffering = false
                 isWaitingForSeekBuffer = false
                 isPlaying = false
-                playerErrorNote = "Gagal memuat stream audio; ketuk Putar untuk coba lagi"
+                playerErrorNote = tr("Gagal memuat stream audio; ketuk Putar untuk coba lagi", "Failed to load the audio stream; tap Play to try again")
             }
         }
         exoPlayer.addListener(listener)
@@ -1629,7 +1630,7 @@ fun InAppMusicPlayerView(
                     translatedLines = result
                     showTranslation = true
                 } else {
-                    translationError = "Gagal menerjemahkan. Cek koneksi internet."
+                    translationError = tr("Gagal menerjemahkan. Cek koneksi internet.", "Failed to translate. Check your internet connection.")
                 }
             }
         }
@@ -1637,9 +1638,9 @@ fun InAppMusicPlayerView(
     val displayTitle = remember(state.audioTitle, state.item.displayName) {
         state.audioTitle ?: state.item.displayName.substringBeforeLast('.').ifBlank { state.item.displayName }
     }
-    val artistAlbumLine = remember(state.audioArtist, state.audioAlbum) {
+    val artistAlbumLine = remember(state.audioArtist, state.audioAlbum, com.example.ui.AppLanguageState.code) {
         buildString {
-            val artist = state.audioArtist?.takeIf { it.isNotBlank() } ?: "Artis Tidak Diketahui"
+            val artist = state.audioArtist?.takeIf { it.isNotBlank() } ?: tr("Artis Tidak Diketahui", "Unknown Artist")
             append(artist)
             state.audioAlbum?.takeIf { it.isNotBlank() }?.let { alb ->
                 append(" • ")
@@ -1911,11 +1912,11 @@ fun InAppMusicPlayerView(
                     modifier = Modifier.testTag("text_music_time_progress")
                 )
                 val statusLabel = when {
-                    hasPlayerError -> "Gagal Memuat"
-                    effectiveIsPlaying && isExoBuffering -> "Memuat Buffer..."
-                    effectiveIsPlaying -> "Sedang Memutar"
+                    hasPlayerError -> tr("Gagal Memuat", "Failed to Load")
+                    effectiveIsPlaying && isExoBuffering -> tr("Memuat Buffer...", "Loading Buffer...")
+                    effectiveIsPlaying -> tr("Sedang Memutar", "Now Playing")
                     showBuffering -> "Buffering (${(effectiveBufferedFraction * 100).toInt()}%)"
-                    else -> "Dijeda"
+                    else -> tr("Dijeda", "Paused")
                 }
                 Text(
                     text = statusLabel,
@@ -1954,11 +1955,11 @@ fun InAppMusicPlayerView(
                     if (queuePositionLabel != null || onToggleAutoAdvance != null) {
                         val queueText = buildString {
                             queuePositionLabel?.let {
-                                append("Lagu ")
+                                append(tr("Lagu ", "Track "))
                                 append(it)
                                 append(" • ")
                             }
-                            append(if (autoAdvanceEnabled) "Otomatis" else "Sekali")
+                            append(if (autoAdvanceEnabled) tr("Otomatis", "Auto") else tr("Sekali", "Once"))
                         }
                         val neutralChipBg = if (glass.isDark) Color(0x28FFFFFF) else Color.Black.copy(alpha = 0.06f)
                         val neutralChipBorder = if (glass.isDark) Color(0x28FFFFFF) else Color.Black.copy(alpha = 0.12f)
@@ -2026,7 +2027,7 @@ fun InAppMusicPlayerView(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Shuffle,
-                                contentDescription = "Putar acak",
+                                contentDescription = tr("Putar acak", "Shuffle"),
                                 tint = if (shuffleEnabled) animatedAccent else glass.textSecondary,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -2058,7 +2059,7 @@ fun InAppMusicPlayerView(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Stop,
-                                contentDescription = "Hentikan pemutar musik",
+                                contentDescription = tr("Hentikan pemutar musik", "Stop music player"),
                                 tint = stopTint,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -2096,7 +2097,7 @@ fun InAppMusicPlayerView(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Lagu sebelumnya",
+                            contentDescription = tr("Lagu sebelumnya", "Previous track"),
                             tint = if (hasPreviousTrack) glass.textPrimary else glass.textSecondary.copy(alpha = 0.35f)
                         )
                     }
@@ -2115,7 +2116,7 @@ fun InAppMusicPlayerView(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Replay10,
-                        contentDescription = "-10 dtk",
+                        contentDescription = tr("-10 dtk", "-10s"),
                         tint = glass.textPrimary
                     )
                 }
@@ -2178,7 +2179,7 @@ fun InAppMusicPlayerView(
                 ) {
                     Icon(
                         imageVector = if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (effectiveIsPlaying) "Pause" else "Putar",
+                        contentDescription = if (effectiveIsPlaying) "Pause" else tr("Putar", "Play"),
                         tint = playButtonIconTint,
                         modifier = Modifier.size(28.dp)
                     )
@@ -2198,7 +2199,7 @@ fun InAppMusicPlayerView(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Forward10,
-                        contentDescription = "+10 dtk",
+                        contentDescription = tr("+10 dtk", "+10s"),
                         tint = glass.textPrimary
                     )
                 }
@@ -2215,7 +2216,7 @@ fun InAppMusicPlayerView(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Lagu berikutnya",
+                            contentDescription = tr("Lagu berikutnya", "Next track"),
                             tint = if (hasNextTrack) glass.textPrimary else glass.textSecondary.copy(alpha = 0.35f)
                         )
                     }
@@ -2264,10 +2265,10 @@ fun LiquidMusicMiniPlayerBar(
     val subtitle = buildString {
         val artist = preview?.audioArtist?.takeIf { it.isNotBlank() }
         when {
-            musicState.errorMessage != null -> append("Gagal memuat")
-            musicState.isBuffering || musicState.isPreparing -> append("Menyiapkan audio...")
+            musicState.errorMessage != null -> append(tr("Gagal memuat", "Failed to load"))
+            musicState.isBuffering || musicState.isPreparing -> append(tr("Menyiapkan audio...", "Preparing audio..."))
             artist != null -> append(artist)
-            else -> append("Pemutar Musik Latar Belakang")
+            else -> append(tr("Pemutar Musik Latar Belakang", "Background Music Player"))
         }
         musicState.queuePositionLabel?.let {
             append(" • ")
@@ -2384,7 +2385,7 @@ fun LiquidMusicMiniPlayerBar(
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
-                            contentDescription = "Sampul $title",
+                            contentDescription = tr("Sampul $title", "Cover of $title"),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -2427,7 +2428,7 @@ fun LiquidMusicMiniPlayerBar(
                 ) {
                     Icon(
                         imageVector = if (musicState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (musicState.isPlaying) "Jeda musik" else "Putar musik",
+                        contentDescription = if (musicState.isPlaying) tr("Jeda musik", "Pause music") else tr("Putar musik", "Play music"),
                         tint = animatedMiniAccent
                     )
                 }
@@ -2441,7 +2442,7 @@ fun LiquidMusicMiniPlayerBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Lagu berikutnya",
+                        contentDescription = tr("Lagu berikutnya", "Next track"),
                         tint = if (musicState.hasNext) glass.textPrimary else glass.textSecondary.copy(alpha = 0.35f)
                     )
                 }
@@ -2454,7 +2455,7 @@ fun LiquidMusicMiniPlayerBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Hentikan pemutar musik",
+                        contentDescription = tr("Hentikan pemutar musik", "Stop music player"),
                         tint = glass.textSecondary
                     )
                 }
@@ -2490,7 +2491,7 @@ private fun MusicArtworkBox(
         if (coverBitmap != null) {
             Image(
                 bitmap = coverBitmap,
-                contentDescription = "Sampul Musik $displayName",
+                contentDescription = tr("Sampul Musik $displayName", "Music cover of $displayName"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -2509,7 +2510,7 @@ private fun MusicArtworkBox(
                 ) {
                     Icon(
                         imageVector = Icons.Default.AudioFile,
-                        contentDescription = "Sampul Musik",
+                        contentDescription = tr("Sampul Musik", "Music Cover"),
                         tint = accentCyan,
                         modifier = Modifier.size(if (compact) 16.dp else 26.dp)
                     )
@@ -2555,7 +2556,7 @@ private fun MusicLyricsToggleChip(
     ) {
         Icon(
             imageVector = Icons.Default.Lyrics,
-            contentDescription = if (showLyrics) "Sembunyikan Lirik" else "Tampilkan Lirik",
+            contentDescription = if (showLyrics) tr("Sembunyikan Lirik", "Hide Lyrics") else tr("Tampilkan Lirik", "Show Lyrics"),
             tint = accentColor,
             modifier = Modifier.size(12.dp)
         )
@@ -2598,11 +2599,11 @@ private fun MusicTranslateChip(
                 modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = accentColor
             )
         } else {
-            Icon(Icons.Default.Translate, contentDescription = "Terjemahkan Lirik",
+            Icon(Icons.Default.Translate, contentDescription = tr("Terjemahkan Lirik", "Translate Lyrics"),
                 tint = accentColor, modifier = Modifier.size(12.dp))
         }
         Text(
-            text = if (loading) "Menerjemahkan..." else "Terjemahkan",
+            text = if (loading) tr("Menerjemahkan...", "Translating...") else tr("Terjemahkan", "Translate"),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
             color = if (active) accentColor else glass.textPrimary,
             maxLines = 1
@@ -2627,7 +2628,7 @@ private fun MusicBufferingLine(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-            text = "Buffering musik ($curSec/${targetSec} dtk) • Otomatis putar",
+            text = tr("Buffering musik ($curSec/${targetSec} dtk) • Otomatis putar", "Buffering music ($curSec/${targetSec}s) • Auto-play"),
             style = MaterialTheme.typography.labelSmall,
             color = glass.accentCyan,
             maxLines = 1,
@@ -2833,7 +2834,7 @@ private fun MusicLyricsPanel(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (hasSyncedLyrics) "Lirik Tersinkron" else "Lirik Lagu",
+                    text = if (hasSyncedLyrics) tr("Lirik Tersinkron", "Synced Lyrics") else tr("Lirik Lagu", "Song Lyrics"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = lyricCyan,
                     maxLines = 1
@@ -2954,14 +2955,29 @@ private fun MusicLyricsPanel(
                         }
                         val translation = translatedLines?.getOrNull(index)?.takeIf { it.isNotBlank() && !isCueLine }
                         if (translation != null) {
-                            Text(
-                                text = translation,
-                                style = inactiveLyricStyle.copy(fontSize = 14.sp),
-                                color = if (isActive) lyricCyan.copy(alpha = 0.85f)
-                                    else glass.textSecondary.copy(alpha = 0.65f),
-                                textAlign = TextAlign.Start,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
+                            if (isActive && line.segments.isNotEmpty()) {
+                                // Word-timed: terjemahan ikut tersapu seiring progres kata asli.
+                                // Line-timed (tanpa segments) & baris non-aktif tetap plain di bawah.
+                                SweptTranslationText(
+                                    text = translation,
+                                    line = line,
+                                    nextLineTimestampMs = nextLineTimestamp,
+                                    exactPosMsProvider = { lyricClockExactMsState.doubleValue },
+                                    activeColor = lyricCyan.copy(alpha = 0.85f),
+                                    upcomingColor = glass.textSecondary.copy(alpha = 0.65f),
+                                    textStyle = inactiveLyricStyle.copy(fontSize = 14.sp),
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = translation,
+                                    style = inactiveLyricStyle.copy(fontSize = 14.sp),
+                                    color = if (isActive) lyricCyan.copy(alpha = 0.85f)
+                                        else glass.textSecondary.copy(alpha = 0.65f),
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2991,9 +3007,9 @@ private fun InstrumentalInterludeRow(
     )
 
     val labelText = when (gapKind) {
-        InstrumentalGapKind.INTRO -> "Intro • Musik"
-        InstrumentalGapKind.INTERLUDE -> "Instrumen • Musik"
-        InstrumentalGapKind.OUTRO -> "Outro • Musik"
+        InstrumentalGapKind.INTRO -> tr("Intro • Musik", "Intro • Music")
+        InstrumentalGapKind.INTERLUDE -> tr("Instrumen • Musik", "Instrumental • Music")
+        InstrumentalGapKind.OUTRO -> tr("Outro • Musik", "Outro • Music")
     }
     val remainingSec = ((remainingGapMs + 500L) / 1000L).coerceAtLeast(0L)
     val clampedProgress = progress.coerceIn(0f, 1f)
@@ -3064,8 +3080,8 @@ private fun InstrumentalInterludeRow(
             )
 
             val rightBadgeText = when {
-                remainingSec >= 1L -> "${remainingSec} dtk"
-                !isPlaying -> "Jeda"
+                remainingSec >= 1L -> tr("${remainingSec} dtk", "${remainingSec}s")
+                !isPlaying -> tr("Jeda", "Paused")
                 else -> null
             }
             if (rightBadgeText != null) {
@@ -3099,6 +3115,87 @@ private fun InstrumentalInterludeRow(
             )
         }
     }
+}
+
+/**
+ * Fraksi sapuan satu baris word-timed: rata-rata tertimbang panjang teks dari
+ * progres wipe tiap token (computeSyllableWipeProgressExact yang sama dengan
+ * token asli), jadi terjemahan terungkap seiring kata asli tersapu — termasuk
+ * nada panjang, karena token yang ditahan lama progresnya lambat.
+ */
+internal fun computeLineWipeProgressExact(
+    tokens: List<ElrcResolvedToken>,
+    exactPosMs: Double
+): Float {
+    var weightedSum = 0f
+    var totalWeight = 0f
+    for (token in tokens) {
+        val weight = token.text.length.toFloat()
+        if (weight <= 0f) continue
+        weightedSum += weight * computeSyllableWipeProgressExact(
+            startMs = token.startMs,
+            endMs = token.endMs,
+            exactPosMs = exactPosMs
+        )
+        totalWeight += weight
+    }
+    if (totalWeight <= 0f) return 1f
+    return (weightedSum / totalWeight).coerceIn(0f, 1f)
+}
+
+/**
+ * Baris terjemahan dengan sapuan warna yang sama seperti ElrcSyllableToken:
+ * teks dirender 1x sebagai mask putih, warna disapu di fase draw saja
+ * (Offscreen + SrcIn + buildKaraokeSweepBrush). Posisi eksak dibaca di dalam
+ * drawWithContent, jadi tidak ada rekomposisi per frame — hanya invalidasi
+ * draw baris aktif ini, sama seperti token aslinya.
+ */
+@Composable
+private fun SweptTranslationText(
+    text: String,
+    line: AudioLyricLine,
+    nextLineTimestampMs: Long?,
+    exactPosMsProvider: () -> Double,
+    activeColor: Color,
+    upcomingColor: Color,
+    textStyle: TextStyle,
+    modifier: Modifier = Modifier
+) {
+    val resolvedTokens = remember(line, nextLineTimestampMs) {
+        resolveElrcLineTokens(line, nextLineTimestampMs)
+    }
+    val baseMaskStyle = remember(textStyle) {
+        textStyle.copy(color = Color.White)
+    }
+    Text(
+        text = text,
+        style = baseMaskStyle,
+        textAlign = TextAlign.Start,
+        modifier = modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                val p = computeLineWipeProgressExact(
+                    tokens = resolvedTokens,
+                    exactPosMs = exactPosMsProvider()
+                )
+                when {
+                    p <= 0f -> drawRect(color = upcomingColor, blendMode = BlendMode.SrcIn)
+                    p >= 1f -> drawRect(color = activeColor, blendMode = BlendMode.SrcIn)
+                    else -> drawRect(
+                        brush = buildKaraokeSweepBrush(
+                            wipeProgress = p,
+                            tokenWidthPx = size.width,
+                            activeColor = activeColor,
+                            upcomingColor = upcomingColor
+                        ),
+                        blendMode = BlendMode.SrcIn
+                    )
+                }
+            }
+    )
 }
 
 @kotlin.OptIn(ExperimentalLayoutApi::class)
@@ -3616,7 +3713,7 @@ fun BotPairingDialog(
                 Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = glass.accentCyan)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Verifikasi & Pairing $roleTitle",
+                    text = tr("Verifikasi & Pairing $roleTitle", "Verify & Pair $roleTitle"),
                     style = MaterialTheme.typography.titleLarge,
                     color = glass.textPrimary
                 )
@@ -3625,9 +3722,9 @@ fun BotPairingDialog(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (state.isForBackupBot) {
-                    "Backup Bot digunakan khusus untuk menyimpan file cadangan & snapshot katalog di chat privat Anda. Harus berbeda dari Logging Bot."
+                    tr("Backup Bot digunakan khusus untuk menyimpan file cadangan & snapshot katalog di chat privat Anda. Harus berbeda dari Logging Bot.", "The Backup Bot is used only to store backup files & catalog snapshots in your private chat. It must be different from the Logging Bot.")
                 } else {
-                    "Logging Bot digunakan khusus untuk mengirim laporan aktivitas ke grup/chat log Telegram Anda. Harus berbeda dari Backup Bot."
+                    tr("Logging Bot digunakan khusus untuk mengirim laporan aktivitas ke grup/chat log Telegram Anda. Harus berbeda dari Backup Bot.", "The Logging Bot is used only to send activity reports to your Telegram log group/chat. It must be different from the Backup Bot.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
@@ -3641,7 +3738,7 @@ fun BotPairingDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("input_bot_token"),
-                label = { Text("Bot Token dari @BotFather") },
+                label = { Text(tr("Bot Token dari @BotFather", "Bot Token from @BotFather")) },
                 placeholder = { Text("123456789:AAH...") },
                 leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentCyan) },
                 visualTransformation = PasswordVisualTransformation(),
@@ -3663,7 +3760,7 @@ fun BotPairingDialog(
             if (state.validatedIdentity != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 LiquidStatusPill(
-                    text = "Bot Terdeteksi: @${state.validatedIdentity.username} (${state.validatedIdentity.firstName})",
+                    text = tr("Bot Terdeteksi: @${state.validatedIdentity.username} (${state.validatedIdentity.firstName})", "Bot Detected: @${state.validatedIdentity.username} (${state.validatedIdentity.firstName})"),
                     color = glass.statusSuccess
                 )
             }
@@ -3672,7 +3769,7 @@ fun BotPairingDialog(
                 Spacer(modifier = Modifier.height(10.dp))
                 LiquidGlassCard(accentGlow = glass.accentViolet) {
                     Text(
-                        text = "Kode Pairing Sesi:",
+                        text = tr("Kode Pairing Sesi:", "Session Pairing Code:"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -3683,7 +3780,7 @@ fun BotPairingDialog(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Buka bot @${state.validatedIdentity?.username ?: ""} di Telegram, lalu tekan Start (/start) atau kirim kode di atas. Aplikasi akan menangkap Chat ID yang benar dan mengirim pesan uji.",
+                        text = tr("Buka bot @${state.validatedIdentity?.username ?: ""} di Telegram, lalu tekan Start (/start) atau kirim kode di atas. Aplikasi akan menangkap Chat ID yang benar dan mengirim pesan uji.", "Open the bot @${state.validatedIdentity?.username ?: ""} in Telegram, then press Start (/start) or send the code above. The app will capture the correct Chat ID and send a test message."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -3735,7 +3832,7 @@ fun BotPairingDialog(
                     isPrimary = false
                 )
                 LiquidGlassButton(
-                    text = if (state.validatedIdentity == null) "Uji getMe & Pairing" else "Cek Pesan Pairing",
+                    text = if (state.validatedIdentity == null) tr("Uji getMe & Pairing", "Test getMe & Pairing") else tr("Cek Pesan Pairing", "Check Pairing Message"),
                     onClick = onValidateAndStartPairing,
                     enabled = !state.isBusy && state.rawTokenInput.isNotBlank(),
                     modifier = Modifier.weight(1f),
@@ -3759,13 +3856,13 @@ fun DuplicateConfirmationDialog(
     Dialog(onDismissRequest = onDismiss) {
         LiquidGlassCard(isDialog = true, accentGlow = glass.statusWarning) {
             Text(
-                text = "File Duplikat Terdeteksi (SHA-256 Identik)",
+                text = tr("File Duplikat Terdeteksi (SHA-256 Identik)", "Duplicate File Detected (Identical SHA-256)"),
                 style = MaterialTheme.typography.titleLarge,
                 color = glass.textPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Konten file '${state.candidateName}' (${BackupAndRestoreOrchestrator.formatBytes(state.candidateSize)}) memiliki hash SHA-256 yang sama persis dengan file '${state.existingItem.displayName}' yang sudah berhasil dicadangkan.",
+                text = tr("Konten file '${state.candidateName}' (${BackupAndRestoreOrchestrator.formatBytes(state.candidateSize)}) memiliki hash SHA-256 yang sama persis dengan file '${state.existingItem.displayName}' yang sudah berhasil dicadangkan.", "The contents of file '${state.candidateName}' (${BackupAndRestoreOrchestrator.formatBytes(state.candidateSize)}) have exactly the same SHA-256 hash as file '${state.existingItem.displayName}', which has already been backed up."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
             )
@@ -3781,13 +3878,13 @@ fun DuplicateConfirmationDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Lewati Duplikat",
+                    text = tr("Lewati Duplikat", "Skip Duplicate"),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     isPrimary = false
                 )
                 LiquidGlassButton(
-                    text = "Tetap Unggah Salinan",
+                    text = tr("Tetap Unggah Salinan", "Upload Copy Anyway"),
                     onClick = onConfirmUploadCopy,
                     modifier = Modifier.weight(1f),
                     isPrimary = true
@@ -3809,21 +3906,19 @@ fun OldFilesApprovalDialog(
     Dialog(onDismissRequest = onDismiss) {
         LiquidGlassCard(isDialog = true, accentGlow = glass.accentCyan) {
             Text(
-                text = "Persetujuan Pemindaian File Lama",
+                text = tr("Persetujuan Pemindaian File Lama", "Old Files Scan Approval"),
                 style = MaterialTheme.typography.titleLarge,
                 color = glass.textPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Aplikasi akan mengunggah file mulai dari yang paling lama terlebih dahulu (oldest-first). Berikut ringkasan file lama yang belum ada di katalog backup Anda:",
+                text = tr("Aplikasi akan mengunggah file mulai dari yang paling lama terlebih dahulu (oldest-first). Berikut ringkasan file lama yang belum ada di katalog backup Anda:", "The app will upload files starting from the oldest first (oldest-first). Here is a summary of the old files not yet in your backup catalog:"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "• Total File Ditemukan: ${preview.candidates.size} file\n" +
-                    "• Foto: ${preview.photoCount} | Video: ${preview.videoCount} | Dokumen: ${preview.documentCount}\n" +
-                    "• Total Ukuran Asli: ${BackupAndRestoreOrchestrator.formatBytes(preview.totalBytes)}",
+                text = tr("• Total File Ditemukan: ${preview.candidates.size} file\n• Foto: ${preview.photoCount} | Video: ${preview.videoCount} | Dokumen: ${preview.documentCount}\n• Total Ukuran Asli: ${BackupAndRestoreOrchestrator.formatBytes(preview.totalBytes)}", "• Total Files Found: ${preview.candidates.size} files\n• Photos: ${preview.photoCount} | Videos: ${preview.videoCount} | Documents: ${preview.documentCount}\n• Total Original Size: ${BackupAndRestoreOrchestrator.formatBytes(preview.totalBytes)}"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = glass.textPrimary
             )
@@ -3839,7 +3934,7 @@ fun OldFilesApprovalDialog(
                     isPrimary = false
                 )
                 LiquidGlassButton(
-                    text = "Setujui & Antrekan",
+                    text = tr("Setujui & Antrekan", "Approve & Queue"),
                     onClick = onApprove,
                     modifier = Modifier.weight(1f),
                     isPrimary = true
@@ -3861,7 +3956,7 @@ fun BackupItemDetailDialog(
 ) {
     if (item == null) return
     val glass = LocalLiquidGlassColors.current
-    val dateFormat = SimpleDateFormat("dd MMM yyyy HH:mm:ss", Locale.forLanguageTag("id-ID"))
+    val dateFormat = SimpleDateFormat("dd MMM yyyy HH:mm:ss", Locale.forLanguageTag(tr("id-ID", "en-US")))
     val badgeState = item.collectionBadgeState
     val effectiveCloudOnly = badgeState == CollectionBackupBadgeState.SUDAH_BACKUP &&
         (isCloudOnly || item.sourceUri.startsWith("deleted_local://") || item.sourceUri.isBlank())
@@ -3881,7 +3976,7 @@ fun BackupItemDetailDialog(
             )
             Spacer(modifier = Modifier.height(6.dp))
             LiquidStatusPill(
-                text = "${if (effectiveCloudOnly) "Hanya di Cloud" else if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) "Lokal + Cloud" else badgeState.label} • Kategori: ${item.category} • Status: ${item.status}",
+                text = tr("${if (effectiveCloudOnly) "Hanya di Cloud" else if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) "Lokal + Cloud" else badgeState.label} • Kategori: ${item.category} • Status: ${item.status}", "${if (effectiveCloudOnly) "Cloud Only" else if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) "Local + Cloud" else badgeState.label} • Category: ${item.category} • Status: ${item.status}"),
                 color = when (badgeState) {
                     CollectionBackupBadgeState.SUDAH_BACKUP -> if (effectiveCloudOnly) glass.badgeCloudOnly else glass.statusSuccess
                     CollectionBackupBadgeState.PROSES_BACKUP -> glass.statusWarning
@@ -3900,43 +3995,43 @@ fun BackupItemDetailDialog(
                 reportedMimeType = item.mimeType
             )
             DetailRow(
-                "Lokasi & Ketersediaan",
+                tr("Lokasi & Ketersediaan", "Location & Availability"),
                 when {
-                    effectiveCloudOnly -> "Hanya di Cloud Telegram (File lokal tidak ditemukan)"
-                    badgeState == CollectionBackupBadgeState.SUDAH_BACKUP -> "Tersedia di Perangkat Lokal & Cloud Telegram"
-                    badgeState == CollectionBackupBadgeState.PROSES_BACKUP -> "Perangkat Lokal (Sedang diunggah ke Telegram)"
-                    else -> "Hanya di Perangkat Lokal (Belum dicadangkan)"
+                    effectiveCloudOnly -> tr("Hanya di Cloud Telegram (File lokal tidak ditemukan)", "Only in Telegram Cloud (Local file not found)")
+                    badgeState == CollectionBackupBadgeState.SUDAH_BACKUP -> tr("Tersedia di Perangkat Lokal & Cloud Telegram", "Available on Local Device & Telegram Cloud")
+                    badgeState == CollectionBackupBadgeState.PROSES_BACKUP -> tr("Perangkat Lokal (Sedang diunggah ke Telegram)", "Local Device (Uploading to Telegram)")
+                    else -> tr("Hanya di Perangkat Lokal (Belum dicadangkan)", "Only on Local Device (Not backed up yet)")
                 }
             )
-            DetailRow("Format & Ekstensi", "${descriptor.formatFamily.displayLabel} (${if (descriptor.extension.isEmpty()) "Tanpa Ekstensi" else ".${descriptor.extension}"})")
-            DetailRow("Ukuran Asli (Tanpa Konversi)", "${BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes)} (${item.sizeBytes} byte)")
+            DetailRow(tr("Format & Ekstensi", "Format & Extension"), "${descriptor.formatFamily.displayLabel} (${if (descriptor.extension.isEmpty()) tr("Tanpa Ekstensi", "No Extension") else ".${descriptor.extension}"})")
+            DetailRow(tr("Ukuran Asli (Tanpa Konversi)", "Original Size (No Conversion)"), tr("${BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes)} (${item.sizeBytes} byte)", "${BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes)} (${item.sizeBytes} bytes)"))
             DetailRow("MIME Type", item.mimeType)
-            DetailRow("SHA-256 Asli", item.sha256.ifBlank { "Akan dihitung saat proses backup dijalankan" })
-            DetailRow("Total Bagian", if (badgeState == CollectionBackupBadgeState.BELUM_BACKUP) "Belum diunggah ke Telegram" else "${parts.size} / ${item.totalParts.coerceAtLeast(parts.size)} bagian")
+            DetailRow(tr("SHA-256 Asli", "Original SHA-256"), item.sha256.ifBlank { tr("Akan dihitung saat proses backup dijalankan", "Will be calculated when the backup process runs") })
+            DetailRow(tr("Total Bagian", "Total Parts"), if (badgeState == CollectionBackupBadgeState.BELUM_BACKUP) tr("Belum diunggah ke Telegram", "Not uploaded to Telegram yet") else tr("${parts.size} / ${item.totalParts.coerceAtLeast(parts.size)} bagian", "${parts.size} / ${item.totalParts.coerceAtLeast(parts.size)} parts"))
             if (item.botId != 0L || item.targetChatId != 0L) {
                 DetailRow("Bot ID & Chat ID", "Bot ${item.botId} → Chat ${item.targetChatId}")
             }
             if (item.createdAt > 0L) {
-                DetailRow("Waktu File di Perangkat", dateFormat.format(Date(item.createdAt)))
+                DetailRow(tr("Waktu File di Perangkat", "File Time on Device"), dateFormat.format(Date(item.createdAt)))
             }
             item.backedUpAt?.let {
-                DetailRow("Waktu Selesai Backup", dateFormat.format(Date(it)))
+                DetailRow(tr("Waktu Selesai Backup", "Backup Completion Time"), dateFormat.format(Date(it)))
             }
             item.restoredPath?.let {
-                DetailRow("Lokasi Unduhan Terakhir", it)
+                DetailRow(tr("Lokasi Unduhan Terakhir", "Last Download Location"), it)
             }
 
             if (parts.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Daftar Bagian (Chunks) di Telegram:",
+                    text = tr("Daftar Bagian (Chunks) di Telegram:", "List of Parts (Chunks) in Telegram:"),
                     style = MaterialTheme.typography.titleMedium,
                     color = glass.textPrimary
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 parts.forEach { p ->
                     Text(
-                        text = "• Bagian #${p.partIndex}: ${BackupAndRestoreOrchestrator.formatBytes(p.partSizeBytes)} | MsgID: ${p.telegramMessageId} | SHA256: ${p.partSha256.take(12)}...",
+                        text = tr("• Bagian #${p.partIndex}: ${BackupAndRestoreOrchestrator.formatBytes(p.partSizeBytes)} | MsgID: ${p.telegramMessageId} | SHA256: ${p.partSha256.take(12)}...", "• Part #${p.partIndex}: ${BackupAndRestoreOrchestrator.formatBytes(p.partSizeBytes)} | MsgID: ${p.telegramMessageId} | SHA256: ${p.partSha256.take(12)}..."),
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textSecondary,
                         modifier = Modifier.padding(vertical = 2.dp)
@@ -3961,7 +4056,7 @@ fun BackupItemDetailDialog(
                     (item.totalParts <= 0 || parts.size == item.totalParts)
                 ) {
                     LiquidGlassButton(
-                        text = "Unduh & Verifikasi",
+                        text = tr("Unduh & Verifikasi", "Download & Verify"),
                         icon = Icons.Default.CloudDownload,
                         onClick = { onRestore(item) },
                         modifier = Modifier.weight(1f),
@@ -3986,7 +4081,7 @@ fun BackupItemDetailDialog(
             Spacer(modifier = Modifier.height(10.dp))
 
             LiquidGlassButton(
-                text = "Hapus File Ini...",
+                text = tr("Hapus File Ini...", "Delete This File..."),
                 icon = Icons.Default.Delete,
                 onClick = { onDeleteItem(item) },
                 modifier = Modifier.fillMaxWidth(),
@@ -4027,7 +4122,7 @@ fun DeleteCollectionItemDialog(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Hapus File?",
+                    text = tr("Hapus File?", "Delete File?"),
                     style = MaterialTheme.typography.titleLarge,
                     color = glass.textPrimary
                 )
@@ -4042,9 +4137,9 @@ fun DeleteCollectionItemDialog(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (isBackedUp && hasLocalSource) {
-                    "Pilih hapus semua salinan atau hapus di HP saja."
+                    tr("Pilih hapus semua salinan atau hapus di HP saja.", "Choose to delete all copies or delete on this phone only.")
                 } else {
-                    "File ini akan dihapus permanen."
+                    tr("File ini akan dihapus permanen.", "This file will be permanently deleted.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
@@ -4057,7 +4152,7 @@ fun DeleteCollectionItemDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Hapus Permanen (Semua)",
+                    text = tr("Hapus Permanen (Semua)", "Delete Permanently (All)"),
                     icon = Icons.Default.Delete,
                     onClick = {
                         onConfirmDelete(DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE)
@@ -4069,7 +4164,7 @@ fun DeleteCollectionItemDialog(
 
                 if (isBackedUp && hasLocalSource) {
                     LiquidGlassButton(
-                        text = "Hapus di HP Saja (Cloud Aman)",
+                        text = tr("Hapus di HP Saja (Cloud Aman)", "Delete on Phone Only (Cloud Safe)"),
                         icon = Icons.Default.CheckCircle,
                         onClick = {
                             onConfirmDelete(DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER)
@@ -4131,7 +4226,7 @@ fun BatchDeleteCollectionItemsDialog(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Hapus ${items.size} File?",
+                    text = tr("Hapus ${items.size} File?", "Delete ${items.size} Files?"),
                     style = MaterialTheme.typography.titleLarge,
                     color = glass.textPrimary
                 )
@@ -4139,16 +4234,16 @@ fun BatchDeleteCollectionItemsDialog(
 
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "${items.size} file (${BackupAndRestoreOrchestrator.formatBytes(totalSize)}) • Terbackup: $backedUpCount/${items.size}",
+                text = tr("${items.size} file (${BackupAndRestoreOrchestrator.formatBytes(totalSize)}) • Terbackup: $backedUpCount/${items.size}", "${items.size} files (${BackupAndRestoreOrchestrator.formatBytes(totalSize)}) • Backed up: $backedUpCount/${items.size}"),
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = glass.textPrimary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (localBackedUpCount > 0) {
-                    "Pilih hapus permanen atau hapus di HP saja ($localBackedUpCount file terbackup)."
+                    tr("Pilih hapus permanen atau hapus di HP saja ($localBackedUpCount file terbackup).", "Choose permanent deletion or delete on this phone only ($localBackedUpCount files backed up).")
                 } else {
-                    "Semua ${items.size} file ini akan dihapus permanen."
+                    tr("Semua ${items.size} file ini akan dihapus permanen.", "All ${items.size} of these files will be permanently deleted.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
@@ -4161,7 +4256,7 @@ fun BatchDeleteCollectionItemsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Hapus Permanen (${items.size} File)",
+                    text = tr("Hapus Permanen (${items.size} File)", "Delete Permanently (${items.size} Files)"),
                     icon = Icons.Default.Delete,
                     onClick = {
                         onConfirmDelete(DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE)
@@ -4173,7 +4268,7 @@ fun BatchDeleteCollectionItemsDialog(
 
                 if (localBackedUpCount > 0) {
                     LiquidGlassButton(
-                        text = "Hapus di HP Saja (Cloud Aman)",
+                        text = tr("Hapus di HP Saja (Cloud Aman)", "Delete on Phone Only (Cloud Safe)"),
                         icon = Icons.Default.CheckCircle,
                         onClick = {
                             onConfirmDelete(DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER)

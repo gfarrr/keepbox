@@ -28,6 +28,7 @@ import com.example.BuildConfig
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.tr
 import com.example.update.AvailableUpdate
 import com.example.update.UpdateChecker
 import kotlinx.coroutines.delay
@@ -49,14 +50,16 @@ fun UpdateAvailableDialog(
     Dialog(onDismissRequest = onDismiss) {
         LiquidGlassCard(isDialog = true, accentGlow = glass.accentCyan) {
             Text(
-                text = "Pembaruan Tersedia",
+                text = tr("Pembaruan Tersedia", "Update Available"),
                 style = MaterialTheme.typography.titleLarge,
                 color = glass.textPrimary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Versi ${update.version.displayName()} sudah rilis. " +
-                    "Versi kamu saat ini ${BuildConfig.VERSION_NAME}.",
+                text = tr(
+                    "Versi ${update.version.displayName()} sudah rilis. Versi kamu saat ini ${BuildConfig.VERSION_NAME}.",
+                    "Version ${update.version.displayName()} is out. You are currently on version ${BuildConfig.VERSION_NAME}."
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = glass.textSecondary
             )
@@ -84,7 +87,7 @@ fun UpdateAvailableDialog(
                 if (notesScrollState.canScrollForward) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Geser catatan ke atas untuk membaca selengkapnya",
+                        text = tr("Geser catatan ke atas untuk membaca selengkapnya", "Scroll the notes up to read them in full"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
@@ -96,13 +99,13 @@ fun UpdateAvailableDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Nanti",
+                    text = tr("Nanti", "Later"),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     isPrimary = false
                 )
                 LiquidGlassButton(
-                    text = "Unduh",
+                    text = tr("Unduh", "Download"),
                     onClick = onDownload,
                     modifier = Modifier.weight(1f),
                     isPrimary = true

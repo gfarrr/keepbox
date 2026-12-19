@@ -53,6 +53,7 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -181,19 +182,19 @@ fun NotificationForwardingScreen(
                 IconButton(onClick = onBack, modifier = Modifier.testTag("btn_notification_back")) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Kembali",
+                        contentDescription = tr("Kembali", "Back"),
                         tint = glass.textPrimary
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Teruskan Notifikasi",
+                        text = tr("Teruskan Notifikasi", "Forward Notifications"),
                         style = MaterialTheme.typography.headlineMedium,
                         color = glass.textPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Notifikasi aplikasi terpilih diteruskan ke Bot Notifikasi Telegram Anda sendiri.",
+                        text = tr("Notifikasi aplikasi terpilih diteruskan ke Bot Notifikasi Telegram Anda sendiri.", "Notifications from selected apps are forwarded to your own Telegram Notification Bot."),
                         style = MaterialTheme.typography.bodySmall,
                         color = glass.textSecondary
                     )
@@ -205,16 +206,16 @@ fun NotificationForwardingScreen(
             LiquidGlassCard {
                 LiquidSectionHeader(
                     icon = Icons.Default.Notifications,
-                    title = "Akses & Status",
-                    subtitle = "Fitur opsional, mati secara bawaan",
+                    title = tr("Akses & Status", "Access & Status"),
+                    subtitle = tr("Fitur opsional, mati secara bawaan", "Optional feature, off by default"),
                     iconTint = glass.accentCyan,
                     trailing = {
                         LiquidStatusPill(
                             text = when {
-                                settings.notificationEmergencyStopped -> "BERHENTI DARURAT"
-                                !settings.notificationForwardingEnabled -> "NONAKTIF"
-                                listenerAccessGranted -> "AKTIF"
-                                else -> "AKSES BELUM DIBERIKAN"
+                                settings.notificationEmergencyStopped -> tr("BERHENTI DARURAT", "EMERGENCY STOPPED")
+                                !settings.notificationForwardingEnabled -> tr("NONAKTIF", "INACTIVE")
+                                listenerAccessGranted -> tr("AKTIF", "ACTIVE")
+                                else -> tr("AKSES BELUM DIBERIKAN", "ACCESS NOT GRANTED")
                             },
                             color = glass.accentCyan,
                             modifier = Modifier.testTag("badge_notification_forwarding")
@@ -223,8 +224,8 @@ fun NotificationForwardingScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 NotificationToggleRow(
-                    title = "Teruskan Notifikasi ke Telegram",
-                    subtitle = "Hanya aplikasi yang dipilih di bawah yang isinya dibaca dan diteruskan.",
+                    title = tr("Teruskan Notifikasi ke Telegram", "Forward Notifications to Telegram"),
+                    subtitle = tr("Hanya aplikasi yang dipilih di bawah yang isinya dibaca dan diteruskan.", "Only the apps selected below have their contents read and forwarded."),
                     checked = settings.notificationForwardingEnabled &&
                         !settings.notificationEmergencyStopped,
                     onCheckedChange = onToggleEnabled
@@ -232,16 +233,16 @@ fun NotificationForwardingScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (listenerAccessGranted) {
-                        "Akses notifikasi sudah diberikan ke aplikasi ini."
+                        tr("Akses notifikasi sudah diberikan ke aplikasi ini.", "Notification access has been granted to this app.")
                     } else {
-                        "Akses notifikasi belum diberikan. Aktifkan \"Teruskan Notifikasi ke Telegram\" di pengaturan Android. Pada Android 13+ hasil sideload, buka Info aplikasi → ⋮ → Izinkan pengaturan terbatas bila pilihan akses terkunci."
+                        tr("Akses notifikasi belum diberikan. Aktifkan \"Teruskan Notifikasi ke Telegram\" di pengaturan Android. Pada Android 13+ hasil sideload, buka Info aplikasi → ⋮ → Izinkan pengaturan terbatas bila pilihan akses terkunci.", "Notification access hasn\'t been granted yet. Enable \"Forward Notifications to Telegram\" in Android settings. On sideloaded Android 13+, open App info → ⋮ → Allow restricted settings if the access option is locked.")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.textSecondary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 LiquidGlassButton(
-                    text = "Buka Pengaturan Akses Notifikasi",
+                    text = tr("Buka Pengaturan Akses Notifikasi", "Open Notification Access Settings"),
                     icon = Icons.Default.Notifications,
                     onClick = onOpenAccessSettings,
                     modifier = Modifier.fillMaxWidth(),
@@ -255,9 +256,13 @@ fun NotificationForwardingScreen(
             LiquidGlassCard {
                 LiquidSectionHeader(
                     icon = Icons.Default.CheckCircle,
-                    title = "Pilih Aplikasi",
-                    subtitle = "${selected.size} aplikasi dipilih" +
-                        if (showSystemApps) " · ${apps.count { it.isSystem }} aplikasi sistem" else "",
+                    title = tr("Pilih Aplikasi", "Select Apps"),
+                    subtitle = tr(
+                        "${selected.size} aplikasi dipilih" +
+                            if (showSystemApps) " · ${apps.count { it.isSystem }} aplikasi sistem" else "",
+                        "${selected.size} apps selected" +
+                            if (showSystemApps) " · ${apps.count { it.isSystem }} system apps" else ""
+                    ),
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -267,7 +272,7 @@ fun NotificationForwardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_notification_app_search"),
-                    label = { Text("Cari aplikasi") },
+                    label = { Text(tr("Cari aplikasi", "Search apps")) },
                     leadingIcon = {
                         Icon(Icons.Default.Search, contentDescription = null, tint = glass.accentCyan)
                     },
@@ -277,8 +282,8 @@ fun NotificationForwardingScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 NotificationToggleRow(
-                    title = "Tampilkan aplikasi sistem",
-                    subtitle = "Aplikasi bawaan perangkat ikut ditampilkan dalam daftar.",
+                    title = tr("Tampilkan aplikasi sistem", "Show system apps"),
+                    subtitle = tr("Aplikasi bawaan perangkat ikut ditampilkan dalam daftar.", "Built-in device apps are also shown in the list."),
                     checked = showSystemApps,
                     onCheckedChange = {
                             showSystemApps = it
@@ -288,7 +293,7 @@ fun NotificationForwardingScreen(
                 if (selected.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     LiquidGlassButton(
-                        text = "Hapus Semua Pilihan",
+                        text = tr("Hapus Semua Pilihan", "Clear All Selections"),
                         icon = Icons.Default.DeleteOutline,
                         onClick = { onSelectedPackagesChange(emptySet()) },
                         modifier = Modifier.fillMaxWidth(),
@@ -356,8 +361,8 @@ fun NotificationForwardingScreen(
             LiquidGlassCard {
                 LiquidSectionHeader(
                     icon = Icons.Default.Search,
-                    title = "Filter Kata Kunci",
-                    subtitle = "Pisahkan dengan koma; kosong berarti tanpa filter",
+                    title = tr("Filter Kata Kunci", "Keyword Filter"),
+                    subtitle = tr("Pisahkan dengan koma; kosong berarti tanpa filter", "Separate with commas; empty means no filter"),
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -367,8 +372,8 @@ fun NotificationForwardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_notification_include_keywords"),
-                    label = { Text("Hanya teruskan bila mengandung") },
-                    placeholder = { Text("Contoh: pembayaran, transfer") },
+                    label = { Text(tr("Hanya teruskan bila mengandung", "Only forward if it contains")) },
+                    placeholder = { Text(tr("Contoh: pembayaran, transfer", "Example: payment, transfer")) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = inputColors
@@ -380,15 +385,15 @@ fun NotificationForwardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_notification_exclude_keywords"),
-                    label = { Text("Jangan teruskan bila mengandung") },
-                    placeholder = { Text("Contoh: promo, diskon") },
+                    label = { Text(tr("Jangan teruskan bila mengandung", "Don't forward if it contains")) },
+                    placeholder = { Text(tr("Contoh: promo, diskon", "Example: promo, discount")) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = inputColors
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 LiquidGlassButton(
-                    text = "Simpan Filter",
+                    text = tr("Simpan Filter", "Save Filter"),
                     icon = Icons.Default.CheckCircle,
                     onClick = { onSaveKeywords(includeKeywords, excludeKeywords) },
                     modifier = Modifier.fillMaxWidth(),
@@ -402,18 +407,16 @@ fun NotificationForwardingScreen(
             LiquidGlassCard {
                 LiquidSectionHeader(
                     icon = Icons.Default.Info,
-                    title = "Privasi",
-                    subtitle = "Isi notifikasi hanya ke bot Anda sendiri",
+                    title = tr("Privasi", "Privacy"),
+                    subtitle = tr("Isi notifikasi hanya ke bot Anda sendiri", "Notification contents only go to your own bot"),
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Fitur ini mati secara bawaan dan daftar aplikasi kosong sampai Anda memilih sendiri. " +
-                        "Isi notifikasi hanya dibaca dari aplikasi terpilih, lalu dikirim ke Bot Notifikasi Telegram " +
-                        "yang Anda konfigurasi — bukan ke server pengembang. Notifikasi dari aplikasi lain tidak " +
-                        "dibaca isinya; kedatangannya hanya dipakai sebagai pemicu memeriksa file backup baru. " +
-                        "Antrean tersimpan terenkripsi perangkat di database aplikasi dan terhapus setelah terkirim " +
-                        "atau kedaluwarsa 24 jam.",
+                    text = tr(
+                        "Fitur ini mati secara bawaan dan daftar aplikasi kosong sampai Anda memilih sendiri. Isi notifikasi hanya dibaca dari aplikasi terpilih, lalu dikirim ke Bot Notifikasi Telegram yang Anda konfigurasi — bukan ke server pengembang. Notifikasi dari aplikasi lain tidak dibaca isinya; kedatangannya hanya dipakai sebagai pemicu memeriksa file backup baru. Antrean tersimpan terenkripsi perangkat di database aplikasi dan terhapus setelah terkirim atau kedaluwarsa 24 jam.",
+                        "This feature is off by default and the app list stays empty until you choose apps yourself. Notification contents are only read from selected apps, then sent to the Telegram Notification Bot you configured — not to a developer server. Notifications from other apps aren't read; their arrival is only used as a trigger to check for new backup files. The queue is stored device-encrypted in the app database and is deleted after it's sent or after 24 hours."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.textSecondary
                 )
@@ -422,7 +425,7 @@ fun NotificationForwardingScreen(
                     color = glass.divider
                 )
                 LiquidGlassButton(
-                    text = "Kosongkan Antrean Notifikasi",
+                    text = tr("Kosongkan Antrean Notifikasi", "Clear Notification Queue"),
                     icon = Icons.Default.DeleteOutline,
                     onClick = onClearQueue,
                     modifier = Modifier.fillMaxWidth(),
@@ -431,7 +434,7 @@ fun NotificationForwardingScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 LiquidGlassButton(
-                    text = "Berhenti Darurat",
+                    text = tr("Berhenti Darurat", "Emergency Stop"),
                     icon = Icons.Default.WarningAmber,
                     onClick = onEmergencyStop,
                     modifier = Modifier.fillMaxWidth(),

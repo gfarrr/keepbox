@@ -87,7 +87,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -97,7 +96,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.example.R
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.db.MonitoredFolderEntity
 import com.example.data.prefs.AutoClearCacheInterval
@@ -222,13 +220,13 @@ fun SettingsScreen(
         ) {
             item {
                 Text(
-                    text = "Pengaturan & Bot",
+                    text = com.example.ui.tr("Pengaturan & Bot", "Settings & Bots"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = glass.textPrimary
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Kelola Backup Bot, Logging Bot, jaringan, performa upload, cache, dan tampilan Liquid Glass.",
+                    text = com.example.ui.tr("Kelola Backup Bot, Logging Bot, jaringan, performa upload, cache, dan tampilan Liquid Glass.", "Manage the Backup Bot, Logging Bot, network, upload performance, cache, and Liquid Glass appearance."),
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.textSecondary
                 )
@@ -239,9 +237,9 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.SmartToy,
                         title = "A. Backup Bot",
-                        subtitle = "Tujuan utama file & manifest backup",
+                        subtitle = com.example.ui.tr("Tujuan utama file & manifest backup", "Main destination for backup files & manifests"),
                         iconTint = glass.accentCyan,
-                        statusText = backupBot.status.displayLabel,
+                        statusText = botStatusLabel(backupBot.status),
                         statusColor = statusToColor(backupBot.status),
                         testTag = "settings_menu_backup_bot",
                         onClick = { selectedCategory = SettingsCategory.BACKUP_BOT }
@@ -250,9 +248,9 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Groups,
                         title = "B. Logging Bot",
-                        subtitle = "Bot terpisah khusus laporan grup log",
+                        subtitle = com.example.ui.tr("Bot terpisah khusus laporan grup log", "Separate bot dedicated to log group reports"),
                         iconTint = glass.accentViolet,
-                        statusText = loggingBot.status.displayLabel,
+                        statusText = botStatusLabel(loggingBot.status),
                         statusColor = statusToColor(loggingBot.status),
                         testTag = "settings_menu_logging_bot",
                         onClick = { selectedCategory = SettingsCategory.LOGGING_BOT }
@@ -261,10 +259,10 @@ fun SettingsScreen(
                         SettingsMenuDivider()
                         SettingsMenuRow(
                             icon = Icons.Default.Notifications,
-                            title = "C. Bot Notifikasi",
-                            subtitle = "Bot terpisah khusus teruskan notifikasi",
+                            title = com.example.ui.tr("C. Bot Notifikasi", "C. Notification Bot"),
+                            subtitle = com.example.ui.tr("Bot terpisah khusus teruskan notifikasi", "Separate bot dedicated to forwarding notifications"),
                             iconTint = glass.accentCyan,
-                            statusText = notificationBot.status.displayLabel,
+                            statusText = botStatusLabel(notificationBot.status),
                             statusColor = statusToColor(notificationBot.status),
                             testTag = "settings_menu_notification_bot",
                             onClick = { selectedCategory = SettingsCategory.NOTIFICATION_BOT }
@@ -278,7 +276,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Wifi,
                         title = com.example.ui.tr("Jaringan & Data", "Network & Data"),
-                        subtitle = settings.networkPolicy.label,
+                        subtitle = networkPolicyLabel(settings.networkPolicy),
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_network",
                         onClick = { selectedCategory = SettingsCategory.NETWORK }
@@ -287,7 +285,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Speed,
                         title = com.example.ui.tr("Performa Upload", "Upload Performance"),
-                        subtitle = "${settings.maxConcurrentUploads} file bersamaan · ${settings.uploadSpeedMode.label}",
+                        subtitle = com.example.ui.tr("${settings.maxConcurrentUploads} file bersamaan · ${uploadSpeedLabel(settings.uploadSpeedMode)}", "${settings.maxConcurrentUploads} files at once · ${uploadSpeedLabel(settings.uploadSpeedMode)}"),
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_upload_performance",
                         onClick = { selectedCategory = SettingsCategory.UPLOAD_PERFORMANCE }
@@ -297,9 +295,9 @@ fun SettingsScreen(
                         icon = Icons.Default.CloudSync,
                         title = com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories"),
                         subtitle = if (settings.autoBackupEnabled) {
-                            "Aktif · ${monitoredFolders.size} folder SAF"
+                            com.example.ui.tr("Aktif · ${monitoredFolders.size} folder SAF", "On · ${monitoredFolders.size} SAF folders")
                         } else {
-                            "Nonaktif · ${monitoredFolders.size} folder SAF"
+                            com.example.ui.tr("Nonaktif · ${monitoredFolders.size} folder SAF", "Off · ${monitoredFolders.size} SAF folders")
                         },
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_auto_backup",
@@ -313,7 +311,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.DeleteOutline,
                         title = com.example.ui.tr("Cache Pratinjau", "Preview Cache"),
-                        subtitle = "${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)} · otomatis: ${settings.autoClearCacheInterval.label}",
+                        subtitle = com.example.ui.tr("${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)} · otomatis: ${autoClearIntervalLabel(settings.autoClearCacheInterval)}", "${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)} · auto: ${autoClearIntervalLabel(settings.autoClearCacheInterval)}"),
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_preview_cache",
                         onClick = { selectedCategory = SettingsCategory.PREVIEW_CACHE }
@@ -322,7 +320,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Storage,
                         title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
-                        subtitle = "Cadangkan indeks file_id untuk ganti perangkat",
+                        subtitle = com.example.ui.tr("Cadangkan indeks file_id untuk ganti perangkat", "Back up the file_id index for switching devices"),
                         iconTint = glass.accentViolet,
                         testTag = "settings_menu_catalog",
                         onClick = { selectedCategory = SettingsCategory.CATALOG }
@@ -331,7 +329,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Palette,
                         title = com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance"),
-                        subtitle = "${themeModeLabel(settings.darkThemeMode)} · ${LiquidColorPreset.fromNameOrDefault(settings.themeColorPreset).displayName}",
+                        subtitle = "${themeModeLabel(settings.darkThemeMode)} · ${colorPresetDisplayName(LiquidColorPreset.fromNameOrDefault(settings.themeColorPreset))}",
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_appearance",
                         onClick = { selectedCategory = SettingsCategory.APPEARANCE }
@@ -344,7 +342,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Equalizer,
                         title = com.example.ui.tr("Equalizer Musik", "Music Equalizer"),
-                        subtitle = if (settings.eqEnabled) "Aktif · ${settings.eqPreset}" else "Mati",
+                        subtitle = if (settings.eqEnabled) com.example.ui.tr("Aktif · ${eqPresetDisplayName(settings.eqPreset)}", "On · ${eqPresetDisplayName(settings.eqPreset)}") else com.example.ui.tr("Mati", "Off"),
                         iconTint = glass.accentCyan,
                         testTag = "settings_menu_equalizer",
                         onClick = { selectedCategory = SettingsCategory.EQUALIZER }
@@ -385,7 +383,7 @@ fun SettingsScreen(
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Kembali",
+                        contentDescription = com.example.ui.tr("Kembali", "Back"),
                         tint = glass.textPrimary
                     )
                 }
@@ -408,11 +406,11 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.SmartToy,
                             title = "A. Backup Bot",
-                            subtitle = "Tujuan utama file & manifest backup",
+                            subtitle = com.example.ui.tr("Tujuan utama file & manifest backup", "Main destination for backup files & manifests"),
                             iconTint = glass.accentCyan,
                             trailing = {
                                 LiquidStatusPill(
-                                    text = backupBot.status.displayLabel,
+                                    text = botStatusLabel(backupBot.status),
                                     color = statusColor,
                                     modifier = Modifier.testTag("badge_status_backup_bot")
                                 )
@@ -421,7 +419,7 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Semua operasi upload file, pengiriman manifest, dan snapshot katalog hanya diarahkan ke User ID / Chat ID tujuan yang terverifikasi di bawah ini.",
+                            text = com.example.ui.tr("Semua operasi upload file, pengiriman manifest, dan snapshot katalog hanya diarahkan ke User ID / Chat ID tujuan yang terverifikasi di bawah ini.", "All file uploads, manifest deliveries, and catalog snapshots go only to the verified destination User ID / Chat ID below."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -451,8 +449,8 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("input_backup_target_id"),
-                            label = { Text("Telegram User ID / Chat ID Tujuan") },
-                            placeholder = { Text("Contoh: 123456789") },
+                            label = { Text(com.example.ui.tr("Telegram User ID / Chat ID Tujuan", "Destination Telegram User ID / Chat ID")) },
+                            placeholder = { Text(com.example.ui.tr("Contoh: 123456789", "Example: 123456789")) },
                             leadingIcon = { Icon(Icons.Default.PersonPin, contentDescription = null, tint = glass.accentCyan) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -467,7 +465,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             LiquidGlassButton(
-                                text = "Tes Koneksi",
+                                text = com.example.ui.tr("Tes Koneksi", "Test Connection"),
                                 icon = Icons.Default.NetworkCheck,
                                 onClick = onTestBackupBotConnection,
                                 enabled = !backupBotForm.isBusy,
@@ -476,7 +474,7 @@ fun SettingsScreen(
                                 testTag = "btn_test_backup_bot_connection"
                             )
                             LiquidGlassButton(
-                                text = "Verifikasi",
+                                text = com.example.ui.tr("Verifikasi", "Verify"),
                                 icon = Icons.Default.VerifiedUser,
                                 onClick = onVerifyBackupBotTarget,
                                 enabled = !backupBotForm.isBusy,
@@ -493,7 +491,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             LiquidGlassButton(
-                                text = if (backupBot.ownerIdentityPaired) "Pairing Tervalidasi" else "Pairing PIN Pemilik",
+                                text = if (backupBot.ownerIdentityPaired) com.example.ui.tr("Pairing Tervalidasi", "Pairing Verified") else com.example.ui.tr("Pairing PIN Pemilik", "Owner PIN Pairing"),
                                 icon = Icons.Default.QrCodeScanner,
                                 onClick = onOpenBackupBotPairingPin,
                                 enabled = !backupBotForm.isBusy,
@@ -525,11 +523,11 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Groups,
                             title = "B. Logging Bot",
-                            subtitle = "Bot terpisah khusus laporan grup log",
+                            subtitle = com.example.ui.tr("Bot terpisah khusus laporan grup log", "Separate bot dedicated to log group reports"),
                             iconTint = glass.accentViolet,
                             trailing = {
                                 LiquidStatusPill(
-                                    text = loggingBot.status.displayLabel,
+                                    text = botStatusLabel(loggingBot.status),
                                     color = statusColor,
                                     modifier = Modifier.testTag("badge_status_logging_bot")
                                 )
@@ -538,7 +536,7 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Wajib berbeda dari Backup Bot. Seluruh laporan aktivitas hanya diarahkan ke Telegram Group ID yang terverifikasi di bawah ini (dengan redaksi rahasia otomatis).",
+                            text = com.example.ui.tr("Wajib berbeda dari Backup Bot. Seluruh laporan aktivitas hanya diarahkan ke Telegram Group ID yang terverifikasi di bawah ini (dengan redaksi rahasia otomatis).", "Must be different from the Backup Bot. All activity reports go only to the verified Telegram Group ID below (with automatic secret redaction)."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -551,7 +549,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("input_logging_bot_token"),
-                            label = { Text("Logging Bot API Token (Terpisah)") },
+                            label = { Text(com.example.ui.tr("Logging Bot API Token (Terpisah)", "Logging Bot API Token (Separate)")) },
                             placeholder = { Text("987654321:AAH...") },
                             leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentViolet) },
                             visualTransformation = PasswordVisualTransformation(),
@@ -568,8 +566,8 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("input_logging_group_id"),
-                            label = { Text("Telegram Group ID Tujuan Log") },
-                            placeholder = { Text("Contoh: -1001234567890") },
+                            label = { Text(com.example.ui.tr("Telegram Group ID Tujuan Log", "Destination Telegram Group ID for Logs")) },
+                            placeholder = { Text(com.example.ui.tr("Contoh: -1001234567890", "Example: -1001234567890")) },
                             leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null, tint = glass.accentViolet) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -584,7 +582,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             LiquidGlassButton(
-                                text = "Tes Koneksi",
+                                text = com.example.ui.tr("Tes Koneksi", "Test Connection"),
                                 icon = Icons.Default.NetworkCheck,
                                 onClick = onTestLoggingBotConnection,
                                 enabled = !loggingBotForm.isBusy,
@@ -593,7 +591,7 @@ fun SettingsScreen(
                                 testTag = "btn_test_logging_bot_connection"
                             )
                             LiquidGlassButton(
-                                text = "Kirim Log Tes",
+                                text = com.example.ui.tr("Kirim Log Tes", "Send Test Log"),
                                 icon = Icons.AutoMirrored.Filled.Send,
                                 onClick = onSendTestLogToGroup,
                                 enabled = !loggingBotForm.isBusy,
@@ -606,7 +604,7 @@ fun SettingsScreen(
                         if (loggingBot.config != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             LiquidGlassButton(
-                                text = "Hapus Konfigurasi Logging Bot",
+                                text = com.example.ui.tr("Hapus Konfigurasi Logging Bot", "Remove Logging Bot Configuration"),
                                 icon = Icons.Default.LinkOff,
                                 onClick = { onDisconnectBot(false) },
                                 enabled = !loggingBotForm.isBusy,
@@ -624,8 +622,8 @@ fun SettingsScreen(
                         )
 
                         SettingToggleRow(
-                            title = "Teruskan Log ke Grup Telegram",
-                            subtitle = "Kirim laporan aktivitas hanya ke Group ID terkonfigurasi di atas.",
+                            title = com.example.ui.tr("Teruskan Log ke Grup Telegram", "Forward Logs to Telegram Group"),
+                            subtitle = com.example.ui.tr("Kirim laporan aktivitas hanya ke Group ID terkonfigurasi di atas.", "Send activity reports only to the Group ID configured above."),
                             checked = settings.forwardLogsToTelegram,
                             onCheckedChange = onToggleForwardLogs
                         )
@@ -640,12 +638,12 @@ fun SettingsScreen(
                         LiquidGlassCard(accentGlow = statusColor) {
                             LiquidSectionHeader(
                                 icon = Icons.Default.Notifications,
-                                title = "C. Bot Notifikasi",
-                                subtitle = "Bot terpisah khusus teruskan notifikasi",
+                                title = com.example.ui.tr("C. Bot Notifikasi", "C. Notification Bot"),
+                                subtitle = com.example.ui.tr("Bot terpisah khusus teruskan notifikasi", "Separate bot dedicated to forwarding notifications"),
                                 iconTint = glass.accentCyan,
                                 trailing = {
                                     LiquidStatusPill(
-                                        text = notificationBot.status.displayLabel,
+                                        text = botStatusLabel(notificationBot.status),
                                         color = statusColor,
                                         modifier = Modifier.testTag("badge_status_notification_bot")
                                     )
@@ -654,7 +652,7 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Opsional dan mati secara bawaan. Notifikasi hanya dari aplikasi yang Anda pilih yang diteruskan ke Chat ID / Group ID tujuan bot ketiga ini.",
+                                text = com.example.ui.tr("Opsional dan mati secara bawaan. Notifikasi hanya dari aplikasi yang Anda pilih yang diteruskan ke Chat ID / Group ID tujuan bot ketiga ini.", "Optional and off by default. Only notifications from apps you choose are forwarded to this third bot's destination Chat ID / Group ID."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = glass.textSecondary
                             )
@@ -667,7 +665,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("input_notification_bot_token"),
-                                label = { Text("Bot Notifikasi API Token (Terpisah)") },
+                                label = { Text(com.example.ui.tr("Bot Notifikasi API Token (Terpisah)", "Notification Bot API Token (Separate)")) },
                                 placeholder = { Text("555555555:AAH...") },
                                 leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentCyan) },
                                 visualTransformation = PasswordVisualTransformation(),
@@ -684,8 +682,8 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("input_notification_target_id"),
-                                label = { Text("Telegram Chat ID / Group ID Tujuan Notifikasi") },
-                                placeholder = { Text("Contoh: 123456789 atau -1001234567890") },
+                                label = { Text(com.example.ui.tr("Telegram Chat ID / Group ID Tujuan Notifikasi", "Destination Telegram Chat ID / Group ID for Notifications")) },
+                                placeholder = { Text(com.example.ui.tr("Contoh: 123456789 atau -1001234567890", "Example: 123456789 or -1001234567890")) },
                                 leadingIcon = { Icon(Icons.Default.Notifications, contentDescription = null, tint = glass.accentCyan) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
@@ -700,7 +698,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 LiquidGlassButton(
-                                    text = "Tes Koneksi",
+                                    text = com.example.ui.tr("Tes Koneksi", "Test Connection"),
                                     icon = Icons.Default.NetworkCheck,
                                     onClick = onTestNotificationBotConnection,
                                     enabled = !notificationBotForm.isBusy,
@@ -709,7 +707,7 @@ fun SettingsScreen(
                                     testTag = "btn_test_notification_bot_connection"
                                 )
                                 LiquidGlassButton(
-                                    text = "Verifikasi",
+                                    text = com.example.ui.tr("Verifikasi", "Verify"),
                                     icon = Icons.Default.VerifiedUser,
                                     onClick = onVerifyNotificationBotTarget,
                                     enabled = !notificationBotForm.isBusy,
@@ -722,7 +720,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             LiquidGlassButton(
-                                text = "Pilih Aplikasi & Privasi Notifikasi",
+                                text = com.example.ui.tr("Pilih Aplikasi & Privasi Notifikasi", "Choose Apps & Notification Privacy"),
                                 icon = Icons.Default.Notifications,
                                 onClick = onOpenNotificationForwarding,
                                 modifier = Modifier.fillMaxWidth(),
@@ -733,7 +731,7 @@ fun SettingsScreen(
                             if (notificationBot.config != null) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 LiquidGlassButton(
-                                    text = "Hapus Konfigurasi Bot Notifikasi",
+                                    text = com.example.ui.tr("Hapus Konfigurasi Bot Notifikasi", "Remove Notification Bot Configuration"),
                                     icon = Icons.Default.LinkOff,
                                     onClick = onDisconnectNotificationBot,
                                     enabled = !notificationBotForm.isBusy,
@@ -755,7 +753,7 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Wifi,
                             title = com.example.ui.tr("Jaringan & Data", "Network & Data"),
-                            subtitle = "Atur jaringan yang diizinkan untuk backup otomatis",
+                            subtitle = com.example.ui.tr("Atur jaringan yang diizinkan untuk backup otomatis", "Choose which networks automatic backup may use"),
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -767,8 +765,8 @@ fun SettingsScreen(
                                     selected = isSelected,
                                     onClick = { onSelectNetworkPolicy(mode) },
                                     radioTestTag = "radio_net_${mode.name.lowercase()}",
-                                    title = mode.label,
-                                    subtitle = mode.description
+                                    title = networkPolicyLabel(mode),
+                                    subtitle = networkPolicyDescription(mode)
                                 )
                             }
                         }
@@ -779,8 +777,8 @@ fun SettingsScreen(
                         )
 
                         SettingToggleRow(
-                            title = "Tunda File Besar (>25 MB) di Seluler",
-                            subtitle = "Hemat kuota seluler dengan menunggu Wi-Fi untuk file berukuran besar.",
+                            title = com.example.ui.tr("Tunda File Besar (>25 MB) di Seluler", "Defer Large Files (>25 MB) on Cellular"),
+                            subtitle = com.example.ui.tr("Hemat kuota seluler dengan menunggu Wi-Fi untuk file berukuran besar.", "Save cellular data by waiting for Wi-Fi for large files."),
                             checked = settings.deferLargeFilesOnCellular,
                             onCheckedChange = { onUpdateConstraints(it, null, null) }
                         )
@@ -797,7 +795,7 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Speed,
                             title = com.example.ui.tr("Performa Upload", "Upload Performance"),
-                            subtitle = "Concurrency & ritme batas laju Telegram",
+                            subtitle = com.example.ui.tr("Concurrency & ritme batas laju Telegram", "Concurrency & Telegram rate-limit pacing"),
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -806,12 +804,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             LiquidStatusPill(
-                                text = "${settings.maxConcurrentUploads} File Bersamaan",
+                                text = com.example.ui.tr("${settings.maxConcurrentUploads} File Bersamaan", "${settings.maxConcurrentUploads} Files at Once"),
                                 color = glass.accentCyan,
                                 modifier = Modifier.testTag("badge_active_concurrency")
                             )
                             LiquidStatusPill(
-                                text = "Aktif: ${settings.uploadSpeedMode.label}",
+                                text = com.example.ui.tr("Aktif: ${uploadSpeedLabel(settings.uploadSpeedMode)}", "Active: ${uploadSpeedLabel(settings.uploadSpeedMode)}"),
                                 color = glass.accentViolet,
                                 modifier = Modifier.testTag("badge_active_upload_speed")
                             )
@@ -819,13 +817,13 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "1. Jumlah Upload Bersamaan",
+                            text = com.example.ui.tr("1. Jumlah Upload Bersamaan", "1. Concurrent Uploads"),
                             style = MaterialTheme.typography.titleSmall,
                             color = glass.textPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Default: 1 file. Berlaku untuk Auto Backup & upload manual tanpa mengganggu proses aktif.",
+                            text = com.example.ui.tr("Default: 1 file. Berlaku untuk Auto Backup & upload manual tanpa mengganggu proses aktif.", "Default: 1 file. Applies to Auto Backup & manual uploads without interrupting active transfers."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -852,13 +850,13 @@ fun SettingsScreen(
                         )
 
                         Text(
-                            text = "2. Optimasi Kecepatan Upload",
+                            text = com.example.ui.tr("2. Optimasi Kecepatan Upload", "2. Upload Speed Optimization"),
                             style = MaterialTheme.typography.titleSmall,
                             color = glass.textPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Atur ritme jeda request agar stabil dan patuh pada batas laju API Telegram.",
+                            text = com.example.ui.tr("Atur ritme jeda request agar stabil dan patuh pada batas laju API Telegram.", "Set the request pacing to stay stable and within Telegram API rate limits."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -872,8 +870,8 @@ fun SettingsScreen(
                                     selected = isSelected,
                                     onClick = { onSelectUploadSpeedMode(speedMode) },
                                     radioTestTag = "radio_speed_${speedMode.name.lowercase()}",
-                                    title = if (speedMode == UploadSpeedMode.SEDANG) "${speedMode.label} (Default)" else speedMode.label,
-                                    subtitle = speedMode.description,
+                                    title = if (speedMode == UploadSpeedMode.SEDANG) com.example.ui.tr("${uploadSpeedLabel(speedMode)} (Default)", "${uploadSpeedLabel(speedMode)} (Default)") else uploadSpeedLabel(speedMode),
+                                    subtitle = uploadSpeedDescription(speedMode),
                                     badgeText = "${speedMode.interChunkDelayMs}ms / ${speedMode.interItemDelayMs}ms"
                                 )
                             }
@@ -889,7 +887,7 @@ fun SettingsScreen(
                                 .padding(10.dp)
                         ) {
                             Text(
-                                text = "Stabilitas & Rate Limit: Scheduler terpusat mematuhi retry_after HTTP 429, retry bertahap maksimal ${settings.uploadSpeedMode.maxRetryAttempts}x, dan menjaga RAM tetap ringan via streaming.",
+                                text = com.example.ui.tr("Stabilitas & Rate Limit: Scheduler terpusat mematuhi retry_after HTTP 429, retry bertahap maksimal ${settings.uploadSpeedMode.maxRetryAttempts}x, dan menjaga RAM tetap ringan via streaming.", "Stability & Rate Limit: The central scheduler honors HTTP 429 retry_after, retries gradually up to ${settings.uploadSpeedMode.maxRetryAttempts}x, and keeps RAM light via streaming."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = glass.textSecondary
                             )
@@ -904,20 +902,20 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.CloudSync,
                             title = com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories"),
-                            subtitle = "Pilih media dan batas kondisi perangkat",
+                            subtitle = com.example.ui.tr("Pilih media dan batas kondisi perangkat", "Choose media and device-condition limits"),
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(8.dp))
 
                         SettingToggleRow(
-                            title = "Sakelar Utama Auto Backup",
-                            subtitle = "Pantau perubahan MediaStore & rekonsiliasi berkala melalui WorkManager.",
+                            title = com.example.ui.tr("Sakelar Utama Auto Backup", "Auto Backup Master Switch"),
+                            subtitle = com.example.ui.tr("Pantau perubahan MediaStore & rekonsiliasi berkala melalui WorkManager.", "Watch MediaStore changes & reconcile periodically via WorkManager."),
                             checked = settings.autoBackupEnabled,
                             onCheckedChange = onToggleAutoBackup
                         )
                         SettingToggleRow(
-                            title = stringResource(R.string.standby_24x7_title),
-                            subtitle = stringResource(R.string.standby_24x7_subtitle),
+                            title = com.example.ui.tr("Mode Siaga 24/7 Nonstop", "24/7 Standby Mode"),
+                            subtitle = com.example.ui.tr("Menjaga pemantau file baru tetap aktif 24/7 di latar belakang dengan notifikasi siaga tanpa dibekukan sistem.", "Keeps the new-file watcher active 24/7 in the background with a standby notification, without being frozen by the system."),
                             checked = settings.standby24x7Enabled,
                             onCheckedChange = onToggleStandby24x7,
                             toggleModifier = Modifier.testTag("toggle_standby_24x7")
@@ -925,7 +923,7 @@ fun SettingsScreen(
                         if (isBatteryOptimized) {
                             Spacer(modifier = Modifier.height(6.dp))
                             LiquidGlassButton(
-                                text = "Izinkan Baterai Tanpa Batas (24/7)",
+                                text = com.example.ui.tr("Izinkan Baterai Tanpa Batas (24/7)", "Allow Unrestricted Battery (24/7)"),
                                 icon = Icons.Default.BatteryAlert,
                                 onClick = onRequestBatteryUnrestricted,
                                 modifier = Modifier.fillMaxWidth(),
@@ -935,20 +933,20 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                         }
                         SettingToggleRow(
-                            title = "Foto & Gambar (JPG, PNG, WEBP, HEIC, RAW)",
-                            subtitle = "Dikirim sebagai dokumen asli tanpa kompresi ulang.",
+                            title = com.example.ui.tr("Foto & Gambar (JPG, PNG, WEBP, HEIC, RAW)", "Photos & Images (JPG, PNG, WEBP, HEIC, RAW)"),
+                            subtitle = com.example.ui.tr("Dikirim sebagai dokumen asli tanpa kompresi ulang.", "Sent as original documents without recompression."),
                             checked = settings.backupPhotos,
                             onCheckedChange = { onToggleCategories(it, null, null) }
                         )
                         SettingToggleRow(
                             title = "Video (MP4, MOV, MKV, WEBM, AVI)",
-                            subtitle = "File besar otomatis dipecah per ${settings.chunkSizeMiB} MiB tanpa re-encoding.",
+                            subtitle = com.example.ui.tr("File besar otomatis dipecah per ${settings.chunkSizeMiB} MiB tanpa re-encoding.", "Large files are automatically split into ${settings.chunkSizeMiB} MiB parts without re-encoding."),
                             checked = settings.backupVideos,
                             onCheckedChange = { onToggleCategories(null, it, null) }
                         )
                         SettingToggleRow(
-                            title = "Semua Format File & Dokumen Universal",
-                            subtitle = "Mendukung PDF, ZIP, APK, Audio, Database, hingga file tanpa ekstensi.",
+                            title = com.example.ui.tr("Semua Format File & Dokumen Universal", "All File Formats & Universal Documents"),
+                            subtitle = com.example.ui.tr("Mendukung PDF, ZIP, APK, Audio, Database, hingga file tanpa ekstensi.", "Supports PDF, ZIP, APK, audio, databases, and even files without an extension."),
                             checked = settings.backupDocuments,
                             onCheckedChange = { onToggleCategories(null, null, it) }
                         )
@@ -959,14 +957,14 @@ fun SettingsScreen(
                         )
 
                         SettingToggleRow(
-                            title = "Hanya Saat Mengisi Daya",
-                            subtitle = "Jalankan Auto Backup latar belakang hanya ketika charger terpasang.",
+                            title = com.example.ui.tr("Hanya Saat Mengisi Daya", "Only While Charging"),
+                            subtitle = com.example.ui.tr("Jalankan Auto Backup latar belakang hanya ketika charger terpasang.", "Run background Auto Backup only while the charger is plugged in."),
                             checked = settings.requireCharging,
                             onCheckedChange = { onUpdateConstraints(null, it, null) }
                         )
                         SettingToggleRow(
-                            title = "Jeda Saat Baterai Lemah (<18%)",
-                            subtitle = "Hentikan sementara unggahan otomatis saat baterai hampir habis.",
+                            title = com.example.ui.tr("Jeda Saat Baterai Lemah (<18%)", "Pause on Low Battery (<18%)"),
+                            subtitle = com.example.ui.tr("Hentikan sementara unggahan otomatis saat baterai hampir habis.", "Temporarily stop automatic uploads when the battery is almost empty."),
                             checked = settings.pauseOnLowBattery,
                             onCheckedChange = { onUpdateConstraints(null, null, it) }
                         )
@@ -982,18 +980,18 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Ukuran Pemecahan File Besar",
+                                text = com.example.ui.tr("Ukuran Pemecahan File Besar", "Large File Split Size"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = glass.textPrimary
                             )
                             LiquidStatusPill(
-                                text = "${settings.chunkSizeMiB} MiB / Bagian",
+                                text = com.example.ui.tr("${settings.chunkSizeMiB} MiB / Bagian", "${settings.chunkSizeMiB} MiB / Part"),
                                 color = glass.accentCyan
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Batas unduhan getFile Bot API adalah ~20 MB. Ukuran 15 MiB direkomendasikan agar semua bagian dapat dipulihkan aman.",
+                            text = com.example.ui.tr("Batas unduhan getFile Bot API adalah ~20 MB. Ukuran 15 MiB direkomendasikan agar semua bagian dapat dipulihkan aman.", "The Bot API getFile download limit is ~20 MB. A 15 MiB size is recommended so every part can be restored safely."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -1020,12 +1018,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Folder Pantauan SAF (${monitoredFolders.size})",
+                                text = com.example.ui.tr("Folder Pantauan SAF (${monitoredFolders.size})", "Watched SAF Folders (${monitoredFolders.size})"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = glass.textPrimary
                             )
                             LiquidGlassButton(
-                                text = "Tambah Folder",
+                                text = com.example.ui.tr("Tambah Folder", "Add Folder"),
                                 icon = Icons.Default.CreateNewFolder,
                                 onClick = onAddSafFolder,
                                 isPrimary = false,
@@ -1036,7 +1034,7 @@ fun SettingsScreen(
                         if (monitoredFolders.isEmpty()) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Belum ada folder khusus yang dipilih melalui Storage Access Framework.",
+                                text = com.example.ui.tr("Belum ada folder khusus yang dipilih melalui Storage Access Framework.", "No custom folders selected via the Storage Access Framework yet."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = glass.textSecondary
                             )
@@ -1066,7 +1064,7 @@ fun SettingsScreen(
                                             )
                                         }
                                         IconButton(onClick = { onRemoveSafFolder(folder.id) }) {
-                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Hapus Folder", tint = glass.statusError)
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = com.example.ui.tr("Hapus Folder", "Remove Folder"), tint = glass.statusError)
                                         }
                                     }
                                 }
@@ -1085,7 +1083,7 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.DeleteOutline,
                             title = com.example.ui.tr("Cache Pratinjau", "Preview Cache"),
-                            subtitle = "Bebaskan ruang cache foto, vidio, & musik",
+                            subtitle = com.example.ui.tr("Bebaskan ruang cache foto, vidio, & musik", "Free up photo, video, & music cache space"),
                             iconTint = glass.accentCyan,
                             trailing = {
                                 LiquidStatusPill(
@@ -1098,7 +1096,7 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Hapus cache media yang pernah dilihat untuk menghemat penyimpanan perangkat. Sampul kecil di galeri Koleksi tetap dipertahankan.",
+                            text = com.example.ui.tr("Hapus cache media yang pernah dilihat untuk menghemat penyimpanan perangkat. Sampul kecil di galeri Koleksi tetap dipertahankan.", "Delete previously viewed media cache to save device storage. Small covers in the Collection gallery are kept."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -1106,7 +1104,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         LiquidGlassButton(
-                            text = "Hapus Cache Sekarang (${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)})",
+                            text = com.example.ui.tr("Hapus Cache Sekarang (${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)})", "Clear Cache Now (${BackupAndRestoreOrchestrator.formatBytes(previewCacheSizeBytes)})"),
                             icon = Icons.Default.DeleteOutline,
                             onClick = onClearPreviewCacheNow,
                             modifier = Modifier.fillMaxWidth(),
@@ -1125,12 +1123,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Penghapus Cache Otomatis",
+                                text = com.example.ui.tr("Penghapus Cache Otomatis", "Automatic Cache Clearing"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = glass.textPrimary
                             )
                             LiquidStatusPill(
-                                text = "Aktif: ${settings.autoClearCacheInterval.label}",
+                                text = com.example.ui.tr("Aktif: ${autoClearIntervalLabel(settings.autoClearCacheInterval)}", "Active: ${autoClearIntervalLabel(settings.autoClearCacheInterval)}"),
                                 color = if (settings.autoClearCacheInterval == AutoClearCacheInterval.OFF) glass.textSecondary else glass.statusSuccess,
                                 modifier = Modifier.testTag("badge_auto_clear_cache_interval")
                             )
@@ -1138,7 +1136,7 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Pilih jadwal pembersihan otomatis untuk cache media pratinjau:",
+                            text = com.example.ui.tr("Pilih jadwal pembersihan otomatis untuk cache media pratinjau:", "Choose an automatic cleanup schedule for the media preview cache:"),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -1155,7 +1153,7 @@ fun SettingsScreen(
                         ) {
                             firstRowIntervals.forEach { interval ->
                                 LiquidOptionChip(
-                                    label = interval.label,
+                                    label = autoClearIntervalLabel(interval),
                                     selected = settings.autoClearCacheInterval == interval,
                                     onClick = { onSelectAutoClearCacheInterval(interval) },
                                     modifier = Modifier.weight(1f),
@@ -1172,7 +1170,7 @@ fun SettingsScreen(
                         ) {
                             secondRowIntervals.forEach { interval ->
                                 LiquidOptionChip(
-                                    label = interval.label,
+                                    label = autoClearIntervalLabel(interval),
                                     selected = settings.autoClearCacheInterval == interval,
                                     onClick = { onSelectAutoClearCacheInterval(interval) },
                                     modifier = Modifier.weight(1f),
@@ -1190,12 +1188,12 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Storage,
                             title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
-                            subtitle = "Cadangkan indeks file_id untuk ganti perangkat",
+                            subtitle = com.example.ui.tr("Cadangkan indeks file_id untuk ganti perangkat", "Back up the file_id index for switching devices"),
                             iconTint = glass.accentViolet
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Telegram Bot API tidak mengizinkan bot membaca riwayat pesan lama secara bebas. Ekspor katalog atau kirim Snapshot Katalog ke tujuan Backup Bot agar indeks tetap aman.",
+                            text = com.example.ui.tr("Telegram Bot API tidak mengizinkan bot membaca riwayat pesan lama secara bebas. Ekspor katalog atau kirim Snapshot Katalog ke tujuan Backup Bot agar indeks tetap aman.", "The Telegram Bot API does not let bots freely read old message history. Export the catalog or send a Catalog Snapshot to the Backup Bot destination to keep the index safe."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -1206,7 +1204,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             LiquidGlassButton(
-                                text = "Ekspor JSON",
+                                text = com.example.ui.tr("Ekspor JSON", "Export JSON"),
                                 icon = Icons.Default.Download,
                                 onClick = onExportCatalog,
                                 modifier = Modifier.weight(1f),
@@ -1214,7 +1212,7 @@ fun SettingsScreen(
                                 testTag = "btn_export_catalog"
                             )
                             LiquidGlassButton(
-                                text = "Impor JSON",
+                                text = com.example.ui.tr("Impor JSON", "Import JSON"),
                                 icon = Icons.Default.UploadFile,
                                 onClick = onImportCatalog,
                                 modifier = Modifier.weight(1f),
@@ -1224,7 +1222,7 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         LiquidGlassButton(
-                            text = "Kirim Snapshot ke Tujuan Backup",
+                            text = com.example.ui.tr("Kirim Snapshot ke Tujuan Backup", "Send Snapshot to Backup Destination"),
                             icon = Icons.Default.CloudUpload,
                             onClick = onSendSnapshotToTelegram,
                             modifier = Modifier.fillMaxWidth(),
@@ -1240,13 +1238,13 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Equalizer,
                             title = com.example.ui.tr("Equalizer Musik", "Music Equalizer"),
-                            subtitle = "Atur suara pemutar musik Keepbox",
+                            subtitle = com.example.ui.tr("Atur suara pemutar musik Keepbox", "Shape the sound of the Keepbox music player"),
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         SettingToggleRow(
                             title = com.example.ui.tr("Aktifkan Equalizer", "Enable Equalizer"),
-                            subtitle = "Berlaku untuk musik yang diputar di Keepbox",
+                            subtitle = com.example.ui.tr("Berlaku untuk musik yang diputar di Keepbox. Bass Boost mengikuti band rendah (60/230 Hz) dan ikut mati saat equalizer dimatikan.", "Applies to music played in Keepbox. Bass Boost follows the low bands (60/230 Hz) and turns off with the equalizer."),
                             checked = settings.eqEnabled,
                             onCheckedChange = { enabled ->
                                 onChangeEqSettings(enabled, settings.eqPreset, settings.eqBandLevelsMb)
@@ -1256,11 +1254,11 @@ fun SettingsScreen(
                         val presets = remember {
                             listOf(
                                 "FLAT" to listOf(0, 0, 0, 0, 0),
-                                "BASS" to listOf(600, 400, 0, -200, -200),
-                                "TREBLE" to listOf(-200, -100, 0, 400, 600),
-                                "VOKAL" to listOf(-300, 0, 500, 400, 0),
-                                "POP" to listOf(300, 100, 300, 200, 300),
-                                "ROCK" to listOf(500, 200, -100, 300, 500)
+                                "BASS" to listOf(1400, 1000, 200, -400, -500),
+                                "TREBLE" to listOf(-500, -300, 0, 900, 1400),
+                                "VOKAL" to listOf(-600, -200, 900, 1000, 200),
+                                "POP" to listOf(700, 400, 600, 700, 800),
+                                "ROCK" to listOf(1100, 600, -300, 700, 1200)
                             )
                         }
                         Text("Preset", style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
@@ -1271,7 +1269,7 @@ fun SettingsScreen(
                         ) {
                             presets.forEach { (name, levels) ->
                                 LiquidOptionChip(
-                                    label = name.lowercase().replaceFirstChar { it.uppercase() },
+                                    label = eqPresetDisplayName(name),
                                     selected = settings.eqPreset == name,
                                     onClick = { onChangeEqSettings(true, name, levels) },
                                     testTag = "eq_preset_${name.lowercase()}"
@@ -1279,7 +1277,51 @@ fun SettingsScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(16.dp))
-                        val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3,6 kHz", "14 kHz")
+                        // Bass Boost: satu slider 0..+15 dB yang menggerakkan band
+                        // 60 Hz penuh + 230 Hz sebesar 70%-nya; mesin musik
+                        // menurunkan kekuatan efek BassBoost Android dari kedua
+                        // band rendah itu, jadi ikut tersimpan & ikut saklar EQ.
+                        var localBassDb by remember(settings.eqBandLevelsMb.getOrElse(0) { 0 }) {
+                            mutableStateOf(
+                                (settings.eqBandLevelsMb.getOrElse(0) { 0 } / 100f)
+                                    .coerceIn(0f, 15f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                com.example.ui.tr("Bass Boost", "Bass Boost"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = glass.textPrimary
+                            )
+                            Text(
+                                "${if (localBassDb > 0) "+" else ""}${localBassDb.toInt()} dB",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = glass.textSecondary
+                            )
+                        }
+                        Slider(
+                            value = localBassDb,
+                            onValueChange = { value -> localBassDb = value },
+                            onValueChangeFinished = {
+                                val newLevels = settings.eqBandLevelsMb.toMutableList()
+                                while (newLevels.size < 5) newLevels.add(0)
+                                newLevels[0] = (localBassDb * 100).toInt()
+                                newLevels[1] = (localBassDb * 70).toInt()
+                                onChangeEqSettings(true, "CUSTOM", newLevels)
+                            },
+                            valueRange = 0f..15f,
+                            steps = 14,
+                            colors = SliderDefaults.colors(
+                                thumbColor = glass.accentCyan,
+                                activeTrackColor = glass.accentCyan
+                            ),
+                            modifier = Modifier.testTag("eq_bass_boost")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", com.example.ui.tr("3,6 kHz", "3.6 kHz"), "14 kHz")
                         bandLabels.forEachIndexed { index, label ->
                             var localDb by remember(index, settings.eqBandLevelsMb.getOrElse(index) { 0 }) {
                                 mutableStateOf(settings.eqBandLevelsMb.getOrElse(index) { 0 } / 100f)
@@ -1302,10 +1344,10 @@ fun SettingsScreen(
                                     val newLevels = settings.eqBandLevelsMb.toMutableList()
                                     while (newLevels.size < 5) newLevels.add(0)
                                     newLevels[index] = (localDb * 100).toInt()
-                                    onChangeEqSettings(settings.eqEnabled, "CUSTOM", newLevels)
+                                    onChangeEqSettings(true, "CUSTOM", newLevels)
                                 },
-                                valueRange = -12f..12f,
-                                steps = 23,
+                                valueRange = -15f..15f,
+                                steps = 29,
                                 colors = SliderDefaults.colors(
                                     thumbColor = glass.accentCyan,
                                     activeTrackColor = glass.accentCyan
@@ -1392,17 +1434,17 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Palette,
                             title = com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance"),
-                            subtitle = "Palet lembut & nyaman di mata untuk siang maupun malam",
+                            subtitle = com.example.ui.tr("Palet lembut & nyaman di mata untuk siang maupun malam", "A soft palette that is easy on the eyes, day or night"),
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(12.dp))
 
                         val themeModes = remember { listOf("DARK", "LIGHT", "SYSTEM") }
-                        val themeOptions = remember {
+                        val themeOptions = remember(com.example.ui.AppLanguageState.code) {
                             listOf(
-                                LiquidSegmentOption("Gelap", "theme_mode_dark"),
-                                LiquidSegmentOption("Terang", "theme_mode_light"),
-                                LiquidSegmentOption("Sistem", "theme_mode_system")
+                                LiquidSegmentOption(com.example.ui.tr("Gelap", "Dark"), "theme_mode_dark"),
+                                LiquidSegmentOption(com.example.ui.tr("Terang", "Light"), "theme_mode_light"),
+                                LiquidSegmentOption(com.example.ui.tr("Sistem", "System"), "theme_mode_system")
                             )
                         }
                         val selectedThemeIdx = themeModes.indexOf(settings.darkThemeMode).let { if (it < 0) 0 else it }
@@ -1426,12 +1468,12 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Perpaduan Warna",
+                                text = com.example.ui.tr("Perpaduan Warna", "Color Pairing"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = glass.textPrimary
                             )
                             LiquidStatusPill(
-                                text = "${activePreset.displayName} (${activePreset.pairLabel})",
+                                text = "${colorPresetDisplayName(activePreset)} (${colorPresetPairLabel(activePreset)})",
                                 color = glass.accentCyan
                             )
                         }
@@ -1477,16 +1519,21 @@ fun SettingsScreen(
                                     Icon(Icons.Default.Info, contentDescription = null, tint = glass.statusWarning, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Catatan Keamanan & Batasan Platform",
+                                        text = com.example.ui.tr("Catatan Keamanan & Batasan Platform", "Security Notes & Platform Limits"),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = glass.textPrimary
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "• Aplikasi tidak pernah mengirim data secara otomatis ke Chat ID yang tidak dikonfigurasi.\n" +
+                                    text = com.example.ui.tr(
+                                        "• Aplikasi tidak pernah mengirim data secara otomatis ke Chat ID yang tidak dikonfigurasi.\n" +
                                         "• Jika ID tujuan diubah, antrean otomatis dihentikan hingga tujuan baru diverifikasi ulang.\n" +
-                                        "• Token dilindungi AES-256-GCM Android Keystore dan selalu diredaksi dari seluruh log.",
+                                            "• Token dilindungi AES-256-GCM Android Keystore dan selalu diredaksi dari seluruh log.",
+                                        "• The app never sends data automatically to an unconfigured Chat ID.\n" +
+                                        "• If the destination ID changes, the queue stops automatically until the new destination is re-verified.\n" +
+                                        "• Tokens are protected by AES-256-GCM Android Keystore and always redacted from all logs."
+                                ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = glass.textSecondary
                                 )
@@ -1500,24 +1547,119 @@ fun SettingsScreen(
 }
 
 /** Kategori sub-halaman Pengaturan; judul dipakai di header sub-halaman. */
-private enum class SettingsCategory(val title: String) {
-    BACKUP_BOT("A. Backup Bot"),
-    LOGGING_BOT("B. Logging Bot"),
-    NOTIFICATION_BOT("C. Bot Notifikasi"),
-    NETWORK("Jaringan & Data"),
-    UPLOAD_PERFORMANCE("Performa Upload"),
-    AUTO_BACKUP("Auto Backup & Kategori"),
-    PREVIEW_CACHE("Cache Pratinjau"),
-    CATALOG("Katalog & Pemulihan Indeks"),
-    APPEARANCE("Tampilan Liquid Glass"),
-    EQUALIZER("Equalizer Musik"),
-    LANGUAGE("Bahasa")
+private enum class SettingsCategory {
+    BACKUP_BOT, LOGGING_BOT, NOTIFICATION_BOT, NETWORK, UPLOAD_PERFORMANCE,
+    AUTO_BACKUP, PREVIEW_CACHE, CATALOG, APPEARANCE, EQUALIZER, LANGUAGE;
+
+    val title: String
+        get() = when (this) {
+            BACKUP_BOT -> "A. Backup Bot"
+            LOGGING_BOT -> "B. Logging Bot"
+            NOTIFICATION_BOT -> com.example.ui.tr("C. Bot Notifikasi", "C. Notification Bot")
+            NETWORK -> com.example.ui.tr("Jaringan & Data", "Network & Data")
+            UPLOAD_PERFORMANCE -> com.example.ui.tr("Performa Upload", "Upload Performance")
+            AUTO_BACKUP -> com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories")
+            PREVIEW_CACHE -> com.example.ui.tr("Cache Pratinjau", "Preview Cache")
+            CATALOG -> com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery")
+            APPEARANCE -> com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance")
+            EQUALIZER -> com.example.ui.tr("Equalizer Musik", "Music Equalizer")
+            LANGUAGE -> com.example.ui.tr("Bahasa", "Language")
+        }
 }
 
 private fun themeModeLabel(mode: String): String = when (mode) {
-    "LIGHT" -> "Terang"
-    "SYSTEM" -> "Sistem"
-    else -> "Gelap"
+    "LIGHT" -> com.example.ui.tr("Terang", "Light")
+    "SYSTEM" -> com.example.ui.tr("Sistem", "System")
+    else -> com.example.ui.tr("Gelap", "Dark")
+}
+
+/** Label enum dari lapisan data dipetakan di sini agar ikut bahasa aplikasi. */
+private fun networkPolicyLabel(mode: NetworkPolicyMode): String = when (mode) {
+    NetworkPolicyMode.WIFI_ONLY -> com.example.ui.tr("Wi-Fi saja", "Wi-Fi only")
+    NetworkPolicyMode.CELLULAR_ONLY -> com.example.ui.tr("Data seluler saja", "Cellular data only")
+    NetworkPolicyMode.WIFI_AND_CELLULAR -> com.example.ui.tr("Wi-Fi + data seluler", "Wi-Fi + cellular data")
+}
+
+private fun networkPolicyDescription(mode: NetworkPolicyMode): String = when (mode) {
+    NetworkPolicyMode.WIFI_ONLY -> com.example.ui.tr(
+        "Hanya mencadangkan saat terhubung ke Wi-Fi (tanpa kuota seluler)",
+        "Back up only while connected to Wi-Fi (no cellular data)"
+    )
+    NetworkPolicyMode.CELLULAR_ONLY -> com.example.ui.tr(
+        "Hanya mencadangkan saat menggunakan jaringan data seluler",
+        "Back up only while using the cellular data network"
+    )
+    NetworkPolicyMode.WIFI_AND_CELLULAR -> com.example.ui.tr(
+        "Menggunakan jaringan aktif apa pun yang tersedia",
+        "Use any available active network"
+    )
+}
+
+private fun uploadSpeedLabel(mode: UploadSpeedMode): String = when (mode) {
+    UploadSpeedMode.LAMBAT -> com.example.ui.tr("Lambat", "Slow")
+    UploadSpeedMode.SEDANG -> com.example.ui.tr("Sedang", "Medium")
+    UploadSpeedMode.CEPAT -> com.example.ui.tr("Cepat", "Fast")
+}
+
+private fun uploadSpeedDescription(mode: UploadSpeedMode): String = when (mode) {
+    UploadSpeedMode.LAMBAT -> com.example.ui.tr(
+        "Pembatasan laju request dan throttling stream (buffer 128 KB, jeda 1,2 dtk antar bagian, 1,5 dtk antar file) khusus untuk menghemat bandwidth pada koneksi terbatas.",
+        "Request rate limiting and stream throttling (128 KB buffer, 1.2 s pause between parts, 1.5 s between files) to save bandwidth on limited connections."
+    )
+    UploadSpeedMode.SEDANG -> com.example.ui.tr(
+        "Konfigurasi seimbang tanpa pembatasan stream (buffer 512 KB, jeda ringan 50 ms antar bagian, 80 ms antar file) agar tetap kencang namun ramah rate limit.",
+        "Balanced configuration without stream throttling (512 KB buffer, light 50 ms pause between parts, 80 ms between files) to stay fast yet rate-limit friendly."
+    )
+    UploadSpeedMode.CEPAT -> com.example.ui.tr(
+        "Kecepatan penuh tanpa jeda maupun pembatasan stream (buffer turbo 1 MB, paralel penuh) dengan tetap mematuhi rate limit HTTP 429 Telegram.",
+        "Full speed with no pauses or stream throttling (1 MB turbo buffer, full parallelism) while still honoring Telegram's HTTP 429 rate limit."
+    )
+}
+
+private fun autoClearIntervalLabel(interval: AutoClearCacheInterval): String = when (interval) {
+    AutoClearCacheInterval.OFF -> "Off"
+    AutoClearCacheInterval.MIN_5 -> com.example.ui.tr("5 menit", "5 minutes")
+    AutoClearCacheInterval.MIN_15 -> com.example.ui.tr("15 menit", "15 minutes")
+    AutoClearCacheInterval.MIN_30 -> com.example.ui.tr("30 menit", "30 minutes")
+    AutoClearCacheInterval.HOUR_1 -> com.example.ui.tr("1 jam", "1 hour")
+    AutoClearCacheInterval.HOUR_5 -> com.example.ui.tr("5 jam", "5 hours")
+    AutoClearCacheInterval.HOUR_24 -> com.example.ui.tr("24 jam", "24 hours")
+}
+
+private fun botStatusLabel(status: BotConfigStatus): String = when (status) {
+    BotConfigStatus.BELUM_DIKONFIGURASI -> com.example.ui.tr("BELUM DIKONFIGURASI", "NOT CONFIGURED")
+    BotConfigStatus.BELUM_DIVERIFIKASI -> com.example.ui.tr("BELUM DIVERIFIKASI", "NOT VERIFIED")
+    BotConfigStatus.BERHASIL -> com.example.ui.tr("BERHASIL", "CONNECTED")
+    BotConfigStatus.GAGAL -> com.example.ui.tr("GAGAL", "FAILED")
+}
+
+private fun eqPresetDisplayName(preset: String): String = when (preset) {
+    "FLAT" -> "Flat"
+    "BASS" -> "Bass"
+    "TREBLE" -> "Treble"
+    "VOKAL" -> com.example.ui.tr("Vokal", "Vocal")
+    "POP" -> "Pop"
+    "ROCK" -> "Rock"
+    "CUSTOM" -> com.example.ui.tr("Kustom", "Custom")
+    else -> preset.lowercase().replaceFirstChar { it.uppercase() }
+}
+
+private fun colorPresetDisplayName(preset: LiquidColorPreset): String = when (preset) {
+    LiquidColorPreset.AURORA -> "Aurora"
+    LiquidColorPreset.EMERALD_GOLD -> com.example.ui.tr("Zamrud", "Emerald")
+    LiquidColorPreset.ROSE_VIOLET -> "Sakura"
+    LiquidColorPreset.SUNSET_AMBER -> com.example.ui.tr("Senja", "Sunset")
+    LiquidColorPreset.FOREST_TEAL -> com.example.ui.tr("Rimba", "Forest")
+    LiquidColorPreset.OCEAN_BLUE -> com.example.ui.tr("Samudra", "Ocean")
+}
+
+private fun colorPresetPairLabel(preset: LiquidColorPreset): String = when (preset) {
+    LiquidColorPreset.AURORA -> com.example.ui.tr("Ungu • Hijau", "Purple • Green")
+    LiquidColorPreset.EMERALD_GOLD -> com.example.ui.tr("Hijau • Emas", "Green • Gold")
+    LiquidColorPreset.ROSE_VIOLET -> com.example.ui.tr("Mawar • Ungu", "Rose • Purple")
+    LiquidColorPreset.SUNSET_AMBER -> com.example.ui.tr("Koral • Berry", "Coral • Berry")
+    LiquidColorPreset.FOREST_TEAL -> com.example.ui.tr("Toska • Mint", "Teal • Mint")
+    LiquidColorPreset.OCEAN_BLUE -> com.example.ui.tr("Biru • Indigo", "Blue • Indigo")
 }
 
 /** Grup menu: label kecil di atas satu kartu membulat berisi baris-baris. */
@@ -1656,7 +1798,7 @@ private fun SettingsDonationFooter() {
             textAlign = TextAlign.Center
         )
         Text(
-            text = "by_gfar · dibuat dengan ❤️",
+            text = com.example.ui.tr("by_gfar · dibuat dengan ❤️", "by_gfar · made with ❤️"),
             style = MaterialTheme.typography.bodySmall,
             color = glass.textSecondary,
             textAlign = TextAlign.Center
@@ -1667,14 +1809,18 @@ private fun SettingsDonationFooter() {
         Dialog(onDismissRequest = { showDonation = false }) {
             LiquidGlassCard(isDialog = true, accentGlow = glass.accentCyan) {
                 Text(
-                    text = "Dukung Pengembang",
+                    text = com.example.ui.tr("Dukung Pengembang", "Support the Developer"),
                     style = MaterialTheme.typography.titleLarge,
                     color = glass.textPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Aplikasi ini gratis tanpa langganan. Donasi sukarela " +
-                        "membantu pengembangan berikutnya.",
+                    text = com.example.ui.tr(
+                        "Aplikasi ini gratis tanpa langganan. Donasi sukarela " +
+                            "membantu pengembangan berikutnya.",
+                        "This app is free with no subscription. Voluntary donations " +
+                            "help fund future development."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = glass.textSecondary
                 )
@@ -1696,16 +1842,16 @@ private fun SettingsDonationFooter() {
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 listOf(
-                    "USDT · Jaringan BEP20" to
+                    com.example.ui.tr("USDT · Jaringan BEP20", "USDT · BEP20 Network") to
                         "0x902808fac9d9C698C16674450a3E585Ca322501e",
-                    "USDT · Jaringan Tron (TRC-20)" to
+                    com.example.ui.tr("USDT · Jaringan Tron (TRC-20)", "USDT · Tron Network (TRC-20)") to
                         "TMvaX8ejQry14f8suxnKeU3svxzssbwRgz",
-                    "BTC · Jaringan Bitcoin" to
+                    com.example.ui.tr("BTC · Jaringan Bitcoin", "BTC · Bitcoin Network") to
                         "bc1qw5tmzs84m2jylne9p3wku7yzqd4e24m9xh09fj"
                 ).forEach { (label, address) ->
                     LiquidGlassButton(
-                        text = if (copiedLabel == label) "Tersalin ✓ $label"
-                        else "Salin $label",
+                        text = if (copiedLabel == label) com.example.ui.tr("Tersalin ✓ $label", "Copied ✓ $label")
+                        else com.example.ui.tr("Salin $label", "Copy $label"),
                         onClick = {
                             clipboard.setText(AnnotatedString(address))
                             copiedLabel = label
@@ -1716,7 +1862,7 @@ private fun SettingsDonationFooter() {
                     Spacer(modifier = Modifier.height(8.dp))
                 }
                 Text(
-                    text = "Periksa jaringan tujuan sebelum mengirim kripto.",
+                    text = com.example.ui.tr("Periksa jaringan tujuan sebelum mengirim kripto.", "Check the destination network before sending crypto."),
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.textSecondary
                 )
@@ -1775,7 +1921,7 @@ private fun ColorPresetSwatchTile(
             if (selected) {
                 Icon(
                     imageVector = Icons.Default.Check,
-                    contentDescription = "Aktif",
+                    contentDescription = com.example.ui.tr("Aktif", "Active"),
                     tint = Color(0xFF0E141B),
                     modifier = Modifier.size(16.dp)
                 )
@@ -1784,7 +1930,7 @@ private fun ColorPresetSwatchTile(
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = preset.displayName,
+                text = colorPresetDisplayName(preset),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                 ),
@@ -1793,7 +1939,7 @@ private fun ColorPresetSwatchTile(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = preset.pairLabel,
+                text = colorPresetPairLabel(preset),
                 style = MaterialTheme.typography.labelSmall,
                 color = glass.textSecondary,
                 maxLines = 1,

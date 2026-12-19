@@ -80,6 +80,7 @@ import com.example.data.db.distinctForActivity
 import com.example.data.db.transferOperationType
 import com.example.data.prefs.UploadSpeedMode
 import com.example.security.SecureTokenStore
+import com.example.ui.AppLanguageState
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidHorizontalChipRow
@@ -89,6 +90,7 @@ import com.example.ui.components.LiquidSegmentOption
 import com.example.ui.components.LiquidSegmentedBar
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.tr
 import com.example.worker.BackupForegroundService
 import com.example.logging.BackgroundEventLog
 import com.example.worker.BootRecoveryReceiver
@@ -101,13 +103,19 @@ import kotlinx.coroutines.withContext
 import java.util.Date
 import java.util.Locale
 
-enum class TransferActivitySectionFilter(val label: String, val tagSuffix: String) {
-    ALL("Semua", "all"),
-    ACTIVE_UPLOAD("Upload Aktif", "upload"),
-    ACTIVE_DOWNLOAD_RESTORE("Download & Restore Aktif", "download"),
-    WAITING_QUEUE("Antrean Menunggu", "waiting"),
-    COMPLETED("Selesai", "completed"),
-    FAILED("Gagal", "failed")
+enum class TransferActivitySectionFilter(
+    private val labelId: String,
+    private val labelEn: String,
+    val tagSuffix: String
+) {
+    ALL("Semua", "All", "all"),
+    ACTIVE_UPLOAD("Upload Aktif", "Active Uploads", "upload"),
+    ACTIVE_DOWNLOAD_RESTORE("Download & Restore Aktif", "Active Downloads & Restores", "download"),
+    WAITING_QUEUE("Antrean Menunggu", "Waiting Queue", "waiting"),
+    COMPLETED("Selesai", "Completed", "completed"),
+    FAILED("Gagal", "Failed", "failed");
+
+    val label: String get() = tr(labelId, labelEn)
 }
 
 private val TRANSIENT_TRANSFER_STATUSES = setOf(
@@ -182,7 +190,9 @@ fun ActivityAndQueueScreen(
     val glass = LocalLiquidGlassColors.current
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Aktivitas Transfer, 1 = Log Aktivitas & Telegram, 2 = Diagnostik 24/7
     var selectedSectionFilter by remember { mutableStateOf(TransferActivitySectionFilter.ALL) }
-    val dateFormat = remember { SimpleDateFormat("dd MMM HH:mm:ss", Locale.forLanguageTag("id-ID")) }
+    val dateFormat = remember(AppLanguageState.code) {
+        SimpleDateFormat("dd MMM HH:mm:ss", Locale.forLanguageTag(tr("id-ID", "en-US")))
+    }
 
     // Kunci dedup yang sama dengan hitungan antrean Beranda/badge
     // (activityDistinctKey): baris antrean tidak tertutup baris
@@ -302,7 +312,7 @@ fun ActivityAndQueueScreen(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = "Pantau upload, download, restore, antrean, log Telegram, dan diagnostik 24/7.",
+            text = tr("Pantau upload, download, restore, antrean, log Telegram, dan diagnostik 24/7.", "Monitor uploads, downloads, restores, the queue, Telegram logs, and 24/7 diagnostics."),
             style = MaterialTheme.typography.bodySmall,
             color = glass.textSecondary
         )
@@ -311,21 +321,21 @@ fun ActivityAndQueueScreen(
 
         LiquidHorizontalChipRow(modifier = Modifier.fillMaxWidth()) {
             LiquidStatusPill(
-                text = "Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} File",
+                text = tr("Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} File", "Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} Files"),
                 color = glass.accentCyan,
                 modifier = Modifier.testTag("queue_pill_concurrency")
             )
             LiquidStatusPill(
-                text = "Kecepatan: ${uploadSpeedMode.label}",
+                text = tr("Kecepatan: ${uploadSpeedMode.label}", "Speed: ${uploadSpeedMode.label}"),
                 color = glass.accentViolet,
                 modifier = Modifier.testTag("queue_pill_upload_speed")
             )
             val activeTotal = activeUploadItems.size + activeDownloadRestoreItems.size
             LiquidStatusPill(
                 text = if (activeTotal > 0) {
-                    "Aktif: ${activeUploadItems.size} Upload • ${activeDownloadRestoreItems.size} Unduh/Restore"
+                    tr("Aktif: ${activeUploadItems.size} Upload • ${activeDownloadRestoreItems.size} Unduh/Restore", "Active: ${activeUploadItems.size} Uploads • ${activeDownloadRestoreItems.size} Downloads/Restores")
                 } else {
-                    "Antrean Tunggu: ${waitingQueueItems.size}"
+                    tr("Antrean Tunggu: ${waitingQueueItems.size}", "Waiting Queue: ${waitingQueueItems.size}")
                 },
                 color = if (activeTotal > 0) glass.statusSuccess else glass.statusWarning,
                 modifier = Modifier.testTag("queue_pill_status")
@@ -344,11 +354,11 @@ fun ActivityAndQueueScreen(
         Spacer(modifier = Modifier.height(12.dp))
 
         // Segmented Sub-Tab (rapi tanpa teks meluber)
-        val subTabOptions = remember(displayItems.size, logs.size, systemDiagnostics.size) {
+        val subTabOptions = remember(displayItems.size, logs.size, systemDiagnostics.size, AppLanguageState.code) {
             listOf(
-                LiquidSegmentOption("Aktivitas (${displayItems.size})", "activity_subtab_0"),
-                LiquidSegmentOption("Log (${logs.size})", "activity_subtab_1"),
-                LiquidSegmentOption("Diagnostik (${systemDiagnostics.size})", "activity_subtab_2")
+                LiquidSegmentOption(tr("Aktivitas (${displayItems.size})", "Activity (${displayItems.size})"), "activity_subtab_0"),
+                LiquidSegmentOption(tr("Log (${logs.size})", "Log (${logs.size})"), "activity_subtab_1"),
+                LiquidSegmentOption(tr("Diagnostik (${systemDiagnostics.size})", "Diagnostics (${systemDiagnostics.size})"), "activity_subtab_2")
             )
         }
         LiquidSegmentedBar(
@@ -431,9 +441,9 @@ fun ActivityAndQueueScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isFailedFilter) {
-                                "$clearableFailedCount transfer gagal dapat dibersihkan"
+                                tr("$clearableFailedCount transfer gagal dapat dibersihkan", "$clearableFailedCount failed transfers can be cleared")
                             } else {
-                                "${completedItems.size} selesai • $clearableFailedCount gagal"
+                                tr("${completedItems.size} selesai • $clearableFailedCount gagal", "${completedItems.size} completed • $clearableFailedCount failed")
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = glass.textPrimary,
@@ -441,7 +451,7 @@ fun ActivityAndQueueScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Koleksi cloud & transfer aktif tetap aman",
+                            text = tr("Koleksi cloud & transfer aktif tetap aman", "Your cloud collection & active transfers stay safe"),
                             style = MaterialTheme.typography.labelSmall,
                             color = glass.textSecondary,
                             maxLines = 1,
@@ -449,7 +459,7 @@ fun ActivityAndQueueScreen(
                         )
                     }
                     LiquidGlassButton(
-                        text = if (isFailedFilter) "Bersihkan Gagal" else "Bersihkan Riwayat",
+                        text = if (isFailedFilter) tr("Bersihkan Gagal", "Clear Failed") else tr("Bersihkan Riwayat", "Clear History"),
                         icon = Icons.Default.DeleteSweep,
                         onClick = { onClearActivityHistory(isFailedFilter) },
                         isPrimary = false,
@@ -462,13 +472,13 @@ fun ActivityAndQueueScreen(
             if (filteredTransferItems.isEmpty()) {
                 LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Belum Ada Pekerjaan pada Kategori '${selectedSectionFilter.label}'",
+                        text = tr("Belum Ada Pekerjaan pada Kategori '${selectedSectionFilter.label}'", "No Jobs in the '${selectedSectionFilter.label}' Category Yet"),
                         style = MaterialTheme.typography.titleMedium,
                         color = glass.textPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Setiap proses upload aktif, download/restore aktif, antrean menunggu, pekerjaan selesai, maupun pekerjaan gagal akan ditampilkan secara akurat di sini.",
+                        text = tr("Setiap proses upload aktif, download/restore aktif, antrean menunggu, pekerjaan selesai, maupun pekerjaan gagal akan ditampilkan secara akurat di sini.", "Every active upload, active download/restore, waiting queue item, completed job, and failed job will be shown accurately here."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -503,7 +513,7 @@ fun ActivityAndQueueScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Kirim Log ke Telegram",
+                    text = tr("Kirim Log ke Telegram", "Send Log to Telegram"),
                     icon = Icons.AutoMirrored.Filled.Send,
                     onClick = onFlushLogsToTelegram,
                     modifier = Modifier.weight(1f),
@@ -531,7 +541,7 @@ fun ActivityAndQueueScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Semua event backup, restore, perubahan jaringan, dan verifikasi bot akan tercatat di sini dengan redaksi token otomatis.",
+                        text = tr("Semua event backup, restore, perubahan jaringan, dan verifikasi bot akan tercatat di sini dengan redaksi token otomatis.", "All backup, restore, network-change, and bot-verification events will be recorded here with automatic token redaction."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -602,7 +612,7 @@ private fun SystemDiagnosticsTabContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "Ekspor Laporan",
+                    text = tr("Ekspor Laporan", "Export Report"),
                     icon = Icons.AutoMirrored.Filled.Send,
                     onClick = {
                         runCatching {
@@ -615,7 +625,7 @@ private fun SystemDiagnosticsTabContent(
                                 putExtra(Intent.EXTRA_SUBJECT, "Keepbox — Forensic Diagnostic Report")
                                 putExtra(Intent.EXTRA_TEXT, reportText)
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "Ekspor Laporan Forensik"))
+                            context.startActivity(Intent.createChooser(sendIntent, tr("Ekspor Laporan Forensik", "Export Forensic Report")))
                         }
                     },
                     modifier = Modifier.weight(1f),
@@ -637,8 +647,8 @@ private fun SystemDiagnosticsTabContent(
             LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                 LiquidSectionHeader(
                     icon = Icons.Default.Info,
-                    title = "Log Latar Belakang",
-                    subtitle = "Rekaman boot, watchdog, trigger, dan service — kirim file ini bila backup diam",
+                    title = tr("Log Latar Belakang", "Background Log"),
+                    subtitle = tr("Rekaman boot, watchdog, trigger, dan service — kirim file ini bila backup diam", "Boot, watchdog, trigger, and service records — send this file if backup goes quiet"),
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -676,41 +686,42 @@ private fun SystemDiagnosticsTabContent(
                 val shareLogScope = rememberCoroutineScope()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "• Ukuran log: $logSizeKb KB",
+                        text = tr("• Ukuran log: $logSizeKb KB", "• Log size: $logSizeKb KB"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Boot terakhir: $lastBoot",
+                        text = tr("• Boot terakhir: $lastBoot", "• Last boot: $lastBoot"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Watchdog terakhir: $lastWatchdog",
+                        text = tr("• Watchdog terakhir: $lastWatchdog", "• Last watchdog: $lastWatchdog"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Job native terakhir: $lastNative",
+                        text = tr("• Job native terakhir: $lastNative", "• Last native job: $lastNative"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Scan terakhir: $lastScan",
+                        text = tr("• Scan terakhir: $lastScan", "• Last scan: $lastScan"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Watchdog aktif: ${backgroundLogSummary.watchdogActive}" +
-                            " • Job native terdaftar: ${backgroundLogSummary.nativeJobsRegistered}" +
-                            " • Service foreground: ${BackupForegroundService.isServiceCurrentlyForeground}",
+                        text = tr(
+                            "• Watchdog aktif: ${backgroundLogSummary.watchdogActive} • Job native terdaftar: ${backgroundLogSummary.nativeJobsRegistered} • Service foreground: ${BackupForegroundService.isServiceCurrentlyForeground}",
+                            "• Watchdog active: ${backgroundLogSummary.watchdogActive} • Native jobs registered: ${backgroundLogSummary.nativeJobsRegistered} • Foreground service: ${BackupForegroundService.isServiceCurrentlyForeground}"
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 LiquidGlassButton(
-                    text = "Bagikan Log .txt",
+                    text = tr("Bagikan Log .txt", "Share Log .txt"),
                     icon = Icons.AutoMirrored.Filled.Send,
                     onClick = {
                         // Ekspor menyalin file: IO dulu, baru chooser di main.
@@ -726,13 +737,13 @@ private fun SystemDiagnosticsTabContent(
                                 )
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Keepbox — Log Latar Belakang")
+                                    putExtra(Intent.EXTRA_SUBJECT, tr("Keepbox — Log Latar Belakang", "Keepbox — Background Log"))
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 withContext(Dispatchers.Main) {
                                     context.startActivity(
-                                        Intent.createChooser(sendIntent, "Bagikan Log Latar Belakang")
+                                        Intent.createChooser(sendIntent, tr("Bagikan Log Latar Belakang", "Share Background Log"))
                                     )
                                 }
                             }
@@ -750,12 +761,12 @@ private fun SystemDiagnosticsTabContent(
             LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                 LiquidSectionHeader(
                     icon = Icons.Default.MonitorHeart,
-                    title = "Status Pemantauan Sistem",
-                    subtitle = "Indikator pemantauan latar belakang real-time",
+                    title = tr("Status Pemantauan Sistem", "System Monitoring Status"),
+                    subtitle = tr("Indikator pemantauan latar belakang real-time", "Real-time background monitoring indicators"),
                     iconTint = statusColor,
                     trailing = {
                         LiquidStatusPill(
-                            text = systemStatus.displayName,
+                            text = localizedSystemStatusName(systemStatus),
                             color = statusColor,
                             icon = if (systemStatus == SystemMonitoringStatus.MONITORING_ACTIVE) Icons.Default.CheckCircle else Icons.Default.Info,
                             modifier = Modifier.testTag("diagnostic_system_status")
@@ -766,7 +777,7 @@ private fun SystemDiagnosticsTabContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = systemStatus.description,
+                    text = localizedSystemStatusDescription(systemStatus),
                     style = MaterialTheme.typography.bodyMedium,
                     color = glass.textPrimary
                 )
@@ -780,25 +791,25 @@ private fun SystemDiagnosticsTabContent(
                 ) {
                     val isFgs = BackupForegroundService.isServiceCurrentlyForeground
                     LiquidStatusPill(
-                        text = if (isFgs) "Service: Foreground Aktif" else "Service: Standby (Worker)",
+                        text = if (isFgs) tr("Service: Foreground Aktif", "Service: Foreground Active") else tr("Service: Standby (Worker)", "Service: Standby (Worker)"),
                         color = if (isFgs) glass.statusSuccess else glass.textSecondary,
                         icon = Icons.Default.PowerSettingsNew,
                         modifier = Modifier.testTag("diag_pill_fgs")
                     )
                     val isObs = MediaDetectionAndScanner.isObserverRegistered
                     LiquidStatusPill(
-                        text = if (isObs) "Observer: Terdaftar" else "Observer: Standby",
+                        text = if (isObs) tr("Observer: Terdaftar", "Observer: Registered") else tr("Observer: Standby", "Observer: Standby"),
                         color = if (isObs) glass.statusSuccess else glass.statusWarning,
                         icon = Icons.Default.Sync,
                         modifier = Modifier.testTag("diag_pill_observer")
                     )
                     LiquidStatusPill(
-                        text = "File Ditemukan: ${SystemDiagnosticTracker.totalFilesDiscovered}",
+                        text = tr("File Ditemukan: ${SystemDiagnosticTracker.totalFilesDiscovered}", "Files Found: ${SystemDiagnosticTracker.totalFilesDiscovered}"),
                         color = glass.accentCyan,
                         modifier = Modifier.testTag("diag_pill_discovered")
                     )
                     LiquidStatusPill(
-                        text = "Masuk Antrean: ${SystemDiagnosticTracker.totalFilesEnqueued}",
+                        text = tr("Masuk Antrean: ${SystemDiagnosticTracker.totalFilesEnqueued}", "Queued: ${SystemDiagnosticTracker.totalFilesEnqueued}"),
                         color = glass.accentViolet,
                         modifier = Modifier.testTag("diag_pill_enqueued")
                     )
@@ -819,24 +830,27 @@ private fun SystemDiagnosticsTabContent(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val lastObsText = remember(lastObsEvent) {
-                        if (lastObsEvent > 0L) dateFormat.format(Date(lastObsEvent)) else "Belum Ada"
+                    val lastObsText = remember(lastObsEvent, AppLanguageState.code) {
+                        if (lastObsEvent > 0L) dateFormat.format(Date(lastObsEvent)) else tr("Belum Ada", "None Yet")
                     }
-                    val lastReconcileText = remember(lastReconcile) {
-                        if (lastReconcile > 0L) dateFormat.format(Date(lastReconcile)) else "Belum Ada"
+                    val lastReconcileText = remember(lastReconcile, AppLanguageState.code) {
+                        if (lastReconcile > 0L) dateFormat.format(Date(lastReconcile)) else tr("Belum Ada", "None Yet")
                     }
                     Text(
-                        text = "• Event Terakhir Observer: $lastObsText",
+                        text = tr("• Event Terakhir Observer: $lastObsText", "• Last Observer Event: $lastObsText"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Rekonsiliasi Terakhir: $lastReconcileText",
+                        text = tr("• Rekonsiliasi Terakhir: $lastReconcileText", "• Last Reconciliation: $lastReconcileText"),
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
                     Text(
-                        text = "• Kegagalan Terakhir: ${lastFailure ?: "Nihil (Sistem Normal)"}",
+                        text = tr(
+                            "• Kegagalan Terakhir: ${lastFailure ?: "Nihil (Sistem Normal)"}",
+                            "• Last Failure: ${lastFailure ?: "None (System Normal)"}"
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (lastFailure != null) glass.statusError else glass.statusSuccess
                     )
@@ -849,12 +863,12 @@ private fun SystemDiagnosticsTabContent(
             LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                 LiquidSectionHeader(
                     icon = Icons.Default.Build,
-                    title = "Panduan 24/7 (Optimasi Daya)",
+                    title = tr("Panduan 24/7 (Optimasi Daya)", "24/7 Guide (Power Optimization)"),
                     iconTint = glass.accentCyan
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Agar Auto Backup tetap berjalan nonstop saat layar mati di Vivo Y20 / Android 11, terapkan 4 langkah optimasi daya ini:",
+                    text = tr("Agar Auto Backup tetap berjalan nonstop saat layar mati di Vivo Y20 / Android 11, terapkan 4 langkah optimasi daya ini:", "To keep Auto Backup running nonstop while the screen is off on the Vivo Y20 / Android 11, apply these 4 power-optimization steps:"),
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.textSecondary
                 )
@@ -862,22 +876,22 @@ private fun SystemDiagnosticsTabContent(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "1. Mulai Otomatis: Buka Pengaturan > Aplikasi > Pengelola Mulai Otomatis > Aktifkan Keepbox.",
+                        text = tr("1. Mulai Otomatis: Buka Pengaturan > Aplikasi > Pengelola Mulai Otomatis > Aktifkan Keepbox.", "1. Autostart: Open Settings > Apps > Autostart Manager > Enable Keepbox."),
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textPrimary
                     )
                     Text(
-                        text = "2. Konsumsi Daya Tinggi: Buka Pengaturan > Baterai > Manajemen Konsumsi Daya Latar Belakang > Izinkan Konsumsi Daya Tinggi.",
+                        text = tr("2. Konsumsi Daya Tinggi: Buka Pengaturan > Baterai > Manajemen Konsumsi Daya Latar Belakang > Izinkan Konsumsi Daya Tinggi.", "2. High Power Consumption: Open Settings > Battery > Background Power Consumption Management > Allow High Power Consumption."),
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textPrimary
                     )
                     Text(
-                        text = "3. Bebas Optimasi Baterai: Matikan optimasi baterai agar sistem tidak membekukan worker.",
+                        text = tr("3. Bebas Optimasi Baterai: Matikan optimasi baterai agar sistem tidak membekukan worker.", "3. Battery Optimization Exemption: Turn off battery optimization so the system doesn't freeze the worker."),
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textPrimary
                     )
                     Text(
-                        text = "4. Kunci Aplikasi di Recent Apps: Buka menu Recent Apps, tarik kartu aplikasi ke bawah lalu klik ikon Gembok.",
+                        text = tr("4. Kunci Aplikasi di Recent Apps: Buka menu Recent Apps, tarik kartu aplikasi ke bawah lalu klik ikon Gembok.", "4. Lock the App in Recent Apps: Open the Recent Apps menu, pull the app card down, then tap the Lock icon."),
                         style = MaterialTheme.typography.labelMedium,
                         color = glass.textPrimary
                     )
@@ -886,7 +900,7 @@ private fun SystemDiagnosticsTabContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 LiquidGlassButton(
-                    text = "Buka Pengaturan Baterai Sistem",
+                    text = tr("Buka Pengaturan Baterai Sistem", "Open System Battery Settings"),
                     icon = Icons.Default.PowerSettingsNew,
                     onClick = {
                         val pkgUri = android.net.Uri.fromParts("package", context.packageName, null)
@@ -912,7 +926,7 @@ private fun SystemDiagnosticsTabContent(
         // 3. Header Riwayat Event
         item {
             Text(
-                text = "Riwayat Diagnostik Latar Belakang (${systemDiagnostics.size})",
+                text = tr("Riwayat Diagnostik Latar Belakang (${systemDiagnostics.size})", "Background Diagnostics History (${systemDiagnostics.size})"),
                 style = MaterialTheme.typography.titleSmall,
                 color = glass.textPrimary
             )
@@ -923,13 +937,13 @@ private fun SystemDiagnosticsTabContent(
             item {
                 LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Belum Ada Event Diagnostik",
+                        text = tr("Belum Ada Event Diagnostik", "No Diagnostic Events Yet"),
                         style = MaterialTheme.typography.titleMedium,
                         color = glass.textPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Diagnostik 24/7 hanya mencatat kejadian penting seperti error/peringatan, penyebab proses dihentikan OS, tekanan memori, dan ringkasan scan bermakna—aman tanpa membocorkan token.",
+                        text = tr("Diagnostik 24/7 hanya mencatat kejadian penting seperti error/peringatan, penyebab proses dihentikan OS, tekanan memori, dan ringkasan scan bermakna—aman tanpa membocorkan token.", "24/7 diagnostics only record important events such as errors/warnings, reasons the OS stopped the process, memory pressure, and meaningful scan summaries—safe, without leaking tokens."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = glass.textSecondary
                     )
@@ -1010,7 +1024,7 @@ private fun DiagnosticItemCard(
         if (diag.exceptionClass != null) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Pengecualian: ${diag.exceptionClass}",
+                text = tr("Pengecualian: ${diag.exceptionClass}", "Exception: ${diag.exceptionClass}"),
                 style = MaterialTheme.typography.labelSmall,
                 color = glass.statusError
             )
@@ -1121,7 +1135,7 @@ private fun QueueJobCard(
                 ) {
                     Icon(
                         imageVector = operationIcon,
-                        contentDescription = operationType.displayLabel,
+                        contentDescription = localizedOperationLabel(operationType.displayLabel),
                         tint = statusColor,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1151,13 +1165,13 @@ private fun QueueJobCard(
         val sizeSummaryText = if (hasKnownTotalSize) {
             "${BackupAndRestoreOrchestrator.formatBytes(processedBytes)} / ${BackupAndRestoreOrchestrator.formatBytes(totalBytes)}"
         } else {
-            "${BackupAndRestoreOrchestrator.formatBytes(processedBytes)} diproses (Ukuran total tidak diketahui)"
+            tr("${BackupAndRestoreOrchestrator.formatBytes(processedBytes)} diproses (Ukuran total tidak diketahui)", "${BackupAndRestoreOrchestrator.formatBytes(processedBytes)} processed (Total size unknown)")
         }
         val percentBadgeText = accuratePercent?.let { " • $it%" } ?: ""
         val speedBadgeText = measuredSpeedLabel?.let { " • $it" } ?: ""
 
         Text(
-            text = "Operasi: ${operationType.displayLabel} (${canonicalStatus.displayLabel}) • $sizeSummaryText$percentBadgeText$speedBadgeText",
+            text = tr("Operasi: ${localizedOperationLabel(operationType.displayLabel)} (${localizedCanonicalLabel(canonicalStatus.displayLabel)}) • $sizeSummaryText$percentBadgeText$speedBadgeText", "Operation: ${localizedOperationLabel(operationType.displayLabel)} (${localizedCanonicalLabel(canonicalStatus.displayLabel)}) • $sizeSummaryText$percentBadgeText$speedBadgeText"),
             style = MaterialTheme.typography.bodySmall,
             color = glass.textSecondary
         )
@@ -1165,7 +1179,7 @@ private fun QueueJobCard(
         Spacer(modifier = Modifier.height(2.dp))
 
         Text(
-            text = "Bagian $currentPart/$totalParts • Diperbarui: $formattedUpdated",
+            text = tr("Bagian $currentPart/$totalParts • Diperbarui: $formattedUpdated", "Part $currentPart/$totalParts • Updated: $formattedUpdated"),
             style = MaterialTheme.typography.labelSmall,
             color = glass.textSecondary.copy(alpha = 0.85f)
         )
@@ -1173,7 +1187,7 @@ private fun QueueJobCard(
         val noteText = if (!liveProgress?.statusNote.isNullOrBlank()) {
             liveProgress?.statusNote.orEmpty()
         } else if (liveProgress == null && itemCanonical in ACTIVE_UPLOAD_VERIFY_STATUSES) {
-            "Status aktif tersimpan; menunggu proses transfer berjalan."
+            tr("Status aktif tersimpan; menunggu proses transfer berjalan.", "Active status saved; waiting for the transfer process to run.")
         } else {
             null
         }
@@ -1248,27 +1262,27 @@ private fun QueueJobCard(
             ) {
                 if (canPause) {
                     IconButton(onClick = { onPauseJob(item.id) }, modifier = Modifier.testTag("btn_pause_${item.id}")) {
-                        Icon(Icons.Default.PauseCircleOutline, contentDescription = "Jeda", tint = glass.statusWarning)
+                        Icon(Icons.Default.PauseCircleOutline, contentDescription = tr("Jeda", "Pause"), tint = glass.statusWarning)
                     }
                 }
                 if (canResume) {
                     IconButton(onClick = { onResumeJob(item.id) }, modifier = Modifier.testTag("btn_resume_${item.id}")) {
-                        Icon(Icons.Default.PlayCircleOutline, contentDescription = "Lanjutkan", tint = glass.statusSuccess)
+                        Icon(Icons.Default.PlayCircleOutline, contentDescription = tr("Lanjutkan", "Resume"), tint = glass.statusSuccess)
                     }
                 }
                 if (canRetry) {
                     IconButton(onClick = { onRetryJob(item.id) }, modifier = Modifier.testTag("btn_retry_${item.id}")) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Coba Lagi", tint = glass.accentCyan)
+                        Icon(Icons.Default.Refresh, contentDescription = tr("Coba Lagi", "Retry"), tint = glass.accentCyan)
                     }
                 }
                 if (canCancel) {
                     IconButton(onClick = { onCancelJob(item.id) }, modifier = Modifier.testTag("btn_cancel_${item.id}")) {
-                        Icon(Icons.Default.Cancel, contentDescription = "Batalkan", tint = glass.statusError)
+                        Icon(Icons.Default.Cancel, contentDescription = tr("Batalkan", "Cancel"), tint = glass.statusError)
                     }
                 }
                 if (canDismiss) {
                     IconButton(onClick = { onDismissItem(item) }, modifier = Modifier.testTag("btn_dismiss_${item.id}")) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "Hapus dari Aktivitas", tint = glass.textSecondary)
+                        Icon(Icons.Default.DeleteSweep, contentDescription = tr("Hapus dari Aktivitas", "Remove from Activity"), tint = glass.textSecondary)
                     }
                 }
             }
@@ -1322,7 +1336,7 @@ private fun LogEntryCard(
             }
             Spacer(modifier = Modifier.width(6.dp))
             LiquidStatusPill(
-                text = if (log.forwardedToTelegram) "Terkirim ke Log Bot" else "Lokal",
+                text = if (log.forwardedToTelegram) tr("Terkirim ke Log Bot", "Sent to Log Bot") else tr("Lokal", "Local"),
                 color = if (log.forwardedToTelegram) glass.statusSuccess else glass.textSecondary,
                 icon = if (log.forwardedToTelegram) Icons.Default.CheckCircle else Icons.Default.Schedule
             )
@@ -1340,4 +1354,45 @@ private fun LogEntryCard(
             color = glass.textSecondary.copy(alpha = 0.75f)
         )
     }
+}
+
+private fun localizedSystemStatusName(status: SystemMonitoringStatus): String = when (status) {
+    SystemMonitoringStatus.MONITORING_CONFIGURED -> tr("Pemantauan Dikonfigurasi", "Monitoring Configured")
+    SystemMonitoringStatus.MONITORING_ACTIVE -> tr("Pemantauan Aktif", "Monitoring Active")
+    SystemMonitoringStatus.RECONCILIATION_PENDING -> tr("Rekonsiliasi Berjalan", "Reconciliation Running")
+    SystemMonitoringStatus.QUEUE_PENDING -> tr("Antrean Menunggu", "Queue Waiting")
+    SystemMonitoringStatus.UPLOAD_ACTIVE -> tr("Transfer Berjalan", "Transfer Running")
+    SystemMonitoringStatus.PERMISSION_REQUIRED -> tr("Izin Diperlukan", "Permission Required")
+    SystemMonitoringStatus.NETWORK_UNAVAILABLE -> tr("Jaringan Tidak Sesuai", "Network Not Suitable")
+    SystemMonitoringStatus.SCHEDULING_FAILED -> tr("Penjadwalan Gagal", "Scheduling Failed")
+}
+
+private fun localizedSystemStatusDescription(status: SystemMonitoringStatus): String = when (status) {
+    SystemMonitoringStatus.MONITORING_CONFIGURED -> tr("Penjadwalan sistem, JobScheduler, dan WorkManager telah dikonfigurasi dan siap siaga.", "System scheduling, JobScheduler, and WorkManager are configured and on standby.")
+    SystemMonitoringStatus.MONITORING_ACTIVE -> tr("ContentObserver dan/atau Foreground Service aktif mendeteksi perubahan berkas secara real-time.", "ContentObserver and/or the Foreground Service are actively detecting file changes in real time.")
+    SystemMonitoringStatus.RECONCILIATION_PENDING -> tr("Sedang memindai atau merekonsiliasi berkas media yang terlewat dari penyimpanan perangkat.", "Scanning or reconciling missed media files from device storage.")
+    SystemMonitoringStatus.QUEUE_PENDING -> tr("Terdapat berkas baru dalam antrean yang menunggu giliran pemrosesan.", "New files are in the queue waiting to be processed.")
+    SystemMonitoringStatus.UPLOAD_ACTIVE -> tr("Transfer unggahan atau unduhan sedang aktif berlangsung.", "An upload or download transfer is actively running.")
+    SystemMonitoringStatus.PERMISSION_REQUIRED -> tr("Aplikasi memerlukan izin akses media atau penyimpanan untuk mendeteksi berkas baru.", "The app needs media or storage access permission to detect new files.")
+    SystemMonitoringStatus.NETWORK_UNAVAILABLE -> tr("Koneksi internet terputus atau tidak memenuhi kebijakan jaringan yang dipilih (misal: Wi-Fi Only).", "The internet connection is down or does not meet the selected network policy (e.g. Wi-Fi Only).")
+    SystemMonitoringStatus.SCHEDULING_FAILED -> tr("Terjadi kegagalan saat mendaftarkan pekerjaan di JobScheduler atau WorkManager sistem.", "Failed to register work with the system JobScheduler or WorkManager.")
+}
+
+private fun localizedOperationLabel(label: String): String = when (label) {
+    "Upload Backup" -> tr("Upload Backup", "Backup Upload")
+    "Download Pratinjau" -> tr("Download Pratinjau", "Preview Download")
+    "Restore File Asli" -> tr("Restore File Asli", "Restore Original File")
+    else -> label
+}
+
+private fun localizedCanonicalLabel(label: String): String = when (label) {
+    "Menunggu Antrean" -> tr("Menunggu Antrean", "Waiting in Queue")
+    "Mengunggah" -> tr("Mengunggah", "Uploading")
+    "Mengunduh" -> tr("Mengunduh", "Downloading")
+    "Menyusun File" -> tr("Menyusun File", "Assembling File")
+    "Memverifikasi SHA-256" -> tr("Memverifikasi SHA-256", "Verifying SHA-256")
+    "Selesai" -> tr("Selesai", "Completed")
+    "Dijeda" -> tr("Dijeda", "Paused")
+    "Gagal" -> tr("Gagal", "Failed")
+    else -> label
 }

@@ -62,6 +62,7 @@ import com.example.backup.ActiveTransferProgress
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.prefs.BackupSettingsState
 import com.example.network.ActiveNetworkSnapshot
+import com.example.ui.AppLanguageState
 import com.example.ui.BotConnectionSummary
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
@@ -69,6 +70,7 @@ import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.tr
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,8 +107,8 @@ fun HomeDashboardScreen(
     bottomContentPadding: Dp = 114.dp
 ) {
     val glass = LocalLiquidGlassColors.current
-    val dateFormatter = remember {
-        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.forLanguageTag("id-ID"))
+    val dateFormatter = remember(AppLanguageState.code) {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.forLanguageTag(tr("id-ID", "en-US")))
     }
 
     LazyColumn(
@@ -135,7 +137,7 @@ fun HomeDashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Cadangan file terverifikasi SHA-256 langsung ke Bot Telegram pribadi Anda.",
+                            text = tr("Cadangan file terverifikasi SHA-256 langsung ke Bot Telegram pribadi Anda.", "SHA-256-verified file backups straight to your personal Telegram Bot."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = glass.textSecondary
                         )
@@ -153,7 +155,7 @@ fun HomeDashboardScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDone,
-                            contentDescription = "Ikon Cloud Backup",
+                            contentDescription = tr("Ikon Cloud Backup", "Cloud Backup Icon"),
                             tint = glass.onAccent,
                             modifier = Modifier.size(26.dp)
                         )
@@ -174,18 +176,18 @@ fun HomeDashboardScreen(
                     )
                     if (settings.autoBackupEnabled && settings.standby24x7Enabled) {
                         LiquidStatusPill(
-                            text = stringResource(R.string.standby_24x7_pill),
+                            text = tr("Siaga 24/7", "Standby 24/7"),
                             color = glass.statusSuccess,
                             icon = Icons.Default.Bolt,
                             modifier = Modifier.testTag("home_pill_standby_24x7")
                         )
                     }
                     LiquidStatusPill(
-                        text = "Mode: ${settings.networkPolicy.label}",
+                        text = tr("Mode: ${settings.networkPolicy.label}", "Mode: ${settings.networkPolicy.label}"),
                         color = glass.accentCyan
                     )
                     LiquidStatusPill(
-                        text = "Upload: ${settings.uploadSpeedMode.label}",
+                        text = tr("Upload: ${settings.uploadSpeedMode.label}", "Upload: ${settings.uploadSpeedMode.label}"),
                         color = glass.accentViolet,
                         modifier = Modifier.testTag("home_pill_upload_speed")
                     )
@@ -201,8 +203,8 @@ fun HomeDashboardScreen(
                 ) {
                     LiquidSectionHeader(
                         icon = Icons.Default.WarningAmber,
-                        title = "Perhatian Konfigurasi & Izin",
-                        subtitle = "Selesaikan item berikut agar backup latar belakang optimal",
+                        title = tr("Perhatian Konfigurasi & Izin", "Configuration & Permission Notice"),
+                        subtitle = tr("Selesaikan item berikut agar backup latar belakang optimal", "Complete the items below so background backup works optimally"),
                         iconTint = glass.statusWarning
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -213,11 +215,11 @@ fun HomeDashboardScreen(
                                 WarningRowItem(
                                     icon = Icons.Default.SmartToy,
                                     text = if (backupBot.config == null) {
-                                        "Backup Bot belum dikonfigurasi. Ketuk kartu Backup Bot di bawah untuk memasukkan Token & Pairing."
+                                        tr("Backup Bot belum dikonfigurasi. Ketuk kartu Backup Bot di bawah untuk memasukkan Token & Pairing.", "Backup Bot isn't set up yet. Tap the Backup Bot card below to enter your Token & Pairing.")
                                     } else {
-                                        "Backup Bot memerlukan perhatian: ${backupBot.detailNote}"
+                                        tr("Backup Bot memerlukan perhatian: ${backupBot.detailNote}", "Backup Bot needs attention: ${backupBot.detailNote}")
                                     },
-                                    actionLabel = "Atur Bot",
+                                    actionLabel = tr("Atur Bot", "Set Up Bot"),
                                     onAction = { onOpenBotConfig(true) }
                                 )
                             }
@@ -226,8 +228,8 @@ fun HomeDashboardScreen(
                             add {
                                 WarningRowItem(
                                     icon = Icons.Default.Security,
-                                    text = "Izin akses Foto/Video belum diberikan untuk deteksi Auto Backup.",
-                                    actionLabel = "Berikan Izin",
+                                    text = tr("Izin akses Foto/Video belum diberikan untuk deteksi Auto Backup.", "Photo/Video access permission hasn't been granted for Auto Backup detection."),
+                                    actionLabel = tr("Berikan Izin", "Grant Permission"),
                                     onAction = onRequestPermissions
                                 )
                             }
@@ -236,8 +238,8 @@ fun HomeDashboardScreen(
                             add {
                                 WarningRowItem(
                                     icon = Icons.Default.WarningAmber,
-                                    text = "Izin notifikasi belum aktif — pemberitahuan backup & Auto-Recovery tidak dapat tampil di layar.",
-                                    actionLabel = "Izinkan Notifikasi",
+                                    text = tr("Izin notifikasi belum aktif — pemberitahuan backup & Auto-Recovery tidak dapat tampil di layar.", "Notification permission isn't active yet — backup & Auto-Recovery notifications can't appear on screen."),
+                                    actionLabel = tr("Izinkan Notifikasi", "Allow Notifications"),
                                     onAction = onRequestPermissions
                                 )
                             }
@@ -246,8 +248,8 @@ fun HomeDashboardScreen(
                             add {
                                 WarningRowItem(
                                     icon = Icons.Default.BatteryAlert,
-                                    text = "Pembatasan baterai aktif. Atur Baterai ke \"Tidak Dibatasi\" agar Auto Backup tidak dimatikan Android setelah beberapa jam.",
-                                    actionLabel = "Atur Baterai",
+                                    text = tr("Pembatasan baterai aktif. Atur Baterai ke \"Tidak Dibatasi\" agar Auto Backup tidak dimatikan Android setelah beberapa jam.", "Battery restrictions are active. Set Battery to \"Unrestricted\" so Android doesn\'t kill Auto Backup after a few hours."),
+                                    actionLabel = tr("Atur Baterai", "Set Battery"),
                                     onAction = onRequestBatteryUnrestricted
                                 )
                             }
@@ -282,11 +284,11 @@ fun HomeDashboardScreen(
                     ) {
                         LiquidSectionHeader(
                             icon = if (progress.isRestore) Icons.Default.Restore else Icons.Default.CloudSync,
-                            title = if (progress.isRestore) "Memulihkan File..." else "Sedang Mengunggah...",
+                            title = if (progress.isRestore) tr("Memulihkan File...", "Restoring File...") else tr("Sedang Mengunggah...", "Uploading..."),
                             iconTint = transferAccent,
                             trailing = {
                                 LiquidStatusPill(
-                                    text = "Bagian ${progress.currentPart}/${progress.totalParts}",
+                                    text = tr("Bagian ${progress.currentPart}/${progress.totalParts}", "Part ${progress.currentPart}/${progress.totalParts}"),
                                     color = transferAccent
                                 )
                             }
@@ -329,14 +331,14 @@ fun HomeDashboardScreen(
             ) {
                 BotStatusMiniCard(
                     modifier = Modifier.weight(1f),
-                    title = "Backup Bot",
+                    title = tr("Backup Bot", "Backup Bot"),
                     summary = backupBot,
                     testTag = "card_backup_bot",
                     onClick = { onOpenBotConfig(true) }
                 )
                 BotStatusMiniCard(
                     modifier = Modifier.weight(1f),
-                    title = "Logging Bot",
+                    title = tr("Logging Bot", "Logging Bot"),
                     summary = loggingBot,
                     testTag = "card_logging_bot",
                     onClick = { onOpenBotConfig(false) }
@@ -354,16 +356,16 @@ fun HomeDashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Auto Backup Otomatis",
+                            text = tr("Auto Backup Otomatis", "Automatic Auto Backup"),
                             style = MaterialTheme.typography.titleLarge,
                             color = glass.textPrimary
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = if (settings.autoBackupEnabled) {
-                                "Aktif memantau media baru (${settings.networkPolicy.label})"
+                                tr("Aktif memantau media baru (${settings.networkPolicy.label})", "Actively monitoring new media (${settings.networkPolicy.label})")
                             } else {
-                                "Nonaktif — aktifkan untuk deteksi media baru otomatis"
+                                tr("Nonaktif — aktifkan untuk deteksi media baru otomatis", "Inactive — enable it for automatic new-media detection")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
@@ -402,7 +404,7 @@ fun HomeDashboardScreen(
                         testTag = "btn_pick_files"
                     )
                     LiquidGlassButton(
-                        text = "Foto / Video",
+                        text = tr("Foto / Video", "Photo / Video"),
                         icon = Icons.Default.PhotoLibrary,
                         onClick = onPickPhotosVideosForBackup,
                         modifier = Modifier.weight(1f),
@@ -426,7 +428,7 @@ fun HomeDashboardScreen(
                         testTag = "btn_backup_now"
                     )
                     LiquidGlassButton(
-                        text = "Pindai Lama",
+                        text = tr("Pindai Lama", "Scan Old Files"),
                         icon = Icons.Default.History,
                         onClick = onScanOldFiles,
                         modifier = Modifier.weight(1f),
@@ -447,14 +449,14 @@ fun HomeDashboardScreen(
                     StatMetricCard(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.CloudDone,
-                        label = "Total File Tercadangkan",
-                        value = "$completedCount File",
+                        label = tr("Total File Tercadangkan", "Total Files Backed Up"),
+                        value = tr("$completedCount File", "$completedCount Files"),
                         accentColor = glass.statusSuccess
                     )
                     StatMetricCard(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.Storage,
-                        label = "Total Ukuran Backup",
+                        label = tr("Total Ukuran Backup", "Total Backup Size"),
                         value = BackupAndRestoreOrchestrator.formatBytes(totalBackedUpBytes),
                         accentColor = glass.accentCyan
                     )
@@ -466,21 +468,21 @@ fun HomeDashboardScreen(
                     StatMetricCard(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.CloudSync,
-                        label = "Antrean / Diproses",
-                        value = "$queuedCount Antre • $activeCount Aktif",
+                        label = tr("Antrean / Diproses", "Queued / Processing"),
+                        value = tr("$queuedCount Antre • $activeCount Aktif", "$queuedCount Queued • $activeCount Active"),
                         accentColor = glass.accentViolet
                     )
-                    val formattedLastBackup = remember(lastBackupTimeMillis) {
+                    val formattedLastBackup = remember(lastBackupTimeMillis, AppLanguageState.code) {
                         if (lastBackupTimeMillis != null && lastBackupTimeMillis > 0L) {
                             dateFormatter.format(Date(lastBackupTimeMillis))
                         } else {
-                            "Belum Ada"
+                            tr("Belum Ada", "None Yet")
                         }
                     }
                     StatMetricCard(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.History,
-                        label = "Backup Berhasil Terakhir",
+                        label = tr("Backup Berhasil Terakhir", "Last Successful Backup"),
                         value = formattedLastBackup,
                         accentColor = glass.statusWarning
                     )
@@ -493,8 +495,8 @@ fun HomeDashboardScreen(
             LiquidGlassCard {
                 LiquidSectionHeader(
                     icon = Icons.Default.Bolt,
-                    title = "Pintasan Cepat",
-                    subtitle = "Akses langsung galeri cloud dan pemantauan transfer",
+                    title = tr("Pintasan Cepat", "Quick Shortcuts"),
+                    subtitle = tr("Akses langsung galeri cloud dan pemantauan transfer", "Direct access to your cloud gallery and transfer monitoring"),
                     iconTint = glass.accentViolet
                 )
                 Spacer(modifier = Modifier.height(12.dp))
@@ -503,7 +505,7 @@ fun HomeDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LiquidGlassButton(
-                        text = "Koleksi & Restore",
+                        text = tr("Koleksi & Restore", "Collection & Restore"),
                         icon = Icons.Default.FolderSpecial,
                         onClick = onNavigateToCollection,
                         modifier = Modifier.weight(1f),
