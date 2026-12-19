@@ -12,6 +12,7 @@
 - **Bahasa Terjemahan Lirik:** Target bahasa terjemahan lirik dapat dipilih di Pengaturan dari banyak bahasa, termasuk opsi Mati untuk menyembunyikan tombol Terjemahkan sepenuhnya dari pemutar.
 - **Bahasa Indonesia & Inggris:** Pilihan bahasa aplikasi di Pengaturan. Terjemahan Inggris merata di tampilan, dialog, pesan, dan notifikasi, langsung berubah tanpa kehilangan data.
 - **Donasi USDT BEP20:** Label alamat donasi USDT diperbarui menjadi jaringan BEP20, alamatnya tetap sama.
+- **Perbaikan Seek Lirik:** Memutar balik lagu dengan mengetuk baris lirik saat lagu hampir habis tidak lagi membuat lagu berganti sendiri beberapa saat kemudian; deteksi akhir lagu kini dimulai ulang setiap kali posisi dipindah.
 
 ### v1.6.0-beta.3 (Build 174)
 
