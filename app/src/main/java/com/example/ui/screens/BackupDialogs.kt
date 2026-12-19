@@ -6,6 +6,10 @@ import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -31,6 +35,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -136,7 +141,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -235,6 +239,7 @@ fun formatMmSs(millis: Long): String {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun InAppMediaPreviewDialog(
     state: InAppMediaPreviewState?,
@@ -263,7 +268,10 @@ fun InAppMediaPreviewDialog(
     onOpenDetails: (BackupItemEntity) -> Unit,
     onDeleteItem: (BackupItemEntity) -> Unit = {},
     onSeekRequestToFraction: (Float) -> Unit = {},
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    audioOverlay: Boolean = false
 ) {
     if (state == null) return
     val glass = LocalLiquidGlassColors.current
@@ -312,81 +320,49 @@ fun InAppMediaPreviewDialog(
         Color(resolvedAudioUi.accentArgb)
     } else null
 
-    // Animasi buka-tutup pemutar musik: morph dari area mini player di
-    // bawah (membesar + naik + memudar masuk), dan balik mengecil ke
-    // tempat semula saat ditutup. Player adalah Dialog jendela terpisah,
-    // jadi shared element asli antar-jendela tidak tersedia; morph
-    // transform/alpha ini penggantinya. Spring bisa dibalik di tengah
-    // jalan tanpa macet. Hanya untuk audio; foto/vidio tidak berubah.
-    val morphEnabled = state.isAudio
-    var morphEntered by remember { mutableStateOf(false) }
-    var morphClosing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { morphEntered = true }
-    val morphProgress by animateFloatAsState(
-        targetValue = if (!morphEnabled || (morphEntered && !morphClosing)) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
-        label = "music_player_morph"
-    )
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
-    fun requestMorphDismiss() {
-        if (!morphEnabled) {
-            onDismiss()
-        } else if (!morphClosing) {
-            morphClosing = true
-        }
-    }
-    LaunchedEffect(morphClosing) {
-        if (morphClosing) {
-            delay(300L)
-            latestOnDismiss()
-        }
-    }
-
-    Dialog(
-        onDismissRequest = { requestMorphDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val view = LocalView.current
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.let { window ->
-                WindowCompat.setDecorFitsSystemWindows(window, false)
-                @Suppress("DEPRECATION")
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    window.isNavigationBarContrastEnforced = false
-                    @Suppress("DEPRECATION")
-                    window.isStatusBarContrastEnforced = false
-                }
-                WindowInsetsControllerCompat(window, view).apply {
-                    isAppearanceLightStatusBars = !glass.isDark
-                    isAppearanceLightNavigationBars = !glass.isDark
-                }
+    // Player audio hidup sebagai overlay satu jendela di dalam app (bukan
+    // Dialog), jadi cover bisa shared-element terbang dari mini player
+    // dan balik mendarat di tempat semula saat ditutup. Host membungkus
+    // overlay ini dengan AnimatedVisibility; menutup cukup memanggil
+    // onDismiss dan animasi keluar berjalan dengan state yang ditahan
+    // host. Foto/vidio tetap Dialog seperti sebelumnya.
+    val useAudioOverlay = audioOverlay && state.isAudio
+    val coverSharedModifier: Modifier =
+        if (useAudioOverlay && sharedTransitionScope != null && animatedVisibilityScope != null) {
+            with(sharedTransitionScope) {
+                Modifier.sharedElement(
+                    rememberSharedContentState(key = "music-cover-${item.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = BoundsTransform { _, _ ->
+                        spring(dampingRatio = 0.86f, stiffness = 380f)
+                    },
+                    zIndexInOverlay = 2f
+                )
             }
+        } else {
+            Modifier
         }
 
+    val previewContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    // Tumbuh dari area mini player di bawah layar dan
-                    // menyusut balik ke sana saat ditutup.
-                    val p = morphProgress.coerceIn(0f, 1f)
-                    alpha = 0.25f + 0.75f * p
-                    scaleX = 0.90f + 0.10f * p
-                    scaleY = 0.90f + 0.10f * p
-                    translationY = (1f - p) * size.height * 0.16f
-                    transformOrigin = TransformOrigin(0.5f, 0.94f)
-                }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(animatedDialogBackdropTop, animatedDialogBackdropBottom)
                     )
+                )
+                .then(
+                    // Overlay menelan sentuhan agar halaman di belakang
+                    // tidak ikut tertekan selama player terbuka.
+                    if (useAudioOverlay) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                    } else {
+                        Modifier
+                    }
                 )
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(14.dp)
@@ -450,7 +426,7 @@ fun InAppMediaPreviewDialog(
                             )
                         }
                         IconButton(
-                            onClick = { requestMorphDismiss() },
+                            onClick = onDismiss,
                             modifier = Modifier.testTag("btn_close_media_preview")
                         ) {
                             Icon(
@@ -528,7 +504,8 @@ fun InAppMediaPreviewDialog(
                                 onToggleAutoAdvance = onMusicToggleAutoAdvance,
                                 onToggleShuffle = onMusicToggleShuffle,
                                 onStopPlayback = onMusicStopPlayback,
-                                onSeekRequestToFraction = onSeekRequestToFraction
+                                onSeekRequestToFraction = onSeekRequestToFraction,
+                                coverSharedModifier = coverSharedModifier
                             )
                         }
 
@@ -727,6 +704,40 @@ fun InAppMediaPreviewDialog(
                     }
                 }
             }
+        }
+    }
+
+    if (useAudioOverlay) {
+        previewContent()
+    } else {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            val view = LocalView.current
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                dialogWindow?.let { window ->
+                    WindowCompat.setDecorFitsSystemWindows(window, false)
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                        @Suppress("DEPRECATION")
+                        window.isStatusBarContrastEnforced = false
+                    }
+                    WindowInsetsControllerCompat(window, view).apply {
+                        isAppearanceLightStatusBars = !glass.isDark
+                        isAppearanceLightNavigationBars = !glass.isDark
+                    }
+                }
+            }
+            previewContent()
         }
     }
 }
@@ -1350,21 +1361,14 @@ fun InAppMusicPlayerView(
     onToggleAutoAdvance: (() -> Unit)? = null,
     onToggleShuffle: (() -> Unit)? = null,
     onStopPlayback: (() -> Unit)? = null,
-    onSeekRequestToFraction: (Float) -> Unit = {}
+    onSeekRequestToFraction: (Float) -> Unit = {},
+    coverSharedModifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
     val mediaUri = state.mediaUri
     val itemId = state.item.id
     val isManagedByBackgroundEngine = sharedPlayer != null
-    // Sampul ikut membesar saat player dibuka, seirama morph dialog.
-    var coverEntered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { coverEntered = true }
-    val coverMorph by animateFloatAsState(
-        targetValue = if (coverEntered) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
-        label = "music_cover_morph"
-    )
     val latestOnSeekRequest by rememberUpdatedState(onSeekRequestToFraction)
     val descriptor = remember(state.item.displayName, state.item.mimeType) {
         UniversalFileFormatResolver.resolve(state.item.displayName, state.item.mimeType)
@@ -1762,11 +1766,13 @@ fun InAppMusicPlayerView(
                             coverSize = 104.dp,
                             compact = false,
                             accentCyan = animatedAccent,
-                            modifier = Modifier.graphicsLayer {
-                                val p = coverMorph.coerceIn(0f, 1f)
-                                scaleX = 0.82f + 0.18f * p
-                                scaleY = 0.82f + 0.18f * p
-                                alpha = 0.4f + 0.6f * p
+                            // Shared element hanya pada cover mode yang
+                            // sedang menjadi tujuan, agar tidak ada dua
+                            // cover berkunci sama dalam satu waktu.
+                            modifier = if (!(hasLyrics && showLyrics)) {
+                                coverSharedModifier
+                            } else {
+                                Modifier
                             }
                         )
 
@@ -1862,11 +1868,10 @@ fun InAppMusicPlayerView(
                             coverSize = 62.dp,
                             compact = true,
                             accentCyan = animatedAccent,
-                            modifier = Modifier.graphicsLayer {
-                                val p = coverMorph.coerceIn(0f, 1f)
-                                scaleX = 0.82f + 0.18f * p
-                                scaleY = 0.82f + 0.18f * p
-                                alpha = 0.4f + 0.6f * p
+                            modifier = if (hasLyrics && showLyrics) {
+                                coverSharedModifier
+                            } else {
+                                Modifier
                             }
                         )
 
@@ -2314,9 +2319,12 @@ fun InAppMusicPlayerView(
  * Bilah pemutar musik mini yang melayang di atas navigasi bawah ketika dialog pemutar ditutup,
  * sehingga pengguna dapat terus mendengarkan di latar belakang, mengganti lagu, atau membuka kembali lirik.
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun LiquidMusicMiniPlayerBar(
     musicState: BackgroundMusicState,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
@@ -2436,8 +2444,24 @@ fun LiquidMusicMiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val coverSharedModifier: Modifier =
+                    if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+                        with(sharedTransitionScope) {
+                            Modifier.sharedElement(
+                                rememberSharedContentState(key = "music-cover-${activeItem.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = BoundsTransform { _, _ ->
+                                    spring(dampingRatio = 0.86f, stiffness = 380f)
+                                },
+                                zIndexInOverlay = 2f
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
                 Box(
                     modifier = Modifier
+                        .then(coverSharedModifier)
                         .size(52.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(animatedMiniAccent.copy(alpha = 0.16f))
