@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.6.0-beta.3 (Build 174)
+
+- **Preset Equalizer Lebih Normal:** Preset Equalizer dibuat lebih wajar dan tidak lagi terlalu tajam, tetap terasa tanpa menusuk telinga.
+- **Bass & Treble Boost Mandiri:** Bass Boost kini ditemani Treble Boost. Keduanya berdiri sendiri: menggeser Boost tidak mengubah band atau preset Equalizer, dan mengubah Equalizer tidak mengubah nilai Boost.
+- **Tombol Opsi Koleksi:** Tombol titik tiga di Koleksi dan Folder kini berupa kaca tembus pandang dengan ikon terang, tetap terlihat di sampul apa pun dan tidak lagi lingkaran hitam pekat.
+- **Koleksi Tidak Lagi Tampak Kosong Saat Memuat:** Selama katalog dimuat, Koleksi menampilkan indikator memuat, bukan pesan belum ada file. Pesan kosong hanya muncul bila koleksi benar-benar kosong.
+- **Sapuan Terjemahan Berurutan:** Efek sapuan terjemahan lirik yang membungkus dua baris kini berjalan berurutan dari baris pertama ke baris berikutnya, tidak lagi menyapu baris bawah sebelum waktunya.
+
 ### v1.6.0-beta.2 (Build 173)
 
 - **Sapuan Terjemahan Lirik:** Baris terjemahan kini mengikuti efek sapuan lirik asli secara sinkron, tidak lagi tampil diam.
