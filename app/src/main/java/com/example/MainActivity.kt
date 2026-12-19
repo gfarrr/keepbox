@@ -14,10 +14,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -223,6 +226,7 @@ private const val ROUTE_ACTIVITY = "aktivitas"
 private const val ROUTE_SETTINGS = "pengaturan"
 private val ALL_MAIN_ROUTES = listOf(ROUTE_HOME, ROUTE_COLLECTION, ROUTE_ACTIVITY, ROUTE_SETTINGS)
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     val context = LocalContext.current
@@ -394,7 +398,18 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
         navigateToRoute(ROUTE_HOME)
     }
 
+    val isMediaPreviewOpen by remember(viewModel) {
+        viewModel.inAppMediaPreview
+            .map { it != null }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+
     LiquidGlassBackdrop {
+      // Satu jendela untuk shared element cover mini player <-> player:
+      // keduanya hidup di dalam SharedTransitionLayout yang sama.
+      SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        val sharedTransitionScope = this
+        Box(modifier = Modifier.fillMaxSize()) {
         // Bar bawah melayang di atas konten (bukan slot bottomBar Scaffold),
         // jadi daftar halaman berjalan di belakang pill frosted. Tinggi bar
         // diukur apa adanya, termasuk saat mini player muncul/hilang, lalu
@@ -470,17 +485,29 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onSizeChanged { size ->
-                    bottomBarHeight = with(density) { size.height.toDp() }
+                    // Selama player overlay terbuka mini player hilang;
+                    // jangan biarkan padding bawah halaman menyusut dan
+                    // membuat daftar melompat di belakang overlay.
+                    val measured = with(density) { size.height.toDp() }
+                    if (!isMediaPreviewOpen || measured > bottomBarHeight) {
+                        bottomBarHeight = measured
+                    }
                 }
         ) {
             AppBottomBarHost(
                 viewModel = viewModel,
                 currentRoute = currentRoute,
-                onSelectRoute = navigateToRoute
+                onSelectRoute = navigateToRoute,
+                sharedTransitionScope = sharedTransitionScope
             )
         }
 
-        AppModalsHost(viewModel = viewModel)
+        AppModalsHost(
+            viewModel = viewModel,
+            sharedTransitionScope = sharedTransitionScope
+        )
+        }
+      }
     }
 }
 
@@ -522,11 +549,13 @@ private fun CachedTabHost(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun AppBottomBarHost(
     viewModel: MainBackupViewModel,
     currentRoute: String,
-    onSelectRoute: (String) -> Unit
+    onSelectRoute: (String) -> Unit,
+    sharedTransitionScope: SharedTransitionScope
 ) {
     val completedCount by viewModel.completedCount.collectAsStateWithLifecycle()
     val queuedCount by viewModel.queuedCount.collectAsStateWithLifecycle()
@@ -576,10 +605,16 @@ private fun AppBottomBarHost(
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
             visible = hasActiveMusicSession && !isMediaPreviewOpen,
-            enter = fadeIn() + slideInVertically { fullHeight -> fullHeight / 2 },
-            exit = fadeOut() + slideOutVertically { fullHeight -> fullHeight / 2 }
+            // Fade saja (tanpa slide) agar posisi cover mini player diam
+            // sebagai sumber/tujuan shared element saat player dibuka/ditutup.
+            enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 200))
         ) {
-            AppMiniPlayerHost(viewModel = viewModel)
+            AppMiniPlayerHost(
+                viewModel = viewModel,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = this
+            )
         }
 
         LiquidGlassBottomBar(
@@ -590,12 +625,19 @@ private fun AppBottomBarHost(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun AppMiniPlayerHost(viewModel: MainBackupViewModel) {
+private fun AppMiniPlayerHost(
+    viewModel: MainBackupViewModel,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope
+) {
     val musicState by viewModel.backgroundMusicState.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxWidth()) {
         LiquidMusicMiniPlayerBar(
             musicState = musicState,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
             onOpenPlayer = viewModel::reopenActiveMusicPlayer,
             onTogglePlayPause = viewModel::toggleBackgroundMusicPlayPause,
             onNextTrack = viewModel::skipToNextMusicTrack,
@@ -868,8 +910,12 @@ private fun SettingsRoute(
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun AppModalsHost(viewModel: MainBackupViewModel) {
+private fun AppModalsHost(
+    viewModel: MainBackupViewModel,
+    sharedTransitionScope: SharedTransitionScope
+) {
     val missingLocalItemIds by viewModel.missingLocalItemIds.collectAsStateWithLifecycle()
     val pairingDialogState by viewModel.pairingDialogState.collectAsStateWithLifecycle()
     val duplicateDialogState by viewModel.duplicateDialogState.collectAsStateWithLifecycle()
@@ -880,11 +926,46 @@ private fun AppModalsHost(viewModel: MainBackupViewModel) {
     val itemPendingDelete by viewModel.itemPendingDelete.collectAsStateWithLifecycle()
     val itemsPendingBatchDelete by viewModel.itemsPendingBatchDelete.collectAsStateWithLifecycle()
 
-    if (inAppMediaPreview != null) {
+    // Player audio adalah overlay satu jendela (bukan Dialog) agar cover
+    // bisa shared-element terbang dari mini player dan balik lagi. State
+    // terakhir ditahan selama animasi keluar agar konten tidak hilang di
+    // tengah jalan; foto/vidio tetap Dialog seperti sebelumnya.
+    val audioPreview = inAppMediaPreview?.takeIf { it.isAudio }
+    var retainedAudioPreview by remember {
+        mutableStateOf<com.example.ui.InAppMediaPreviewState?>(null)
+    }
+    androidx.compose.runtime.SideEffect {
+        if (audioPreview != null) retainedAudioPreview = audioPreview
+    }
+    BackHandler(enabled = audioPreview != null) {
+        viewModel.closeInAppMediaPreview()
+    }
+    AnimatedVisibility(
+        visible = audioPreview != null,
+        enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 280))
+    ) {
+        val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
+        if (effectiveAudioPreview != null) {
+            InAppMediaPreviewHost(
+                viewModel = viewModel,
+                inAppMediaPreview = effectiveAudioPreview,
+                missingLocalItemIds = missingLocalItemIds,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = this,
+                audioOverlay = true
+            )
+        }
+    }
+
+    if (inAppMediaPreview != null && !inAppMediaPreview.isAudio) {
         InAppMediaPreviewHost(
             viewModel = viewModel,
             inAppMediaPreview = inAppMediaPreview,
-            missingLocalItemIds = missingLocalItemIds
+            missingLocalItemIds = missingLocalItemIds,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = null,
+            audioOverlay = false
         )
     }
 
@@ -940,11 +1021,15 @@ private fun AppModalsHost(viewModel: MainBackupViewModel) {
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun InAppMediaPreviewHost(
     viewModel: MainBackupViewModel,
     inAppMediaPreview: com.example.ui.InAppMediaPreviewState?,
-    missingLocalItemIds: Set<String>
+    missingLocalItemIds: Set<String>,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+    audioOverlay: Boolean
 ) {
     val activePreview = inAppMediaPreview ?: return
     val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
@@ -1008,7 +1093,10 @@ private fun InAppMediaPreviewHost(
         onOpenDetails = viewModel::openItemDetail,
         onDeleteItem = viewModel::requestDeleteCollectionItem,
         onSeekRequestToFraction = viewModel::requestMediaPreviewSeek,
-        onDismiss = viewModel::closeInAppMediaPreview
+        onDismiss = viewModel::closeInAppMediaPreview,
+        sharedTransitionScope = sharedTransitionScope,
+        animatedVisibilityScope = animatedVisibilityScope,
+        audioOverlay = audioOverlay
     )
 }
 
