@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -260,6 +261,45 @@ class BackgroundMusicEngine(
 
     fun getExistingExoPlayer(): ExoPlayer? = sharedExoPlayer
 
+    // Equalizer musik: setelan hanya dari Pengaturan, diterapkan ke sesi audio player.
+    @Volatile private var eqEnabled: Boolean = false
+    @Volatile private var eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
+    private var equalizer: Equalizer? = null
+    private var equalizerSessionId: Int = 0
+
+    fun applyEqualizerSettings(enabled: Boolean, bandLevelsMb: List<Int>) {
+        eqEnabled = enabled
+        eqBandLevelsMb = (bandLevelsMb + List(5) { 0 }).take(5)
+        sharedExoPlayer?.let { attachEqualizer(it) }
+    }
+
+    private fun attachEqualizer(player: ExoPlayer) {
+        runCatching {
+            val sessionId = player.audioSessionId
+            if (sessionId == 0) return
+            if (equalizer == null || equalizerSessionId != sessionId) {
+                runCatching { equalizer?.release() }
+                equalizer = Equalizer(0, sessionId)
+                equalizerSessionId = sessionId
+            }
+            val eq = equalizer ?: return
+            val targetsHz = intArrayOf(60, 230, 910, 3600, 14000)
+            val bandRange = eq.bandLevelRange
+            for (i in targetsHz.indices) {
+                var bestBand: Short = 0
+                var bestDiff = Int.MAX_VALUE
+                for (band in 0 until eq.numberOfBands) {
+                    val freqHz = eq.getCenterFreq(band.toShort()) / 1000
+                    val diff = kotlin.math.abs(freqHz - targetsHz[i])
+                    if (diff < bestDiff) { bestDiff = diff; bestBand = band.toShort() }
+                }
+                val level = eqBandLevelsMb[i].coerceIn(bandRange[0].toInt(), bandRange[1].toInt())
+                eq.setBandLevel(bestBand, level.toShort())
+            }
+            eq.enabled = eqEnabled
+        }
+    }
+
     fun getOrCreateExoPlayer(): ExoPlayer {
         sharedExoPlayer?.let { return it }
         val created = createBackupExoPlayer(
@@ -270,6 +310,7 @@ class BackgroundMusicEngine(
             addListener(playerListener)
         }
         sharedExoPlayer = created
+        attachEqualizer(created)
         return created
     }
 
@@ -1614,6 +1655,10 @@ class BackgroundMusicEngine(
     }
 
     internal val playerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            sharedExoPlayer?.let { attachEqualizer(it) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = sharedExoPlayer ?: return
             when (playbackState) {
