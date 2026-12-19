@@ -29,6 +29,7 @@ import com.example.network.TelegramLoggingClient
 import com.example.network.TelegramNotificationClient
 import com.example.network.TelegramPairingManager
 import com.example.security.SecureTokenStore
+import com.example.ui.tr
 import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
 import com.example.worker.BootRecoveryReceiver
@@ -658,16 +659,16 @@ class ServiceLocator private constructor(context: Context) {
                             val pendingCount = runCatching { dao.getPendingItemsForWorker().size }.getOrDefault(0)
                             val detailMsg = when {
                                 recoveredCount > 0 ->
-                                    "Aplikasi bangkit di latar belakang, memulihkan $recoveredCount antrean & memindai file baru ($pendingCount menunggu)."
+                                    tr("Aplikasi bangkit di latar belakang, memulihkan $recoveredCount antrean & memindai file baru ($pendingCount menunggu).", "The app woke up in the background, recovering $recoveredCount queued items & scanning for new files ($pendingCount waiting).")
                                 hasPendingRunnable ->
-                                    "Aplikasi aktif kembali di latar belakang, memindai file baru & melanjutkan $pendingCount antrean backup."
+                                    tr("Aplikasi aktif kembali di latar belakang, memindai file baru & melanjutkan $pendingCount antrean backup.", "The app is active again in the background, scanning for new files & resuming $pendingCount queued backups.")
                                 else ->
-                                    "Auto-Recovery memulihkan pemantau & memindai file baru yang terlewat di latar belakang."
+                                    tr("Auto-Recovery memulihkan pemantau & memindai file baru yang terlewat di latar belakang.", "Auto-Recovery restored the watcher & scanned for missed new files in the background.")
                             }
                             BackupForegroundService.postTransientAutoRecoveryNotification(
                                 context = appContext,
                                 triggerSource = "BG_ENGINE_COLD_RECOVERY",
-                                title = "Auto-Recovery Aktif • Aplikasi Tetap Hidup",
+                                title = tr("Auto-Recovery Aktif • Aplikasi Tetap Hidup", "Auto-Recovery Active • App Still Running"),
                                 content = detailMsg,
                                 recoveredCount = recoveredCount,
                                 pendingCount = pendingCount,
