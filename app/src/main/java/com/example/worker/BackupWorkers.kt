@@ -15,6 +15,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -72,6 +74,19 @@ enum class NotificationIconMode {
         UPLOADING_ANIMATED_UP -> android.R.drawable.stat_sys_upload
         DOWNLOADING_ANIMATED_DOWN -> android.R.drawable.stat_sys_download
         COMPLETED_BOX -> R.drawable.ic_notification_standby_box
+    }
+}
+
+/** Ikon besar logo Keepbox untuk notifikasi; di-cache agar tidak decode berulang. */
+internal object KeepboxNotificationIcon {
+    @Volatile private var cached: Bitmap? = null
+    fun largeIcon(context: Context): Bitmap? {
+        cached?.let { return it }
+        return runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_logo)?.let { full ->
+                if (full.width > 192) Bitmap.createScaledBitmap(full, 192, 192, true) else full
+            }
+        }.getOrNull()?.also { cached = it }
     }
 }
 
@@ -3616,6 +3631,7 @@ class BackupForegroundService : Service() {
                     )
                     val builder = NotificationCompat.Builder(appCtx, RECOVERY_CHANNEL_ID)
                         .setSmallIcon(NotificationIconMode.STANDBY_SCAN_BOX.resolveSmallIconResId())
+                        .setLargeIcon(KeepboxNotificationIcon.largeIcon(appCtx))
                         .setContentTitle(title)
                         .setContentText(content)
                         .setStyle(NotificationCompat.BigTextStyle().bigText(content))
@@ -3734,6 +3750,7 @@ class BackupForegroundService : Service() {
 
             val builder = NotificationCompat.Builder(context, targetChannelId)
                 .setSmallIcon(smallIcon)
+                .setLargeIcon(KeepboxNotificationIcon.largeIcon(context))
                 .setContentTitle(title)
                 .setContentText(content)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(content))
