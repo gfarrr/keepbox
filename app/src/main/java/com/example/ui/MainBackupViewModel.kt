@@ -66,22 +66,26 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-enum class CollectionTab(val label: String) {
-    ALL("Semua"),
-    PHOTO("Foto"),
-    VIDEO("Vidio"),
-    FILE("File"),
-    MUSIC("Musik"),
-    LOVE("Love"),
-    FOLDER("Folder")
+enum class CollectionTab(private val labelId: String, private val labelEn: String) {
+    ALL("Semua", "All"),
+    PHOTO("Foto", "Photo"),
+    VIDEO("Vidio", "Video"),
+    FILE("File", "File"),
+    MUSIC("Musik", "Music"),
+    LOVE("Love", "Love"),
+    FOLDER("Folder", "Folder");
+
+    val label: String get() = tr(labelId, labelEn)
 }
 
-enum class SortOption(val label: String) {
-    NEWEST("Terbaru → Terlama"),
-    OLDEST("Terlama → Terbaru"),
-    SIZE_DESC("Ukuran Terbesar"),
-    SIZE_ASC("Ukuran Terkecil"),
-    NAME_ASC("Nama (A - Z)")
+enum class SortOption(private val labelId: String, private val labelEn: String) {
+    NEWEST("Terbaru → Terlama", "Newest → Oldest"),
+    OLDEST("Terlama → Terbaru", "Oldest → Newest"),
+    SIZE_DESC("Ukuran Terbesar", "Largest Size"),
+    SIZE_ASC("Ukuran Terkecil", "Smallest Size"),
+    NAME_ASC("Nama (A - Z)", "Name (A - Z)");
+
+    val label: String get() = tr(labelId, labelEn)
 }
 
 @Immutable
@@ -419,7 +423,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             isWifi = true,
             isCellular = false,
             isMetered = false,
-            transportLabel = "Memeriksa jaringan..."
+            transportLabel = tr("Memeriksa jaringan...", "Checking network...")
         )
     )
     val networkSnapshot: StateFlow<ActiveNetworkSnapshot> = _networkSnapshot.asStateFlow()
@@ -572,7 +576,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             com.example.worker.SystemDiagnosticTracker.clearAll()
             locator.dao.clearAllDiagnostics()
             com.example.worker.SystemDiagnosticTracker.clearAll()
-            postMessage("Riwayat diagnostik 24/7 dibersihkan.")
+            postMessage(tr("Riwayat diagnostik 24/7 dibersihkan.", "24/7 diagnostics history cleared."))
         }
     }
 
@@ -1569,9 +1573,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             return BotFormInputState(
                 status = BotConfigStatus.BELUM_DIKONFIGURASI,
                 statusFeedback = when (role) {
-                    BotRole.BACKUP -> "Masukkan Bot API Token dan Telegram User ID / Chat ID tujuan backup."
-                    BotRole.LOGGING -> "Masukkan Logging Bot API Token dan Telegram Group ID tujuan log."
-                    BotRole.NOTIFICATION -> "Masukkan Bot Notifikasi API Token dan Telegram Chat ID / Group ID tujuan notifikasi."
+                    BotRole.BACKUP -> tr("Masukkan Bot API Token dan Telegram User ID / Chat ID tujuan backup.", "Enter the Bot API Token and the Telegram User ID / Chat ID of the backup destination.")
+                    BotRole.LOGGING -> tr("Masukkan Logging Bot API Token dan Telegram Group ID tujuan log.", "Enter the Logging Bot API Token and the Telegram Group ID of the log destination.")
+                    BotRole.NOTIFICATION -> tr("Masukkan Bot Notifikasi API Token dan Telegram Chat ID / Group ID tujuan notifikasi.", "Enter the Notification Bot API Token and the Telegram Chat ID / Group ID of the notification destination.")
                 }
             )
         }
@@ -1580,9 +1584,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             targetChatIdInput = if (cfg.verifiedChatId != 0L) cfg.verifiedChatId.toString() else "",
             status = cfg.resolvedStatus,
             statusFeedback = if (cfg.isReadyForDispatch) {
-                "Terverifikasi: @${cfg.botUsername} → ${cfg.verifiedChatTitle} (ID: ${cfg.verifiedChatId})"
+                tr("Terverifikasi: @${cfg.botUsername} → ${cfg.verifiedChatTitle} (ID: ${cfg.verifiedChatId})", "Verified: @${cfg.botUsername} → ${cfg.verifiedChatTitle} (ID: ${cfg.verifiedChatId})")
             } else {
-                cfg.lastErrorMessage ?: "Tujuan belum diverifikasi."
+                cfg.lastErrorMessage ?: tr("Tujuan belum diverifikasi.", "Destination not verified yet.")
             },
             errorFeedback = if (!cfg.lastCheckOk) cfg.lastErrorMessage else null,
             validatedBotUsername = cfg.botUsername.takeIf { it.isNotBlank() },
@@ -1675,13 +1679,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             return BotConnectionSummary(
                 config = cfg,
                 status = BotConfigStatus.BELUM_DIKONFIGURASI,
-                statusBadge = BotConfigStatus.BELUM_DIKONFIGURASI.displayLabel,
+                statusBadge = tr("BELUM DIKONFIGURASI", "NOT CONFIGURED"),
                 isHealthy = false,
                 ownerIdentityPaired = false,
                 detailNote = when (role) {
-                    BotRole.BACKUP -> "Token atau User ID / Chat ID tujuan backup belum dikonfigurasi."
-                    BotRole.LOGGING -> "Token atau Group ID tujuan log belum dikonfigurasi."
-                    BotRole.NOTIFICATION -> "Token atau Chat ID / Group ID tujuan notifikasi belum dikonfigurasi."
+                    BotRole.BACKUP -> tr("Token atau User ID / Chat ID tujuan backup belum dikonfigurasi.", "The token or User ID / Chat ID of the backup destination isn't configured yet.")
+                    BotRole.LOGGING -> tr("Token atau Group ID tujuan log belum dikonfigurasi.", "The token or Group ID of the log destination isn't configured yet.")
+                    BotRole.NOTIFICATION -> tr("Token atau Chat ID / Group ID tujuan notifikasi belum dikonfigurasi.", "The token or Chat ID / Group ID of the notification destination isn't configured yet.")
                 }
             )
         }
@@ -1689,16 +1693,16 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         val resolved = cfg.resolvedStatus
         val identitySuffix = when (role) {
             BotRole.BACKUP ->
-                if (cfg.ownerIdentityPaired) " • Identitas Pemilik Tervalidasi (Pairing)" else " • Tujuan Terjangkau (Tanpa Klaim Kepemilikan)"
-            BotRole.LOGGING -> " • Grup Log Terverifikasi"
-            BotRole.NOTIFICATION -> " • Tujuan Notifikasi Terverifikasi"
+                if (cfg.ownerIdentityPaired) tr(" • Identitas Pemilik Tervalidasi (Pairing)", " • Owner Identity Validated (Pairing)") else tr(" • Tujuan Terjangkau (Tanpa Klaim Kepemilikan)", " • Destination Reachable (No Ownership Claim)")
+            BotRole.LOGGING -> tr(" • Grup Log Terverifikasi", " • Log Group Verified")
+            BotRole.NOTIFICATION -> tr(" • Tujuan Notifikasi Terverifikasi", " • Notification Destination Verified")
         }
 
         return when (resolved) {
             BotConfigStatus.BERHASIL -> BotConnectionSummary(
                 config = cfg,
                 status = BotConfigStatus.BERHASIL,
-                statusBadge = BotConfigStatus.BERHASIL.displayLabel,
+                statusBadge = tr("BERHASIL", "CONNECTED"),
                 isHealthy = true,
                 ownerIdentityPaired = cfg.ownerIdentityPaired,
                 detailNote = "@${cfg.botUsername} → ${cfg.verifiedChatTitle} (ID: ${cfg.verifiedChatId})$identitySuffix"
@@ -1706,26 +1710,26 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             BotConfigStatus.BELUM_DIVERIFIKASI -> BotConnectionSummary(
                 config = cfg,
                 status = BotConfigStatus.BELUM_DIVERIFIKASI,
-                statusBadge = BotConfigStatus.BELUM_DIVERIFIKASI.displayLabel,
+                statusBadge = tr("BELUM DIVERIFIKASI", "NOT VERIFIED"),
                 isHealthy = false,
                 ownerIdentityPaired = false,
-                detailNote = cfg.lastErrorMessage ?: "Tujuan ID ${cfg.verifiedChatId} berubah dan wajib diverifikasi ulang sebelum pengiriman."
+                detailNote = cfg.lastErrorMessage ?: tr("Tujuan ID ${cfg.verifiedChatId} berubah dan wajib diverifikasi ulang sebelum pengiriman.", "Destination ID ${cfg.verifiedChatId} changed and must be re-verified before sending.")
             )
             BotConfigStatus.GAGAL -> BotConnectionSummary(
                 config = cfg,
                 status = BotConfigStatus.GAGAL,
-                statusBadge = BotConfigStatus.GAGAL.displayLabel,
+                statusBadge = tr("GAGAL", "FAILED"),
                 isHealthy = false,
                 ownerIdentityPaired = false,
-                detailNote = cfg.lastErrorMessage ?: "Verifikasi atau pengiriman terakhir ke ID ${cfg.verifiedChatId} gagal."
+                detailNote = cfg.lastErrorMessage ?: tr("Verifikasi atau pengiriman terakhir ke ID ${cfg.verifiedChatId} gagal.", "The last verification or send to ID ${cfg.verifiedChatId} failed.")
             )
             BotConfigStatus.BELUM_DIKONFIGURASI -> BotConnectionSummary(
                 config = cfg,
                 status = BotConfigStatus.BELUM_DIKONFIGURASI,
-                statusBadge = BotConfigStatus.BELUM_DIKONFIGURASI.displayLabel,
+                statusBadge = tr("BELUM DIKONFIGURASI", "NOT CONFIGURED"),
                 isHealthy = false,
                 ownerIdentityPaired = false,
-                detailNote = "Belum dikonfigurasi lengkap."
+                detailNote = tr("Belum dikonfigurasi lengkap.", "Not fully configured yet.")
             )
         }
     }
@@ -1750,7 +1754,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             status = nextStatus,
             errorFeedback = null,
             ownerIdentityPaired = false,
-            statusFeedback = "Perubahan belum diverifikasi. Ketuk 'Verifikasi Tujuan' untuk mengaktifkan pengiriman."
+            statusFeedback = tr("Perubahan belum diverifikasi. Ketuk 'Verifikasi Tujuan' untuk mengaktifkan pengiriman.", "Changes not verified yet. Tap 'Verify Destination' to enable sending.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(current.targetChatIdInput)
@@ -1782,7 +1786,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             status = nextStatus,
             errorFeedback = null,
             ownerIdentityPaired = false,
-            statusFeedback = "ID tujuan diubah. Ketuk 'Verifikasi Tujuan' untuk memvalidasi ulang sebelum pengiriman berikutnya."
+            statusFeedback = tr("ID tujuan diubah. Ketuk 'Verifikasi Tujuan' untuk memvalidasi ulang sebelum pengiriman berikutnya.", "Destination ID changed. Tap 'Verify Destination' to re-validate before the next send.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(newTargetId)
@@ -1813,7 +1817,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             tokenInput = newToken,
             status = nextStatus,
             errorFeedback = null,
-            statusFeedback = "Token diubah. Ketuk 'Kirim Log Tes' untuk memverifikasi grup tujuan."
+            statusFeedback = tr("Token diubah. Ketuk 'Kirim Log Tes' untuk memverifikasi grup tujuan.", "Token changed. Tap 'Send Test Log' to verify the destination group.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(current.targetChatIdInput)
@@ -1844,7 +1848,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             targetChatIdInput = newGroupId,
             status = nextStatus,
             errorFeedback = null,
-            statusFeedback = "Group ID diubah. Ketuk 'Kirim Log Tes' untuk memvalidasi izin grup."
+            statusFeedback = tr("Group ID diubah. Ketuk 'Kirim Log Tes' untuk memvalidasi izin grup.", "Group ID changed. Tap 'Send Test Log' to validate group permissions.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(newGroupId)
@@ -1871,7 +1875,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             formFlow.value = current.copy(
                 isBusy = true,
                 errorFeedback = null,
-                statusFeedback = "Menguji koneksi Bot API Token via getMe..."
+                statusFeedback = tr("Menguji koneksi Bot API Token via getMe...", "Testing the Bot API Token connection via getMe...")
             )
             when (val res = locator.pairingManager.validateBotToken(current.tokenInput, isForBackupBot)) {
                 is PairingStepResult.BotValidated -> {
@@ -1883,15 +1887,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     val targetRequirementMsg = if (isForBackupBot) {
                         if (!hasTarget) {
-                            "Token valid (@${res.identity.username}), namun kolom User ID / Chat ID tujuan masih kosong (BELUM DIKONFIGURASI)."
+                            tr("Token valid (@${res.identity.username}), namun kolom User ID / Chat ID tujuan masih kosong (BELUM DIKONFIGURASI).", "Token is valid (@${res.identity.username}), but the destination User ID / Chat ID field is still empty (NOT CONFIGURED).")
                         } else {
-                            "Token valid (@${res.identity.username}). Sekarang ketuk 'Verifikasi Tujuan' untuk memvalidasi ID tujuan ${current.targetChatIdInput}."
+                            tr("Token valid (@${res.identity.username}). Sekarang ketuk 'Verifikasi Tujuan' untuk memvalidasi ID tujuan ${current.targetChatIdInput}.", "Token is valid (@${res.identity.username}). Now tap 'Verify Destination' to validate destination ID ${current.targetChatIdInput}.")
                         }
                     } else {
                         if (!hasTarget) {
-                            "Token valid (@${res.identity.username}), namun kolom Telegram Group ID masih kosong (BELUM DIKONFIGURASI)."
+                            tr("Token valid (@${res.identity.username}), namun kolom Telegram Group ID masih kosong (BELUM DIKONFIGURASI).", "Token is valid (@${res.identity.username}), but the Telegram Group ID field is still empty (NOT CONFIGURED).")
                         } else {
-                            "Token valid (@${res.identity.username}). Sekarang ketuk 'Kirim Log Tes' untuk memverifikasi izin grup ${current.targetChatIdInput}."
+                            tr("Token valid (@${res.identity.username}). Sekarang ketuk 'Kirim Log Tes' untuk memverifikasi izin grup ${current.targetChatIdInput}.", "Token is valid (@${res.identity.username}). Now tap 'Send Test Log' to verify group ${current.targetChatIdInput} permissions.")
                         }
                     }
                     formFlow.value = formFlow.value.copy(
@@ -1932,9 +1936,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 isBusy = true,
                 errorFeedback = null,
                 statusFeedback = if (isForBackupBot) {
-                    "Memverifikasi keterjangkauan tujuan & izin pengiriman dokumen..."
+                    tr("Memverifikasi keterjangkauan tujuan & izin pengiriman dokumen...", "Verifying destination reachability & document-sending permission...")
                 } else {
-                    "Memeriksa keanggotaan grup & mengirim Log Tes ke Group ID..."
+                    tr("Memeriksa keanggotaan grup & mengirim Log Tes ke Group ID...", "Checking group membership & sending a Test Log to the Group ID...")
                 }
             )
 
@@ -1980,7 +1984,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         locator.logger.flushPendingLogsToTelegram()
                     }
                     refreshSystemAndBotState()
-                    postMessage("$roleLabel berhasil diverifikasi!")
+                    postMessage(if (isForBackupBot) tr("Tujuan Backup Bot berhasil diverifikasi!", "Backup Bot destination verified successfully!") else tr("Grup Logging Bot berhasil diverifikasi!", "Logging Bot group verified successfully!"))
                 }
                 is PairingStepResult.ValidationFailed -> {
                     formFlow.value = formFlow.value.copy(
@@ -2085,7 +2089,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             }.onFailure { err ->
-                postMessage("Gagal mengubah tanda Love: ${err.message}")
+                postMessage(tr("Gagal mengubah tanda Love: ${err.message}", "Failed to change the Love mark: ${err.message}"))
             }
         }
     }
@@ -2109,9 +2113,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     com.example.data.db.CollectionFolderEntity(name = cleanName)
                 )
             }.onSuccess {
-                postMessage("Folder '$cleanName' dibuat.")
+                postMessage(tr("Folder '$cleanName' dibuat.", "Folder '$cleanName' created."))
             }.onFailure { err ->
-                postMessage("Gagal membuat folder: ${err.message}")
+                postMessage(tr("Gagal membuat folder: ${err.message}", "Failed to create the folder: ${err.message}"))
             }
         }
     }
@@ -2123,7 +2127,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             runCatching {
                 locator.dao.renameCollectionFolder(folderId, cleanName)
             }.onFailure { err ->
-                postMessage("Gagal mengganti nama folder: ${err.message}")
+                postMessage(tr("Gagal mengganti nama folder: ${err.message}", "Failed to rename the folder: ${err.message}"))
             }
         }
     }
@@ -2137,9 +2141,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             runCatching {
                 locator.dao.deleteCollectionFolder(folderId)
             }.onSuccess {
-                postMessage("Folder dihapus. File di dalamnya tetap aman.")
+                postMessage(tr("Folder dihapus. File di dalamnya tetap aman.", "Folder deleted. The files inside it stay safe."))
             }.onFailure { err ->
-                postMessage("Gagal menghapus folder: ${err.message}")
+                postMessage(tr("Gagal menghapus folder: ${err.message}", "Failed to delete the folder: ${err.message}"))
             }
         }
     }
@@ -2183,7 +2187,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val targets = resolveSelectedCollectionItems()
             if (targets.isEmpty()) {
-                postMessage("File terpilih tidak ditemukan di Koleksi.")
+                postMessage(tr("File terpilih tidak ditemukan di Koleksi.", "The selected files weren't found in the Collection."))
                 return@launch
             }
             runCatching {
@@ -2197,9 +2201,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }.onSuccess {
                 clearCollectionSelection()
-                postMessage("${targets.size} file dimasukkan ke folder '$folderName'.")
+                postMessage(tr("${targets.size} file dimasukkan ke folder '$folderName'.", "${targets.size} files added to folder '$folderName'."))
             }.onFailure { err ->
-                postMessage("Gagal memasukkan ke folder: ${err.message}")
+                postMessage(tr("Gagal memasukkan ke folder: ${err.message}", "Failed to add it to the folder: ${err.message}"))
             }
         }
     }
@@ -2229,13 +2233,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 clearCollectionSelection()
                 postMessage(
                     if (targets.isEmpty()) {
-                        "Folder '$cleanName' dibuat."
+                        tr("Folder '$cleanName' dibuat.", "Folder '$cleanName' created.")
                     } else {
-                        "${targets.size} file dimasukkan ke folder '$cleanName'."
+                        tr("${targets.size} file dimasukkan ke folder '$cleanName'.", "${targets.size} files added to folder '$cleanName'.")
                     }
                 )
             }.onFailure { err ->
-                postMessage("Gagal membuat folder: ${err.message}")
+                postMessage(tr("Gagal membuat folder: ${err.message}", "Failed to create the folder: ${err.message}"))
             }
         }
     }
@@ -2253,9 +2257,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 )
             }.onSuccess {
-                postMessage("File dimasukkan ke folder '$folderName'.")
+                postMessage(tr("File dimasukkan ke folder '$folderName'.", "File added to folder '$folderName'."))
             }.onFailure { err ->
-                postMessage("Gagal memasukkan ke folder: ${err.message}")
+                postMessage(tr("Gagal memasukkan ke folder: ${err.message}", "Failed to add it to the folder: ${err.message}"))
             }
         }
     }
@@ -2278,9 +2282,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 )
             }.onSuccess {
-                postMessage("File dimasukkan ke folder '$cleanName'.")
+                postMessage(tr("File dimasukkan ke folder '$cleanName'.", "File added to folder '$cleanName'."))
             }.onFailure { err ->
-                postMessage("Gagal membuat folder: ${err.message}")
+                postMessage(tr("Gagal membuat folder: ${err.message}", "Failed to create the folder: ${err.message}"))
             }
         }
     }
@@ -2295,9 +2299,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     com.example.data.db.collectionItemKey(item)
                 )
             }.onSuccess {
-                postMessage("File dikeluarkan dari folder. File tetap aman.")
+                postMessage(tr("File dikeluarkan dari folder. File tetap aman.", "File removed from the folder. The file stays safe."))
             }.onFailure { err ->
-                postMessage("Gagal mengeluarkan dari folder: ${err.message}")
+                postMessage(tr("Gagal mengeluarkan dari folder: ${err.message}", "Failed to remove it from the folder: ${err.message}"))
             }
         }
     }
@@ -2588,7 +2592,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     isLoading = false,
                     isBuffering = false,
                     bufferedFraction = 0f,
-                    errorMessage = err.message ?: "Gagal memuat pratinjau media.",
+                    errorMessage = err.message ?: tr("Gagal memuat pratinjau media.", "Failed to load the media preview."),
                     loadedSnapshotFraction = 0f,
                     snapshotVersion = 0,
                     isCompleted = false
@@ -2637,7 +2641,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun openItemWithThirdPartyApp(item: BackupItemEntity) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            postMessage("Menyiapkan '${item.displayName}' untuk dibuka...")
+            postMessage(tr("Menyiapkan '${item.displayName}' untuk dibuka...", "Preparing '${item.displayName}' to open..."))
             val res = locator.orchestrator.prepareItemForPreviewOrOpen(item)
             res.onSuccess { rawPrepared ->
                 val prepared = locator.orchestrator.ensureShareablePreparedMedia(rawPrepared)
@@ -2648,7 +2652,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     val pm = appContext.packageManager
                     if (viewIntent.resolveActivity(pm) != null) {
-                        val chooser = Intent.createChooser(viewIntent, "Buka ${item.displayName} dengan").apply {
+                        val chooser = Intent.createChooser(viewIntent, tr("Buka ${item.displayName} dengan", "Open ${item.displayName} with")).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -2660,7 +2664,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                             setDataAndType(prepared.uri, "*/*")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        val chooser = Intent.createChooser(fallbackIntent, "Buka ${item.displayName} dengan").apply {
+                        val chooser = Intent.createChooser(fallbackIntent, tr("Buka ${item.displayName} dengan", "Open ${item.displayName} with")).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -2671,11 +2675,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }.getOrDefault(false)
 
                 if (!launched) {
-                    postMessage("Tidak ditemukan aplikasi pihak ketiga yang mendukung format '${prepared.mimeType}'.")
+                    postMessage(tr("Tidak ditemukan aplikasi pihak ketiga yang mendukung format '${prepared.mimeType}'.", "No third-party app found that supports the '${prepared.mimeType}' format."))
                     openItemDetail(item)
                 }
             }.onFailure { err ->
-                postMessage("Gagal membuka file: ${err.message}")
+                postMessage(tr("Gagal membuka file: ${err.message}", "Failed to open the file: ${err.message}"))
             }
         }
     }
@@ -2688,7 +2692,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val existingInDb = locator.dao.getItemById(item.id)
             if (existingInDb != null) {
                 locator.orchestrator.retryJob(existingInDb.id)
-                postMessage("'${item.displayName}' dimasukkan ke antrean backup.")
+                postMessage(tr("'${item.displayName}' dimasukkan ke antrean backup.", "'${item.displayName}' added to the backup queue."))
                 refreshSystemAndBotState()
                 return@launch
             }
@@ -2696,7 +2700,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             if (parsedUri != null) {
                 enqueueSelectedUris(listOf(parsedUri))
             } else {
-                postMessage("URI sumber file tidak valid.")
+                postMessage(tr("URI sumber file tidak valid.", "The file source URI is invalid."))
             }
         }
     }
@@ -2743,7 +2747,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 postMessage(outcome.summaryMessage)
             }.onFailure { err ->
-                postMessage("Gagal menghapus file: ${err.message}")
+                postMessage(tr("Gagal menghapus file: ${err.message}", "Failed to delete the file: ${err.message}"))
             }
             refreshDeviceGalleryItems(force = true)
             refreshSystemAndBotState()
@@ -2850,7 +2854,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 postMessage(outcome.summaryMessage)
             }.onFailure { err ->
-                postMessage("Gagal menghapus file terpilih: ${err.message}")
+                postMessage(tr("Gagal menghapus file terpilih: ${err.message}", "Failed to delete the selected files: ${err.message}"))
             }
             refreshDeviceGalleryItems(force = true)
             refreshSystemAndBotState()
@@ -2950,9 +2954,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             if (addedCount > 0) {
                 val cfg = locator.tokenStore.getBackupBotConfig()
                 if (cfg == null || !cfg.isReadyForDispatch) {
-                    postMessage("$addedCount file masuk antrean (urutan terlama lebih dulu). Verifikasikan Tujuan Backup Bot di Pengaturan untuk mulai mengunggah.")
+                    postMessage(tr("$addedCount file masuk antrean (urutan terlama lebih dulu). Verifikasikan Tujuan Backup Bot di Pengaturan untuk mulai mengunggah.", "$addedCount files queued (oldest first). Verify the Backup Bot destination in Settings to start uploading."))
                 } else {
-                    postMessage("$addedCount file ditambahkan ke antrean backup (mulai dari file terlama).")
+                    postMessage(tr("$addedCount file ditambahkan ke antrean backup (mulai dari file terlama).", "$addedCount files added to the backup queue (starting from the oldest file)."))
                     locator.orchestrator.triggerQueueProcessing(isManualTrigger = true)
                 }
             }
@@ -2970,7 +2974,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 triggerQueueImmediately = true
             )
             if (res is EnqueueOutcome.Enqueued) {
-                postMessage("Salinan '${dup.candidateName}' dimasukkan ke antrean backup.")
+                postMessage(tr("Salinan '${dup.candidateName}' dimasukkan ke antrean backup.", "A copy of '${dup.candidateName}' was added to the backup queue."))
             }
         }
     }
@@ -2984,11 +2988,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             refreshSystemAndBotState()
             val cfg = locator.tokenStore.getBackupBotConfig()
             if (cfg == null || cfg.token.isBlank() || cfg.verifiedChatId == 0L) {
-                postMessage("Backup Bot atau ID Tujuan belum dikonfigurasi (BELUM DIKONFIGURASI).")
+                postMessage(tr("Backup Bot atau ID Tujuan belum dikonfigurasi (BELUM DIKONFIGURASI).", "The Backup Bot or Destination ID isn't configured yet (NOT CONFIGURED)."))
                 return@launch
             }
             if (!cfg.isReadyForDispatch) {
-                postMessage("Tujuan Backup berstatus ${cfg.resolvedStatus.displayLabel}. Lakukan Verifikasi Tujuan terlebih dahulu.")
+                postMessage(tr("Tujuan Backup berstatus ${cfg.resolvedStatus.displayLabel}. Lakukan Verifikasi Tujuan terlebih dahulu.", "The Backup destination status is ${cfg.resolvedStatus.displayLabel}. Verify the destination first."))
                 return@launch
             }
             if (locator.preferences.getSnapshot().autoBackupEnabled) {
@@ -2999,7 +3003,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             locator.orchestrator.triggerQueueProcessing(isManualTrigger = true)
-            postMessage("Memproses antrean backup ke tujuan ID ${cfg.verifiedChatId}...")
+            postMessage(tr("Memproses antrean backup ke tujuan ID ${cfg.verifiedChatId}...", "Processing the backup queue to destination ID ${cfg.verifiedChatId}..."))
         }
     }
 
@@ -3067,7 +3071,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 if (remainingFailedKeys.isNotEmpty()) {
                     locator.preferences.dismissActivityItemKeys(remainingFailedKeys)
                 }
-                postMessage("Daftar transfer gagal dibersihkan.")
+                postMessage(tr("Daftar transfer gagal dibersihkan.", "Failed transfer list cleared."))
             } else {
                 val maxTerminalTs = dbItems
                     .filter { isTerminalOrHistoryActivityItem(it) }
@@ -3075,7 +3079,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.preferences.recordActivityHistoryCleared(
                     maxOf(System.currentTimeMillis(), maxTerminalTs)
                 )
-                postMessage("Riwayat aktivitas transfer dibersihkan. Koleksi cloud tetap tersimpan aman.")
+                postMessage(tr("Riwayat aktivitas transfer dibersihkan. Koleksi cloud tetap tersimpan aman.", "Transfer activity history cleared. Your cloud collection stays safely stored."))
             }
             refreshSystemAndBotState()
         }
@@ -3084,7 +3088,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun dismissActivityItem(item: BackupItemEntity) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (item.id in activeTransfersMap.value.keys) {
-                postMessage("Transfer '${item.displayName}' masih berjalan.")
+                postMessage(tr("Transfer '${item.displayName}' masih berjalan.", "Transfer '${item.displayName}' is still running."))
                 return@launch
             }
             // Item yang masih dihitung antrean tidak boleh disembunyikan
@@ -3092,11 +3096,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             // di Beranda/badge/status pemantauan tanpa bisa diaksi.
             // Batalkan atau ulangi itemnya dari Aktivitas.
             if (item.isQueuedBackupWork) {
-                postMessage("Item '${item.displayName}' masih dalam antrean.")
+                postMessage(tr("Item '${item.displayName}' masih dalam antrean.", "Item '${item.displayName}' is still in the queue."))
                 return@launch
             }
             if (item.status == com.example.data.db.JobStatus.FAILED_RETRYABLE.name) {
-                postMessage("Item '${item.displayName}' masih bisa diulang.")
+                postMessage(tr("Item '${item.displayName}' masih bisa diulang.", "Item '${item.displayName}' can still be retried."))
                 return@launch
             }
             val isDeadWithoutBackup = item.backedUpAt == null && item.status in setOf(
@@ -3110,24 +3114,24 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 locator.preferences.dismissActivityItemKeys(listOf("${item.id}@${item.updatedAt}"))
             }
-            postMessage("Item '${item.displayName}' dihapus dari daftar aktivitas.")
+            postMessage(tr("Item '${item.displayName}' dihapus dari daftar aktivitas.", "Item '${item.displayName}' removed from the activity list."))
             refreshSystemAndBotState()
         }
     }
 
     fun restoreItem(item: BackupItemEntity) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            postMessage("Mengunduh & memverifikasi file asli '${item.displayName}'...")
+            postMessage(tr("Mengunduh & memverifikasi file asli '${item.displayName}'...", "Downloading & verifying the original file '${item.displayName}'..."))
             val res = locator.orchestrator.restoreBackedUpFile(item)
             res.onSuccess { path ->
-                postMessage("Unduhan selesai & SHA-256 cocok! Disimpan di: $path")
+                postMessage(tr("Unduhan selesai & SHA-256 cocok! Disimpan di: $path", "Download complete & SHA-256 matches! Saved to: $path"))
                 if (_selectedDetailItem.value?.id == item.id) {
                     val (resolved, parts) = locator.orchestrator.getEffectiveItemAndPartsForDetail(item)
                     _selectedDetailItem.value = resolved
                     _selectedDetailParts.value = parts
                 }
             }.onFailure { err ->
-                postMessage("Gagal mengunduh file: ${err.message}")
+                postMessage(tr("Gagal mengunduh file: ${err.message}", "Failed to download the file: ${err.message}"))
             }
             refreshSystemAndBotState()
         }
@@ -3144,7 +3148,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 _oldFilesPreview.value = preview
                 if (preview.candidates.isEmpty()) {
-                    postMessage("Tidak ditemukan file lama baru yang belum tercadangkan.")
+                    postMessage(tr("Tidak ditemukan file lama baru yang belum tercadangkan.", "No new old files found that haven't been backed up yet."))
                 }
             } finally {
                 _isScanningOldFiles.value = false
@@ -3161,7 +3165,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         _oldFilesPreview.value = null
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val count = locator.mediaScanner.enqueueApprovedOldFiles(preview.candidates)
-            postMessage("$count file lama berhasil dimasukkan ke antrean backup (mulai dari yang terlama).")
+            postMessage(tr("$count file lama berhasil dimasukkan ke antrean backup (mulai dari yang terlama).", "$count old files added to the backup queue (starting from the oldest)."))
         }
     }
 
@@ -3211,9 +3215,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.orchestrator.triggerQueueProcessing(isManualTrigger = false)
             }
             if (queuedFromFolder > 0) {
-                postMessage("Folder '$name' ditambahkan: $queuedFromFolder file langsung dimasukkan ke antrean backup.")
+                postMessage(tr("Folder '$name' ditambahkan: $queuedFromFolder file langsung dimasukkan ke antrean backup.", "Folder '$name' added: $queuedFromFolder files added straight to the backup queue."))
             } else {
-                postMessage("Folder '$name' ditambahkan ke pemantauan Auto Backup 24/7.")
+                postMessage(tr("Folder '$name' ditambahkan ke pemantauan Auto Backup 24/7.", "Folder '$name' added to 24/7 Auto Backup monitoring."))
             }
             refreshDeviceGalleryItems()
             refreshSystemAndBotState()
@@ -3229,7 +3233,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 title = "Folder Pantauan Dihapus",
                 message = "Folder ID $folderId dihapus dari daftar folder yang dipantau 24/7."
             )
-            postMessage("Folder dihapus dari daftar pemantauan.")
+            postMessage(tr("Folder dihapus dari daftar pemantauan.", "Folder removed from the monitored list."))
         }
     }
 
@@ -3261,7 +3265,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     title = "Auto Backup Diaktifkan (ON)",
                     message = "Pemantauan otomatis foto/video/file baru dan pencadangan file yang belum di-backup aktif. Mode jaringan: ${s.networkPolicy.label}."
                 )
-                postMessage("Auto Backup diaktifkan. Memproses file baru, file dalam proses, dan file yang belum di-backup.")
+                postMessage(tr("Auto Backup diaktifkan. Memproses file baru, file dalam proses, dan file yang belum di-backup.", "Auto Backup enabled. Processing new files, in-progress files, and files not yet backed up."))
                 locator.mediaScanner.requestMediaScan(
                     source = com.example.backup.ScanTriggerSource.MANUAL
                 )
@@ -3297,7 +3301,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 locator.mediaScanner.stopContinuousBackgroundWatch()
                 locator.orchestrator.pauseActiveAutoBackupJobs()
-                postMessage("Auto Backup dimatikan. Semua proses auto backup telah dihentikan.")
+                postMessage(tr("Auto Backup dimatikan. Semua proses auto backup telah dihentikan.", "Auto Backup disabled. All auto backup processes have been stopped."))
                 locator.logger.flushPendingLogsToTelegram()
             }
             refreshSystemAndBotState()
@@ -3321,7 +3325,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     title = "Mode Siaga 24/7 Diaktifkan",
                     message = "Layanan Siaga 24/7 nonstop aktif menjaga pemantau file baru di latar belakang."
                 )
-                postMessage("Mode Siaga 24/7 aktif. Pemantau tetap menjaga deteksi file baru di latar belakang.")
+                postMessage(tr("Mode Siaga 24/7 aktif. Pemantau tetap menjaga deteksi file baru di latar belakang.", "24/7 Standby Mode is active. The monitor keeps watching for new files in the background."))
             } else {
                 com.example.worker.BackupForegroundService.startStandbyWatchService(appContext)
                 locator.logger.log(
@@ -3330,7 +3334,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     title = "Mode Siaga 24/7 Dimatikan",
                     message = "Notifikasi siaga dimatikan; pemantauan dijalankan melalui ContentObserver & WorkManager berkala."
                 )
-                postMessage("Mode Siaga 24/7 dimatikan.")
+                postMessage(tr("Mode Siaga 24/7 dimatikan.", "24/7 Standby Mode disabled."))
             }
             refreshSystemAndBotState()
         }
@@ -3385,7 +3389,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 title = "Kecepatan Upload Diubah: ${mode.label}",
                 message = "Buffer I/O: ${mode.ioBufferSizeBytes / 1024} KB | Jeda bagian: ${mode.interChunkDelayMs} ms | Jeda file: ${mode.interItemDelayMs} ms."
             )
-            postMessage("Kecepatan upload diatur ke mode ${mode.label}.")
+            postMessage(tr("Kecepatan upload diatur ke mode ${mode.label}.", "Upload speed set to ${mode.label} mode."))
         }
     }
 
@@ -3400,7 +3404,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 title = "Performa Upload Diubah: $clamped File Bersamaan",
                 message = "Batas jumlah upload bersamaan diperbarui ke $clamped file tanpa menghentikan transfer yang sedang berjalan."
             )
-            postMessage("Jumlah upload bersamaan diatur ke $clamped file.")
+            postMessage(tr("Jumlah upload bersamaan diatur ke $clamped file.", "Concurrent uploads set to $clamped files."))
         }
     }
 
@@ -3445,7 +3449,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 title = "Ukuran Bagian File Diubah: $sizeMiB MiB",
                 message = "File lebih besar dari $sizeMiB MiB akan dipecah secara otomatis sebelum diunggah."
             )
-            postMessage("Batas ukuran per bagian diatur ke $sizeMiB MiB.")
+            postMessage(tr("Batas ukuran per bagian diatur ke $sizeMiB MiB.", "Per-part size limit set to $sizeMiB MiB."))
         }
     }
 
@@ -3507,7 +3511,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 title = "Cache Pratinjau Dibersihkan Manual",
                 message = "Membersihkan $deletedCount file cache lama, membebaskan total $formattedSize memori penyimpanan."
             )
-            postMessage("Cache pratinjau berhasil dihapus ($deletedCount file, $formattedSize dibebaskan).")
+            postMessage(tr("Cache pratinjau berhasil dihapus ($deletedCount file, $formattedSize dibebaskan).", "Preview cache deleted ($deletedCount files, $formattedSize freed)."))
         }
     }
 
@@ -3524,7 +3528,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     "Cache pratinjau foto/video/musik akan dibersihkan otomatis setiap ${interval.label}."
                 }
             )
-            postMessage("Penghapus cache otomatis diatur ke: ${interval.label}")
+            postMessage(tr("Penghapus cache otomatis diatur ke: ${interval.label}", "Automatic cache cleaner set to: ${interval.label}"))
         }
     }
 
@@ -3533,9 +3537,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val res = locator.catalogManager.exportCatalogToUri(uri)
             res.onSuccess { count ->
-                postMessage("Katalog ($count item) berhasil diekspor ke file JSON.")
+                postMessage(tr("Katalog ($count item) berhasil diekspor ke file JSON.", "Catalog ($count items) exported to a JSON file."))
             }.onFailure { err ->
-                postMessage("Gagal mengekspor katalog: ${err.message}")
+                postMessage(tr("Gagal mengekspor katalog: ${err.message}", "Failed to export the catalog: ${err.message}"))
             }
         }
     }
@@ -3545,23 +3549,23 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val res: Result<CatalogImportSummary> = locator.catalogManager.importCatalogFromUri(uri)
             res.onSuccess { summary ->
                 postMessage(
-                    "Impor selesai: ${summary.importedItems} file baru ditambahkan, ${summary.skippedItems} duplikat dilewati."
+                    tr("Impor selesai: ${summary.importedItems} file baru ditambahkan, ${summary.skippedItems} duplikat dilewati.", "Import complete: ${summary.importedItems} new files added, ${summary.skippedItems} duplicates skipped.")
                 )
             }.onFailure { err ->
-                postMessage("Gagal mengimpor katalog: ${err.message}")
+                postMessage(tr("Gagal mengimpor katalog: ${err.message}", "Failed to import the catalog: ${err.message}"))
             }
         }
     }
 
     fun sendCatalogSnapshotToTelegram() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            postMessage("Mengirim snapshot katalog JSON ke tujuan Backup Bot...")
+            postMessage(tr("Mengirim snapshot katalog JSON ke tujuan Backup Bot...", "Sending the JSON catalog snapshot to the Backup Bot destination..."))
             val res = locator.catalogManager.uploadCatalogSnapshotToTelegram()
             res.onSuccess {
-                postMessage("Snapshot katalog berhasil dikirim ke tujuan Backup Bot di Telegram!")
+                postMessage(tr("Snapshot katalog berhasil dikirim ke tujuan Backup Bot di Telegram!", "Catalog snapshot sent to the Backup Bot destination on Telegram!"))
                 refreshSystemAndBotState()
             }.onFailure { err ->
-                postMessage("Gagal mengirim snapshot katalog: ${err.message}")
+                postMessage(tr("Gagal mengirim snapshot katalog: ${err.message}", "Failed to send the catalog snapshot: ${err.message}"))
                 refreshSystemAndBotState()
             }
         }
@@ -3571,15 +3575,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val logCfg = locator.tokenStore.getLoggingBotConfig()
             if (logCfg == null || !logCfg.isReadyForDispatch) {
-                postMessage("Logging Bot atau Group ID tujuan log belum diverifikasi (${logCfg?.resolvedStatus?.displayLabel ?: "BELUM DIKONFIGURASI"}).")
+                postMessage(tr("Logging Bot atau Group ID tujuan log belum diverifikasi (${logCfg?.resolvedStatus?.displayLabel ?: "BELUM DIKONFIGURASI"}).", "The Logging Bot or log destination Group ID hasn't been verified yet (${logCfg?.resolvedStatus?.displayLabel ?: "NOT CONFIGURED"})."))
                 return@launch
             }
             val ok = locator.logger.flushPendingLogsToTelegram()
             refreshSystemAndBotState()
             if (ok) {
-                postMessage("Log aktivitas berhasil dikirim ke grup tujuan (${logCfg.verifiedChatId}).")
+                postMessage(tr("Log aktivitas berhasil dikirim ke grup tujuan (${logCfg.verifiedChatId}).", "Activity log sent to the destination group (${logCfg.verifiedChatId})."))
             } else {
-                postMessage("Gagal mengirim log ke grup tujuan. Periksa status Logging Bot.")
+                postMessage(tr("Gagal mengirim log ke grup tujuan. Periksa status Logging Bot.", "Failed to send the log to the destination group. Check the Logging Bot status."))
             }
         }
     }
@@ -3588,7 +3592,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             locator.logger.markClearedNow()
             locator.dao.clearAllLogs()
-            postMessage("Log aktivitas lokal dibersihkan.")
+            postMessage(tr("Log aktivitas lokal dibersihkan.", "Local activity log cleared."))
         }
     }
 
@@ -3601,7 +3605,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             isForBackupBot = isForBackupBot,
             rawTokenInput = form.tokenInput,
             rawTargetChatIdInput = form.targetChatIdInput,
-            statusMessage = "Gunakan sesi Pairing PIN untuk memvalidasi kepemilikan Telegram User ID secara autentik."
+            statusMessage = tr("Gunakan sesi Pairing PIN untuk memvalidasi kepemilikan Telegram User ID secara autentik.", "Use a PIN Pairing session to authentically validate Telegram User ID ownership.")
         )
     }
 
@@ -3635,7 +3639,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 isBusy = true,
                 errorMessage = null,
                 webhookConflictUrl = null,
-                statusMessage = "Memeriksa getMe dan getWebhookInfo ke Telegram API..."
+                statusMessage = tr("Memeriksa getMe dan getWebhookInfo ke Telegram API...", "Checking getMe and getWebhookInfo with the Telegram API...")
             )
 
             val expectedTargetId = if (current.rawTargetChatIdInput.isNotBlank()) {
@@ -3643,7 +3647,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 if (parsed == null) {
                     _pairingDialogState.value = _pairingDialogState.value.copy(
                         isBusy = false,
-                        errorMessage = "Format ID Tujuan ('${current.rawTargetChatIdInput}') tidak valid.",
+                        errorMessage = tr("Format ID Tujuan ('${current.rawTargetChatIdInput}') tidak valid.", "The Destination ID format ('${current.rawTargetChatIdInput}') is invalid."),
                         statusMessage = ""
                     )
                     return@launch
@@ -3664,7 +3668,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         isBusy = false,
                         validatedIdentity = step.identity,
                         webhookConflictUrl = step.webhookUrl,
-                        errorMessage = "Webhook aktif terdeteksi pada @${step.identity.username}. Aplikasi tidak menghapus webhook secara diam-diam."
+                        errorMessage = tr("Webhook aktif terdeteksi pada @${step.identity.username}. Aplikasi tidak menghapus webhook secara diam-diam.", "An active webhook was detected on @${step.identity.username}. The app won't delete the webhook silently.")
                     )
                 }
                 is PairingStepResult.BotValidated -> {
@@ -3673,7 +3677,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                             isBusy = false,
                             validatedIdentity = step.identity,
                             webhookConflictUrl = step.webhookInfo.url,
-                            errorMessage = "Bot @${step.identity.username} memiliki webhook aktif (${step.webhookInfo.url}). Gunakan tombol 'Verifikasi Tujuan' langsung di halaman Pengaturan tanpa polling getUpdates."
+                            errorMessage = tr("Bot @${step.identity.username} memiliki webhook aktif (${step.webhookInfo.url}). Gunakan tombol 'Verifikasi Tujuan' langsung di halaman Pengaturan tanpa polling getUpdates.", "Bot @${step.identity.username} has an active webhook (${step.webhookInfo.url}). Use the 'Verify Destination' button directly on the Settings page without getUpdates polling.")
                         )
                         return@launch
                     }
@@ -3683,7 +3687,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         validatedIdentity = step.identity,
                         verificationPin = step.verificationCode,
                         isListeningForStart = true,
-                        statusMessage = "Bot @${step.identity.username} valid! Kirim kode ${step.verificationCode} dari akun Telegram Anda ke bot."
+                        statusMessage = tr("Bot @${step.identity.username} valid! Kirim kode ${step.verificationCode} dari akun Telegram Anda ke bot.", "Bot @${step.identity.username} is valid! Send code ${step.verificationCode} from your Telegram account to the bot.")
                     )
                     startShortPairingSession(
                         token = current.rawTokenInput,
@@ -3751,13 +3755,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         }
                         refreshSystemAndBotState()
                         _pairingDialogState.value = PairingDialogUiState(isOpen = false)
-                        postMessage("$roleName (@${res.config.botUsername}) berhasil di-pair & identitas pemilik tervalidasi!")
+                        postMessage(if (isForBackupBot) tr("Backup Bot (@${res.config.botUsername}) berhasil di-pair & identitas pemilik tervalidasi!", "Backup Bot (@${res.config.botUsername}) paired successfully & owner identity validated!") else tr("Logging Bot (@${res.config.botUsername}) berhasil di-pair & identitas pemilik tervalidasi!", "Logging Bot (@${res.config.botUsername}) paired successfully & owner identity validated!"))
                         return@launch
                     }
                     is PairingStepResult.WaitingForStartMessage -> {
                         _pairingDialogState.value = _pairingDialogState.value.copy(
                             isListeningForStart = true,
-                            statusMessage = "${res.hintMessage} (Menunggu pesan... percobaan $attempt/$maxAttempts)"
+                            statusMessage = tr("${res.hintMessage} (Menunggu pesan... percobaan $attempt/$maxAttempts)", "${res.hintMessage} (Waiting for a message... attempt $attempt/$maxAttempts)")
                         )
                     }
                     is PairingStepResult.ValidationFailed -> {
@@ -3775,7 +3779,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             if (_pairingDialogState.value.isOpen && _pairingDialogState.value.isListeningForStart) {
                 _pairingDialogState.value = _pairingDialogState.value.copy(
                     isListeningForStart = false,
-                    errorMessage = "Waktu sesi pairing habis (60 detik). Pastikan Anda mengirim kode $pin dari akun yang sesuai."
+                    errorMessage = tr("Waktu sesi pairing habis (60 detik). Pastikan Anda mengirim kode $pin dari akun yang sesuai.", "The pairing session timed out (60 seconds). Make sure you send code $pin from the matching account.")
                 )
             }
         }
@@ -3797,7 +3801,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 BotConfigStatus.BELUM_DIKONFIGURASI
             } else BotConfigStatus.BELUM_DIVERIFIKASI,
             errorFeedback = null,
-            statusFeedback = "Token diubah. Ketuk 'Verifikasi' untuk memverifikasi tujuan notifikasi."
+            statusFeedback = tr("Token diubah. Ketuk 'Verifikasi' untuk memverifikasi tujuan notifikasi.", "Token changed. Tap 'Verify' to verify the notification destination.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(current.targetChatIdInput)
@@ -3823,7 +3827,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 BotConfigStatus.BELUM_DIKONFIGURASI
             } else BotConfigStatus.BELUM_DIVERIFIKASI,
             errorFeedback = null,
-            statusFeedback = "ID tujuan diubah. Ketuk 'Verifikasi' untuk memvalidasi ulang."
+            statusFeedback = tr("ID tujuan diubah. Ketuk 'Verifikasi' untuk memvalidasi ulang.", "Destination ID changed. Tap 'Verify' to re-validate.")
         )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val parsedId = locator.pairingManager.parseTargetIdOrNull(newTargetId)
@@ -3840,7 +3844,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _notificationBotForm.value = current.copy(
                 isBusy = true, errorFeedback = null,
-                statusFeedback = "Menguji koneksi Bot API Token via getMe..."
+                statusFeedback = tr("Menguji koneksi Bot API Token via getMe...", "Testing the Bot API Token connection via getMe...")
             )
             when (val res = locator.pairingManager.validateBotToken(
                 current.tokenInput, BotRole.NOTIFICATION
@@ -3853,9 +3857,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         else BotConfigStatus.BELUM_DIVERIFIKASI,
                         validatedBotUsername = res.identity.username,
                         statusFeedback = if (!hasTarget) {
-                            "Token valid (@${res.identity.username}), namun kolom Chat ID / Group ID tujuan masih kosong (BELUM DIKONFIGURASI)."
+                            tr("Token valid (@${res.identity.username}), namun kolom Chat ID / Group ID tujuan masih kosong (BELUM DIKONFIGURASI).", "Token is valid (@${res.identity.username}), but the destination Chat ID / Group ID field is still empty (NOT CONFIGURED).")
                         } else {
-                            "Token valid (@${res.identity.username}). Sekarang ketuk 'Verifikasi' untuk memvalidasi ID tujuan ${current.targetChatIdInput}."
+                            tr("Token valid (@${res.identity.username}). Sekarang ketuk 'Verifikasi' untuk memvalidasi ID tujuan ${current.targetChatIdInput}.", "Token is valid (@${res.identity.username}). Now tap 'Verify' to validate destination ID ${current.targetChatIdInput}.")
                         },
                         errorFeedback = null
                     )
@@ -3878,7 +3882,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _notificationBotForm.value = current.copy(
                 isBusy = true, errorFeedback = null,
-                statusFeedback = "Memverifikasi tujuan & mengirim pesan tes Bot Notifikasi..."
+                statusFeedback = tr("Memverifikasi tujuan & mengirim pesan tes Bot Notifikasi...", "Verifying the destination & sending a Notification Bot test message...")
             )
             when (val res = locator.pairingManager.verifyConfiguredTarget(
                 rawToken = current.tokenInput,
@@ -3902,7 +3906,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     )
                     com.example.notification.NotificationForwarder.enqueueDrain(appContext)
                     refreshSystemAndBotState(rescanGallery = false)
-                    postMessage("Bot Notifikasi berhasil diverifikasi!")
+                    postMessage(tr("Bot Notifikasi berhasil diverifikasi!", "Notification Bot verified successfully!"))
                 }
                 is com.example.network.PairingStepResult.ValidationFailed -> {
                     _notificationBotForm.value = _notificationBotForm.value.copy(
@@ -3930,7 +3934,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 "Token, tujuan, dan antrean notifikasi dihapus."
             )
             refreshSystemAndBotState(rescanGallery = false)
-            postMessage("Konfigurasi Bot Notifikasi telah dihapus dengan aman.")
+            postMessage(tr("Konfigurasi Bot Notifikasi telah dihapus dengan aman.", "Notification Bot configuration deleted securely."))
         }
     }
 
@@ -3966,7 +3970,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             locator.preferences.setNotificationEmergencyStopped(stopped)
             if (stopped) {
                 com.example.notification.NotificationForwarder.clearQueue(appContext)
-                postMessage("Penerusan notifikasi dihentikan darurat dan antrean dikosongkan.")
+                postMessage(tr("Penerusan notifikasi dihentikan darurat dan antrean dikosongkan.", "Notification forwarding emergency-stopped and the queue cleared."))
             }
         }
     }
@@ -3974,7 +3978,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun clearNotificationQueue() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.example.notification.NotificationForwarder.clearQueue(appContext)
-            postMessage("Antrean notifikasi dikosongkan.")
+            postMessage(tr("Antrean notifikasi dikosongkan.", "Notification queue cleared."))
         }
     }
 
@@ -3996,7 +4000,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.logger.log("WARN", "PAIRING", "Logging Bot Diputuskan", "Token dan Group ID dihapus dari penyimpanan terenkripsi.")
             }
             refreshSystemAndBotState()
-            postMessage("Konfigurasi bot telah dihapus dengan aman.")
+            postMessage(tr("Konfigurasi bot telah dihapus dengan aman.", "Bot configuration deleted securely."))
         }
     }
 
