@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.2 (Build 177)
+
+- **Mini Player Lebih Rapi:** Bilah progres mini player pindah ke bagian bawah di dalam pill dengan inset mengikuti lengkungan, sampul lagu lebih besar hampir setinggi pill, dan ukuran judul serta nama artis disesuaikan agar seimbang dan tetap jelas terbaca.
+- **Animasi Buka-Tutup Pemutar:** Membuka pemutar musik dari mini player kini bergerak mulus membesar dari area mini player, dan menutupnya kembali mengecil ke tempat semula. Cara kerja pemutaran, lirik, dan backup otomatis tidak berubah.
+
 ### v1.7.0-beta.1 (Build 176)
 
 - **Tampilan Frosted Glass:** Seluruh permukaan aplikasi kini memakai material kaca buram yang sama: kartu, chip, menu, dialog, panel Pengaturan, kontrol pemutar, mini player, dan navigasi bawah terasa tembus pandang dengan highlight tepi atas dan bayangan lembut. Tata letak, urutan menu, dan fungsi tidak berubah.
