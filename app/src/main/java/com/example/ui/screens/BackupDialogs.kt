@@ -15,6 +15,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -135,6 +136,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -310,8 +312,38 @@ fun InAppMediaPreviewDialog(
         Color(resolvedAudioUi.accentArgb)
     } else null
 
+    // Animasi buka-tutup pemutar musik: morph dari area mini player di
+    // bawah (membesar + naik + memudar masuk), dan balik mengecil ke
+    // tempat semula saat ditutup. Player adalah Dialog jendela terpisah,
+    // jadi shared element asli antar-jendela tidak tersedia; morph
+    // transform/alpha ini penggantinya. Spring bisa dibalik di tengah
+    // jalan tanpa macet. Hanya untuk audio; foto/vidio tidak berubah.
+    val morphEnabled = state.isAudio
+    var morphEntered by remember { mutableStateOf(false) }
+    var morphClosing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { morphEntered = true }
+    val morphProgress by animateFloatAsState(
+        targetValue = if (!morphEnabled || (morphEntered && !morphClosing)) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        label = "music_player_morph"
+    )
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    fun requestMorphDismiss() {
+        if (!morphEnabled) {
+            onDismiss()
+        } else if (!morphClosing) {
+            morphClosing = true
+        }
+    }
+    LaunchedEffect(morphClosing) {
+        if (morphClosing) {
+            delay(300L)
+            latestOnDismiss()
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { requestMorphDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -341,6 +373,16 @@ fun InAppMediaPreviewDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    // Tumbuh dari area mini player di bawah layar dan
+                    // menyusut balik ke sana saat ditutup.
+                    val p = morphProgress.coerceIn(0f, 1f)
+                    alpha = 0.25f + 0.75f * p
+                    scaleX = 0.90f + 0.10f * p
+                    scaleY = 0.90f + 0.10f * p
+                    translationY = (1f - p) * size.height * 0.16f
+                    transformOrigin = TransformOrigin(0.5f, 0.94f)
+                }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(animatedDialogBackdropTop, animatedDialogBackdropBottom)
@@ -408,7 +450,7 @@ fun InAppMediaPreviewDialog(
                             )
                         }
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = { requestMorphDismiss() },
                             modifier = Modifier.testTag("btn_close_media_preview")
                         ) {
                             Icon(
@@ -1315,6 +1357,14 @@ fun InAppMusicPlayerView(
     val mediaUri = state.mediaUri
     val itemId = state.item.id
     val isManagedByBackgroundEngine = sharedPlayer != null
+    // Sampul ikut membesar saat player dibuka, seirama morph dialog.
+    var coverEntered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { coverEntered = true }
+    val coverMorph by animateFloatAsState(
+        targetValue = if (coverEntered) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        label = "music_cover_morph"
+    )
     val latestOnSeekRequest by rememberUpdatedState(onSeekRequestToFraction)
     val descriptor = remember(state.item.displayName, state.item.mimeType) {
         UniversalFileFormatResolver.resolve(state.item.displayName, state.item.mimeType)
@@ -1711,7 +1761,13 @@ fun InAppMusicPlayerView(
                             badgeText = descriptor.badgeText,
                             coverSize = 104.dp,
                             compact = false,
-                            accentCyan = animatedAccent
+                            accentCyan = animatedAccent,
+                            modifier = Modifier.graphicsLayer {
+                                val p = coverMorph.coerceIn(0f, 1f)
+                                scaleX = 0.82f + 0.18f * p
+                                scaleY = 0.82f + 0.18f * p
+                                alpha = 0.4f + 0.6f * p
+                            }
                         )
 
                         Column(
@@ -1805,7 +1861,13 @@ fun InAppMusicPlayerView(
                             badgeText = descriptor.badgeText,
                             coverSize = 62.dp,
                             compact = true,
-                            accentCyan = animatedAccent
+                            accentCyan = animatedAccent,
+                            modifier = Modifier.graphicsLayer {
+                                val p = coverMorph.coerceIn(0f, 1f)
+                                scaleX = 0.82f + 0.18f * p
+                                scaleY = 0.82f + 0.18f * p
+                                alpha = 0.4f + 0.6f * p
+                            }
                         )
 
                         Column(
@@ -2356,36 +2418,10 @@ fun LiquidMusicMiniPlayerBar(
             )
             .testTag("music_mini_player_container")
     ) {
-        // Bilah progres mini selalu terlihat: cukup tebal, menjorok dari
-        // tepi kartu (tidak tertutup lengkungan sudut), dan bergerak halus
-        // mengikuti posisi lagu, bukan hanya saat digeser.
-        val animatedProgress by animateFloatAsState(
-            targetValue = progressFraction,
-            animationSpec = tween(durationMillis = 350),
-            label = "mini_player_progress"
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (glass.isDark) Color(0x33FFFFFF) else Color.Black.copy(alpha = 0.12f))
-                .testTag("music_mini_player_progress")
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedProgress)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(animatedMiniAccent)
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -2402,10 +2438,10 @@ fun LiquidMusicMiniPlayerBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(animatedMiniAccent.copy(alpha = 0.16f))
-                        .border(1.dp, animatedMiniAccent.copy(alpha = 0.40f), RoundedCornerShape(12.dp)),
+                        .border(1.dp, animatedMiniAccent.copy(alpha = 0.40f), RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = coverBitmap
@@ -2421,7 +2457,7 @@ fun LiquidMusicMiniPlayerBar(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
                             tint = animatedMiniAccent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -2429,7 +2465,11 @@ fun LiquidMusicMiniPlayerBar(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = glass.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2437,7 +2477,11 @@ fun LiquidMusicMiniPlayerBar(
                     )
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
                         color = if (musicState.errorMessage != null) glass.statusError else glass.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2488,6 +2532,32 @@ fun LiquidMusicMiniPlayerBar(
                 }
             }
         }
+
+        // Bilah progres di bagian bawah di dalam pill: garis tipis
+        // membulat dengan inset kiri-kanan mengikuti lengkungan pill,
+        // tidak menyentuh tepi dan tidak menutupi teks/tombol.
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressFraction,
+            animationSpec = tween(durationMillis = 350),
+            label = "mini_player_progress"
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 18.dp, top = 3.dp, bottom = 8.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (glass.isDark) Color(0x33FFFFFF) else Color.Black.copy(alpha = 0.12f))
+                .testTag("music_mini_player_progress")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(animatedMiniAccent)
+            )
+        }
     }
 }
 
@@ -2498,7 +2568,8 @@ private fun MusicArtworkBox(
     badgeText: String,
     coverSize: Dp,
     compact: Boolean,
-    accentCyan: Color
+    accentCyan: Color,
+    modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlassColors.current
     val fallbackBgColors = if (glass.isDark) {
@@ -2507,7 +2578,7 @@ private fun MusicArtworkBox(
         listOf(accentCyan.copy(alpha = 0.14f), glass.glassSurfaceElevated, accentCyan.copy(alpha = 0.08f))
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(coverSize)
             .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
             .background(Brush.linearGradient(colors = fallbackBgColors))
