@@ -239,7 +239,7 @@ fun formatMmSs(millis: Long): String {
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@kotlin.OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun InAppMediaPreviewDialog(
     state: InAppMediaPreviewState?,
@@ -2319,7 +2319,7 @@ fun InAppMusicPlayerView(
  * Bilah pemutar musik mini yang melayang di atas navigasi bawah ketika dialog pemutar ditutup,
  * sehingga pengguna dapat terus mendengarkan di latar belakang, mengganti lagu, atau membuka kembali lirik.
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
+@kotlin.OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun LiquidMusicMiniPlayerBar(
     musicState: BackgroundMusicState,
