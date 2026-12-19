@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.5.2 (Build 170)
+
+- **Logo Baru Keepbox:** Ikon aplikasi kini memakai logo K kaca dua potongan melayang gradien cyan-oranye senja, menggantikan ikon lama. Data, pengaturan bot, katalog, Love, dan Folder Custom tetap utuh setelah update.
+
 ### v1.5.1 (Build 169)
 
 - **Nama Baru: Keepbox:** Aplikasi yang sebelumnya bernama Telegram Auto Backup kini berganti nama menjadi Keepbox. Nama baru tampil di ikon/launcher, halaman Beranda, notifikasi siaga, serta judul pesan log, snapshot katalog, dan laporan diagnostik yang dikirim ke bot.
