@@ -15,8 +15,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -25,10 +23,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +32,6 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -58,20 +51,19 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -106,7 +98,6 @@ import com.example.ui.theme.TelegramAutoBackupTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -436,43 +427,21 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
 
-    // Selama overlay player penuh sudah menetap, halaman di belakangnya
-    // tertutup total: berhenti menggambar backdrop orb, Scaffold
-    // (Koleksi), dan bar bawah. Dinyalakan lagi seketika sebelum exit
-    // agar tidak ada layar kosong saat player bergeser keluar.
-    var skipBackgroundDraw by remember { mutableStateOf(false) }
-    LaunchedEffect(isMediaPreviewOpen) {
-        if (isMediaPreviewOpen) {
-            delay(300L)
-            skipBackgroundDraw = true
-        } else {
-            skipBackgroundDraw = false
-        }
-    }
-
-    LiquidGlassBackdrop(drawBackground = !skipBackgroundDraw) {
+    LiquidGlassBackdrop {
       // Satu jendela untuk shared element cover mini player <-> player:
       // keduanya hidup di dalam SharedTransitionLayout yang sama.
       SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
         val sharedTransitionScope = this
         Box(modifier = Modifier.fillMaxSize()) {
         // Bar bawah melayang di atas konten (bukan slot bottomBar Scaffold),
-        // jadi daftar halaman berjalan di belakang pill frosted. Padding
-        // bawah konten direservasi tetap setinggi navigasi + mini player,
-        // ditetapkan sekali dan tidak berubah saat mini player muncul,
-        // agar grid Koleksi tidak relayout di frame pertama animasi naik
-        // dan posisi scroll tidak lompat.
+        // jadi daftar halaman berjalan di belakang pill frosted. Tinggi bar
+        // diukur apa adanya, termasuk saat mini player muncul/hilang, lalu
+        // dipakai sebagai padding bawah konten agar item terakhir tetap
+        // dapat dijangkau dan tidak tertutup bar.
         val density = LocalDensity.current
-        val navBarBottomInset = with(density) {
-            WindowInsets.navigationBars.getBottom(density).toDp()
-        }
-        val bottomBarHeight = 154.dp + navBarBottomInset
+        var bottomBarHeight by remember { mutableStateOf(96.dp) }
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    if (!skipBackgroundDraw) drawContent()
-                },
+            modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = {
@@ -485,7 +454,14 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
             }
         ) { innerPadding ->
             val layoutDirection = LocalLayoutDirection.current
-            val bottomContentPadding = bottomBarHeight + 16.dp
+            // Padding bawah direservasi tetap setinggi bar + mini
+            // player, agar Koleksi tidak relayout di frame pertama
+            // mini player muncul (penyebab macet saat lagu ditekan).
+            val navBarBottomInset = with(density) {
+                WindowInsets.navigationBars.getBottom(density).toDp()
+            }
+            val bottomContentPadding =
+                maxOf(bottomBarHeight, 154.dp + navBarBottomInset) + 16.dp
             CachedTabHost(
                 currentRoute = currentRoute,
                 visitedRoutes = visitedRoutes,
@@ -539,8 +515,14 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .drawWithContent {
-                    if (!skipBackgroundDraw) drawContent()
+                .onSizeChanged { size ->
+                    // Selama player overlay terbuka mini player hilang;
+                    // jangan biarkan padding bawah halaman menyusut dan
+                    // membuat daftar melompat di belakang overlay.
+                    val measured = with(density) { size.height.toDp() }
+                    if (!isMediaPreviewOpen || measured > bottomBarHeight) {
+                        bottomBarHeight = measured
+                    }
                 }
         ) {
             AppBottomBarHost(
@@ -653,46 +635,45 @@ private fun AppBottomBarHost(
 
     // Mini player meluncur naik dari belakang navigasi bawah hanya
     // saat sesi musik baru dimulai (lagu ditekan dari Koleksi/menu),
-    // dan turun lagi saat sesi dihentikan. Satu Animatable progres
-    // menggerakkan translationY + alpha di graphicsLayer (transform
-    // saja, tanpa fade AnimatedVisibility dobel). Membuka/menutup
-    // player penuh tidak mengubah progres: posisi cover diam sebagai
-    // sumber/tujuan shared element; AnimatedVisibility di sini hanya
-    // menyediakan scope shared element dan kehadiran komposisi,
-    // transisinya sendiri None. Stop di tengah animasi naik membalik
-    // arah dari progres saat itu tanpa lompat, dan komposisi ditahan
-    // sampai progres benar-benar 0 agar gerakan turun terlihat.
+    // dan turun lagi saat sesi dihentikan. Membuka/menutup player
+    // penuh tidak mengubah offset: posisi cover diam sebagai
+    // sumber/tujuan shared element, cukup fade. Offset manual (bukan
+    // slide AnimatedVisibility) agar stop/buka player di tengah
+    // animasi membalik arah dari posisi saat itu tanpa lompat.
     val density = LocalDensity.current
-    val miniPlayerSlideDistancePx = with(density) { 76.dp.toPx() }
-    val miniPlayerProgress = remember { Animatable(0f) }
+    val miniPlayerSlideDistancePx = with(density) { 96.dp.toPx() }
+    val miniPlayerSlideOffset = remember {
+        Animatable(miniPlayerSlideDistancePx)
+    }
     var miniPlayerAnimating by remember { mutableStateOf(false) }
-    LaunchedEffect(miniPlayerProgress) {
-        snapshotFlow { miniPlayerProgress.isRunning }.collect {
+    LaunchedEffect(miniPlayerSlideOffset) {
+        snapshotFlow { miniPlayerSlideOffset.isRunning }.collect {
             miniPlayerAnimating = it
         }
     }
     LaunchedEffect(hasActiveMusicSession) {
-        miniPlayerProgress.animateTo(
-            targetValue = if (hasActiveMusicSession) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.9f, stiffness = 300f)
-        )
+        if (hasActiveMusicSession) {
+            miniPlayerSlideOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+            )
+        } else {
+            miniPlayerSlideOffset.animateTo(
+                targetValue = miniPlayerSlideDistancePx,
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 520f)
+            )
+        }
     }
-    val miniPlayerStillComposed by remember {
-        derivedStateOf { miniPlayerProgress.value > 0.001f }
-    }
-    val miniPlayerComposed = hasActiveMusicSession || miniPlayerStillComposed
 
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
-            visible = miniPlayerComposed && !isMediaPreviewOpen,
-            enter = EnterTransition.None,
-            exit = ExitTransition.None
+            visible = hasActiveMusicSession && !isMediaPreviewOpen,
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 200))
         ) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    val progress = miniPlayerProgress.value.coerceIn(0f, 1f)
-                    translationY = (1f - progress) * miniPlayerSlideDistancePx
-                    alpha = progress
+                    translationY = miniPlayerSlideOffset.value
                 }
             ) {
                 AppMiniPlayerHost(
@@ -1044,52 +1025,12 @@ private fun AppModalsHost(
     BackHandler(enabled = audioPreview != null) {
         viewModel.closeInAppMediaPreview()
     }
-    // Konten berat player (panel lirik, kartu aksi) baru dikomposisi
-    // setelah transisi masuk selesai, dengan ruang yang sudah
-    // disiapkan, agar frame pertama transisi tidak membayar komposisi
-    // LazyColumn lirik dan kawan-kawan.
-    var playerTransitionSettled by remember { mutableStateOf(false) }
-    LaunchedEffect(audioPreview != null) {
-        if (audioPreview != null) {
-            playerTransitionSettled = false
-            delay(280L)
-            playerTransitionSettled = true
-        } else {
-            playerTransitionSettled = false
-        }
-    }
-    // Scrim gelap terpisah: fade permukaan solid murah, menggelapkan
-    // halaman belakang selama player bergeser masuk/keluar.
+    // Player penuh hanya dibuka dari mini player (atau lagu aktif),
+    // saat state sudah panas: fade lembut, sampul terbang shared element.
     AnimatedVisibility(
         visible = audioPreview != null,
         enter = fadeIn(animationSpec = tween(durationMillis = 220)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 200))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
-        )
-    }
-    // Player penuh hanya dibuka dari mini player (atau lagu aktif),
-    // saat state sudah panas. Permukaannya bergeser naik + scale
-    // transform-only dengan alpha tetap 1 (tanpa offscreen satu layar
-    // penuh), sampul terbang shared element seperti sebelumnya.
-    val playerSlideDistancePx = with(LocalDensity.current) { 32.dp.roundToPx() }
-    AnimatedVisibility(
-        visible = audioPreview != null,
-        enter = slideInVertically(
-            animationSpec = tween(durationMillis = 260)
-        ) { playerSlideDistancePx } + scaleIn(
-            initialScale = 0.96f,
-            animationSpec = tween(durationMillis = 260)
-        ),
-        exit = slideOutVertically(
-            animationSpec = tween(durationMillis = 220)
-        ) { playerSlideDistancePx } + scaleOut(
-            targetScale = 0.96f,
-            animationSpec = tween(durationMillis = 220)
-        )
+        exit = fadeOut(animationSpec = tween(durationMillis = 280))
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
@@ -1099,8 +1040,7 @@ private fun AppModalsHost(
                 missingLocalItemIds = missingLocalItemIds,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = this,
-                audioOverlay = true,
-                heavyContentSettled = playerTransitionSettled
+                audioOverlay = true
             )
         }
     }
@@ -1177,8 +1117,7 @@ private fun InAppMediaPreviewHost(
     missingLocalItemIds: Set<String>,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope?,
-    audioOverlay: Boolean,
-    heavyContentSettled: Boolean = true
+    audioOverlay: Boolean
 ) {
     val activePreview = inAppMediaPreview ?: return
     val musicShowLyrics by viewModel.musicShowLyrics.collectAsStateWithLifecycle()
@@ -1250,7 +1189,6 @@ private fun InAppMediaPreviewHost(
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
         audioOverlay = audioOverlay,
-        heavyContentSettled = heavyContentSettled,
         showLyrics = musicShowLyrics,
         onShowLyricsChange = viewModel::setMusicShowLyrics,
         showTranslation = musicShowTranslation,
