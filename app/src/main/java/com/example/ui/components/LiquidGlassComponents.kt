@@ -88,7 +88,6 @@ private val SnackbarShape24 = RoundedCornerShape(24.dp)
 @Composable
 fun LiquidGlassBackdrop(
     modifier: Modifier = Modifier,
-    drawBackground: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
@@ -123,9 +122,6 @@ fun LiquidGlassBackdrop(
                     )
                 }
                 onDrawBehind {
-                    // Saat overlay player penuh sudah menetap, backdrop
-                    // tertutup total: lewati gambar gradien/orb-nya.
-                    if (!drawBackground) return@onDrawBehind
                     drawRect(brush = bgBrush)
                     if (cyanOrbBrush != null) {
                         drawCircle(
