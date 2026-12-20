@@ -11,7 +11,6 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -255,6 +254,7 @@ fun InAppMediaPreviewDialog(
     musicAutoAdvanceEnabled: Boolean = true,
     musicShuffleEnabled: Boolean = false,
     musicIsPlaying: Boolean? = null,
+    musicIsPreparing: Boolean = false,
     musicDurationMs: Long = 0L,
     musicCoverPalette: CoverThemePalette? = null,
     onMusicPreviousTrack: (() -> Unit)? = null,
@@ -272,11 +272,7 @@ fun InAppMediaPreviewDialog(
     onDismiss: () -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    audioOverlay: Boolean = false,
-    // True saat dibuka dengan mengetuk lagu di Koleksi: latar langsung
-    // pekat tanpa animasi warna dan lirik ditunda sesaat agar transisi
-    // masuk tidak berebut frame dengan pemuatan lagu baru.
-    deferHeavyContent: Boolean = false
+    audioOverlay: Boolean = false
 ) {
     if (state == null) return
     val glass = LocalLiquidGlassColors.current
@@ -309,30 +305,7 @@ fun InAppMediaPreviewDialog(
             defaultBackdropBottomArgb = glass.bgBottom.toArgb()
         )
     }
-    // Penundaan konten berat hanya sekali saat membuka dari Koleksi,
-    // bukan setiap ganti lagu: setelah transisi masuk selesai, lirik
-    // dan animasi warna berjalan normal selama sesi player ini.
-    var heavyContentReady by remember(deferHeavyContent) {
-        mutableStateOf(!deferHeavyContent)
-    }
-    // Latch sekali jalan: penundaan hanya menyalakan konten berat bila
-    // player masih terbuka saat waktunya selesai. Menutup player tidak
-    // pernah mematikan lirik lagi di tengah animasi keluar.
-    val transitionTarget = animatedVisibilityScope?.transition?.targetState
-    LaunchedEffect(deferHeavyContent, transitionTarget) {
-        if (deferHeavyContent &&
-            transitionTarget == androidx.compose.animation.EnterExitState.Visible
-        ) {
-            delay(420L)
-            if (animatedVisibilityScope?.transition?.targetState ==
-                androidx.compose.animation.EnterExitState.Visible
-            ) {
-                heavyContentReady = true
-            }
-        }
-    }
-    val effectiveHeavyContentReady = heavyContentReady
-    val backdropAnimMillis = if (deferHeavyContent) 0 else 450
+    val backdropAnimMillis = 450
     val defaultBackdropTop = if (glass.isDark) {
         if (state.isAudio) Color(0xFF040B16) else Color(0xEB040B16)
     } else {
@@ -365,7 +338,7 @@ fun InAppMediaPreviewDialog(
     // host. Foto/vidio tetap Dialog seperti sebelumnya.
     val useAudioOverlay = audioOverlay && state.isAudio
     val coverSharedModifier: Modifier =
-        if (useAudioOverlay && !deferHeavyContent && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        if (useAudioOverlay && sharedTransitionScope != null && animatedVisibilityScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedElement(
                     rememberSharedContentState(key = "music-cover-${item.id}"),
@@ -379,20 +352,6 @@ fun InAppMediaPreviewDialog(
         } else {
             Modifier
         }
-
-    // Isi pemutar dari Koleksi memudar masuk sambil naik sedikit di
-    // atas latar pekat yang sudah menutup halaman belakang seketika.
-    // Dari mini player tidak ada animasi isi tambahan: fade overlay
-    // dan sampul terbang yang sudah mulus tetap berjalan sendiri.
-    val contentEnterProgress = remember(deferHeavyContent) {
-        Animatable(if (deferHeavyContent) 0f else 1f)
-    }
-    LaunchedEffect(deferHeavyContent) {
-        if (deferHeavyContent) {
-            contentEnterProgress.animateTo(1f, animationSpec = tween(durationMillis = 220))
-        }
-    }
-    val contentRisePx = with(LocalDensity.current) { 24.dp.toPx() }
 
     val previewContent: @Composable () -> Unit = {
         Box(
@@ -420,12 +379,7 @@ fun InAppMediaPreviewDialog(
                 .testTag("in_app_media_preview_dialog")
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = contentEnterProgress.value
-                        translationY = (1f - contentEnterProgress.value) * contentRisePx
-                    },
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 // Header bar
@@ -562,8 +516,7 @@ fun InAppMediaPreviewDialog(
                                 onStopPlayback = onMusicStopPlayback,
                                 onSeekRequestToFraction = onSeekRequestToFraction,
                                 coverSharedModifier = coverSharedModifier,
-                                heavyContentReady = effectiveHeavyContentReady,
-                                animateColors = !deferHeavyContent
+                                isPreparing = musicIsPreparing
                             )
                         }
 
@@ -1421,8 +1374,7 @@ fun InAppMusicPlayerView(
     onStopPlayback: (() -> Unit)? = null,
     onSeekRequestToFraction: (Float) -> Unit = {},
     coverSharedModifier: Modifier = Modifier,
-    heavyContentReady: Boolean = true,
-    animateColors: Boolean = true
+    isPreparing: Boolean = false
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
@@ -1444,10 +1396,7 @@ fun InAppMusicPlayerView(
         defaultBackdropTopArgb = glass.bgTop.toArgb(),
         defaultBackdropBottomArgb = glass.bgBottom.toArgb()
     )
-    // Saat dibuka dari Koleksi, panel lirik dan animasi warna menunggu
-    // transisi masuk selesai agar tidak berebut frame dengan pemuatan
-    // lagu baru. Musiknya sendiri tetap langsung berjalan.
-    val colorAnimMillis = if (animateColors) 420 else 0
+    val colorAnimMillis = 420
     val animatedPanelTop by animateColorAsState(
         targetValue = Color(resolvedUi.panelTopArgb),
         animationSpec = tween(durationMillis = colorAnimMillis),
@@ -1778,6 +1727,11 @@ fun InAppMusicPlayerView(
             }
         }
     }
+    // Ruang lirik disiapkan sejak frame pertama selama lagu masih
+    // disiapkan: header ringkas + panel lirik tampil dalam layout final,
+    // lirik mengisi panel itu saat tiba tanpa lompatan layout. Bila
+    // ternyata tidak ada lirik, barulah beralih ke mode sampul besar.
+    val showLyricsLayout = showLyrics && (hasLyrics || isPreparing)
     val displayTitle = remember(state.audioTitle, state.item.displayName) {
         state.audioTitle ?: state.item.displayName.substringBeforeLast('.').ifBlank { state.item.displayName }
     }
@@ -1809,7 +1763,7 @@ fun InAppMusicPlayerView(
         ) {
             // Mode A: Tampilan Sampul Besar (saat tidak ada lirik atau lirik disembunyikan)
             androidx.compose.animation.AnimatedVisibility(
-                visible = !(heavyContentReady && hasLyrics && showLyrics),
+                visible = !showLyricsLayout,
                 enter = fadeIn(animationSpec = tween(180)),
                 exit = fadeOut(animationSpec = tween(140)),
                 modifier = Modifier.fillMaxSize()
@@ -1839,7 +1793,7 @@ fun InAppMusicPlayerView(
                             // Shared element hanya pada cover mode yang
                             // sedang menjadi tujuan, agar tidak ada dua
                             // cover berkunci sama dalam satu waktu.
-                            modifier = if (!(heavyContentReady && hasLyrics && showLyrics)) {
+                            modifier = if (!showLyricsLayout) {
                                 coverSharedModifier
                             } else {
                                 Modifier
@@ -1912,13 +1866,9 @@ fun InAppMusicPlayerView(
 
             // Mode B: Header Ringkas + Panel Lirik Per Kata (transisi pure alpha + translationY, tanpa shrink/expand LazyColumn)
             androidx.compose.animation.AnimatedVisibility(
-                visible = heavyContentReady && hasLyrics && showLyrics,
-                enter = if (animateColors) {
-                    fadeIn(animationSpec = tween(180)) +
-                        slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 }
-                } else {
-                    fadeIn(animationSpec = tween(140))
-                },
+                visible = showLyricsLayout,
+                enter = fadeIn(animationSpec = tween(180)) +
+                    slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 },
                 exit = fadeOut(animationSpec = tween(140)) +
                     slideOutVertically(animationSpec = tween(150)) { fullHeight -> fullHeight / 16 },
                 modifier = Modifier.fillMaxSize()
@@ -1942,7 +1892,7 @@ fun InAppMusicPlayerView(
                             coverSize = 62.dp,
                             compact = true,
                             accentCyan = animatedAccent,
-                            modifier = if (heavyContentReady && hasLyrics && showLyrics) {
+                            modifier = if (showLyricsLayout) {
                                 coverSharedModifier
                             } else {
                                 Modifier
@@ -1988,7 +1938,7 @@ fun InAppMusicPlayerView(
                                     accentColor = animatedAccent,
                                     onToggle = { showLyrics = false }
                                 )
-                                if (lyricsTargetLanguage != "off") MusicTranslateChip(
+                                if (hasLyrics && lyricsTargetLanguage != "off") MusicTranslateChip(
                                     active = showTranslation,
                                     loading = isTranslating,
                                     accentColor = animatedAccent,
@@ -2024,25 +1974,51 @@ fun InAppMusicPlayerView(
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
-                    MusicLyricsPanel(
-                        itemId = itemId,
-                        translatedLines = if (showTranslation) translatedLines else null,
-                        lyricLines = lyricLines,
-                        hasSyncedLyrics = hasSyncedLyrics,
-                        exoPlayer = exoPlayer,
-                        isPlaying = effectiveIsPlaying,
-                        isUserSeeking = isUserSeeking,
-                        fallbackPosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs,
-                        durationMs = durationMs,
-                        seekSyncVersion = seekSyncVersion,
-                        onLineClickSeek = performSeekAndBump,
-                        panelBrush = panelBrush,
-                        panelBorderColor = panelBorderColor,
-                        panelAccentColor = animatedAccent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
+                    if (hasLyrics) {
+                        MusicLyricsPanel(
+                            itemId = itemId,
+                            translatedLines = if (showTranslation) translatedLines else null,
+                            lyricLines = lyricLines,
+                            hasSyncedLyrics = hasSyncedLyrics,
+                            exoPlayer = exoPlayer,
+                            isPlaying = effectiveIsPlaying,
+                            isUserSeeking = isUserSeeking,
+                            fallbackPosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs,
+                            durationMs = durationMs,
+                            seekSyncVersion = seekSyncVersion,
+                            onLineClickSeek = performSeekAndBump,
+                            panelBrush = panelBrush,
+                            panelBorderColor = panelBorderColor,
+                            panelAccentColor = animatedAccent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    } else {
+                        // Panel penyiapan seukuran panel lirik final, agar
+                        // lirik yang tiba mengisi ruang yang sama.
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(panelBrush)
+                                .background(panelSpecularBrush)
+                                .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
+                                .testTag("music_lyrics_preparing_panel"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = animatedAccent)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = tr("Menyiapkan audio...", "Preparing audio..."),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = glass.textSecondary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
