@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash: warna dasar sama dengan tepi gambar (#0A0A0C) lalu gambar
+     di tengah tanpa distorsi. Layar lebih tinggi/lebar dari gambar
+     terisi warna dasar yang menyatu dengan tepi gambar; layar lebih
+     kecil memotong tepinya. Logo dan teks tidak pernah melar. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/splash_image" />
+    </item>
+</layer-list>
