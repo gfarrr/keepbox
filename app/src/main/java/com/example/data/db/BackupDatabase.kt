@@ -343,6 +343,36 @@ interface BackupDao {
         lastPermissionError: String? = null
     )
 
+    @Query("SELECT * FROM monitored_folders WHERE id = :id LIMIT 1")
+    suspend fun getMonitoredFolderById(id: Long): MonitoredFolderEntity?
+
+    @Query(
+        """
+        UPDATE monitored_folders
+        SET treeUri = :treeUri,
+            displayName = :displayName,
+            lastPermissionError = NULL
+        WHERE id = :id
+        """
+    )
+    suspend fun updateMonitoredFolderTreeUri(
+        id: Long,
+        treeUri: String,
+        displayName: String
+    )
+
+    @Query(
+        """
+        UPDATE monitored_folders
+        SET initialScanCompleted = 0,
+            lastCompleteScanAt = NULL,
+            resumeCursorDocId = NULL,
+            lastKnownFileCount = 0
+        WHERE id = :id
+        """
+    )
+    suspend fun resetMonitoredFolderScanProgress(id: Long)
+
     @Query("DELETE FROM monitored_folders WHERE id = :id")
     suspend fun deleteMonitoredFolder(id: Long)
 
