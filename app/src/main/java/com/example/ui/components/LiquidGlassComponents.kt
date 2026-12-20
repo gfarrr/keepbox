@@ -912,8 +912,11 @@ fun LiquidGlassBottomBar(
         .fillMaxWidth()
         .frostedGlassSurface(
             shape = BottomBarShape32,
-            tint = glass.dockSurface,
+            // Kepekatan navigasi bawah 85% (pilihan Far), sama dengan
+            // mini player; permukaan glass lain tidak berubah.
+            tint = glass.dockSurface.copy(alpha = 0.85f),
             shadowElevation = 16.dp,
+            bottomAlphaFactor = 1f,
             reduceEffects = reduceEffects
         )
         .padding(horizontal = 6.dp, vertical = 6.dp)
