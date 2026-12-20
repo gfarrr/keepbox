@@ -1114,7 +1114,11 @@ private fun AppModalsHost(
                 missingLocalItemIds = missingLocalItemIds,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = this,
-                audioOverlay = true
+                audioOverlay = true,
+                // Selama animasi keluar overlay masih menelan sentuhan;
+                // callback dimatikan agar tap nyasar tidak menekan
+                // Hentikan/seek dan menghentikan musik sendiri.
+                touchEnabled = audioPreview != null
             )
         }
     }
@@ -1191,7 +1195,8 @@ private fun InAppMediaPreviewHost(
     missingLocalItemIds: Set<String>,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope?,
-    audioOverlay: Boolean
+    audioOverlay: Boolean,
+    touchEnabled: Boolean = true
 ) {
     val activePreview = inAppMediaPreview ?: return
     val musicShowLyrics by viewModel.musicShowLyrics.collectAsStateWithLifecycle()
@@ -1247,19 +1252,19 @@ private fun InAppMediaPreviewHost(
         musicIsPreparing = musicUiControls?.isPreparing ?: false,
         musicDurationMs = musicUiControls?.durationMs ?: 0L,
         musicCoverPalette = musicUiControls?.coverPalette,
-        onMusicPreviousTrack = viewModel::skipToPreviousMusicTrack,
-        onMusicNextTrack = viewModel::skipToNextMusicTrack,
-        onMusicTogglePlayPause = viewModel::toggleBackgroundMusicPlayPause,
+        onMusicPreviousTrack = if (touchEnabled) viewModel::skipToPreviousMusicTrack else { },
+        onMusicNextTrack = if (touchEnabled) viewModel::skipToNextMusicTrack else { },
+        onMusicTogglePlayPause = if (touchEnabled) viewModel::toggleBackgroundMusicPlayPause else { },
         onMusicToggleAutoAdvance = viewModel::toggleMusicAutoAdvance,
         onMusicToggleShuffle = viewModel::toggleMusicShuffle,
-        onMusicStopPlayback = viewModel::stopBackgroundMusicPlayback,
+        onMusicStopPlayback = if (touchEnabled) viewModel::stopBackgroundMusicPlayback else { },
         onDownloadToDevice = viewModel::restoreItem,
         onBackupItemNow = viewModel::backupSingleCollectionItem,
         onOpenWithExternalApp = viewModel::openItemWithThirdPartyApp,
         onOpenDetails = viewModel::openItemDetail,
         onDeleteItem = viewModel::requestDeleteCollectionItem,
-        onSeekRequestToFraction = viewModel::requestMediaPreviewSeek,
-        onDismiss = viewModel::closeInAppMediaPreview,
+        onSeekRequestToFraction = if (touchEnabled) viewModel::requestMediaPreviewSeek else { _ -> },
+        onDismiss = if (touchEnabled) viewModel::closeInAppMediaPreview else { },
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
         audioOverlay = audioOverlay,
