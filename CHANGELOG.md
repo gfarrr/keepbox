@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.7.1-beta.5 (Build 192)
+
+- **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun kini terakumulasi dengan benar dan tidak lagi membuat lagu berhenti sendiri di ujung, dan sentuhan nyasar selama animasi menutup pemutar tidak lagi menekan tombol Hentikan atau seek. Buka-tutup pemutar dan animasi tidak berubah.
+- **Perbaikan Build:** Konfigurasi build dibuat sepenuhnya serial dan deterministik untuk mengatasi kegagalan acak pemrosesan anotasi di CI. Tidak ada perubahan fungsi aplikasi.
+
 ### v1.7.1-beta.4 (Build 191)
 
 - **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun kini terakumulasi dengan benar dan tidak lagi membuat lagu berhenti sendiri di ujung, dan sentuhan nyasar selama animasi menutup pemutar tidak lagi menekan tombol Hentikan atau seek. Buka-tutup pemutar dan animasi tidak berubah.
