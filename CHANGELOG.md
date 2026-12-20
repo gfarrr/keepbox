@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.7 (Build 182)
+
+- **Mini Player Lebih Hidup:** Mengetuk lagu kini memunculkan mini player meluncur naik halus dari bawah, dan ganti lagu menghaluskan pergantian sampul serta judulnya. Membuka dan menutup pemutar penuh tetap sama mulusnya, dengan beban awal yang lebih ringan.
+- **Toggle Lirik Beranimasi:** Beralih antara sampul besar dan panel lirik kini bermorfosis halus, sampul menyusut dan panel lirik memudar masuk tanpa lompatan tampilan.
+- **Status Folder SAF Lebih Jujur:** Provider dokumen yang sesaat tidak menjawab tidak lagi dilaporkan sebagai izin hilang. Izin folder pantauan diperiksa langsung ke Android, folder yang izinnya benar-benar hilang ditandai di Pengaturan dengan aksi Pilih Ulang, dan catatan diagnostik yang sama tidak lagi berulang menenggelamkan kegagalan lain. Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.7.0-beta.6 (Build 181)
 
 - **Tap Musik Cukup Mini Player:** Mengetuk lagu di Koleksi kini langsung memutar musik dan menampilkan mini player di bawah, tanpa masuk ke tampilan pemutar penuh dan tanpa layar peralihan. Pemutar penuh dibuka dengan mengetuk mini player, atau mengetuk lagu yang sedang aktif, dengan animasi sampul terbang yang sama mulusnya. Menu "Putar Musik" berperilaku sama, khusus file musik; foto dan vidio tidak berubah, dan cara kerja pemutaran serta backup otomatis tetap sama.
