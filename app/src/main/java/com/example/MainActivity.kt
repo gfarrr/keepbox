@@ -18,10 +18,11 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -266,11 +268,20 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
         }
     }
 
+    // Folder yang sedang dipilih ulang lewat picker yang sama; null
+    // berarti picker dipakai untuk menambah folder baru.
+    var pendingSafReplacementFolderId by remember { mutableStateOf<Long?>(null) }
     val openDocumentTreeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
+        val replacementFolderId = pendingSafReplacementFolderId
+        pendingSafReplacementFolderId = null
         if (treeUri != null) {
-            viewModel.addMonitoredSafFolder(treeUri)
+            if (replacementFolderId != null) {
+                viewModel.replaceMonitoredSafFolder(replacementFolderId, treeUri)
+            } else {
+                viewModel.addMonitoredSafFolder(treeUri)
+            }
         }
     }
 
@@ -339,7 +350,16 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
         }
     }
     val onAddSafFolderAction = remember(openDocumentTreeLauncher) {
-        { openDocumentTreeLauncher.launch(null) }
+        {
+            pendingSafReplacementFolderId = null
+            openDocumentTreeLauncher.launch(null)
+        }
+    }
+    val onReplaceSafFolderAction = remember(openDocumentTreeLauncher) {
+        { folderId: Long ->
+            pendingSafReplacementFolderId = folderId
+            openDocumentTreeLauncher.launch(null)
+        }
     }
     val onExportCatalogAction = remember(exportCatalogLauncher) {
         {
@@ -472,6 +492,7 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
                         viewModel = viewModel,
                         isTabActive = isActive,
                         onAddSafFolder = onAddSafFolderAction,
+                        onReplaceSafFolder = onReplaceSafFolderAction,
                         onExportCatalog = onExportCatalogAction,
                         onImportCatalog = onImportCatalogAction,
                         onRequestBatteryUnrestricted = onRequestBatteryUnrestrictedAction,
@@ -603,19 +624,49 @@ private fun AppBottomBarHost(
         )
     }
 
+    // Mini player meluncur naik dari belakang navigasi bawah hanya
+    // saat sesi musik baru dimulai (lagu ditekan dari Koleksi/menu),
+    // dan turun lagi saat sesi dihentikan. Membuka/menutup player
+    // penuh tidak mengubah offset: posisi cover diam sebagai
+    // sumber/tujuan shared element, cukup fade. Offset manual (bukan
+    // slide AnimatedVisibility) agar stop/buka player di tengah
+    // animasi membalik arah dari posisi saat itu tanpa lompat.
+    val density = LocalDensity.current
+    val miniPlayerSlideDistancePx = with(density) { 96.dp.toPx() }
+    val miniPlayerSlideOffset = remember {
+        Animatable(miniPlayerSlideDistancePx)
+    }
+    LaunchedEffect(hasActiveMusicSession) {
+        if (hasActiveMusicSession) {
+            miniPlayerSlideOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+            )
+        } else {
+            miniPlayerSlideOffset.animateTo(
+                targetValue = miniPlayerSlideDistancePx,
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 520f)
+            )
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
             visible = hasActiveMusicSession && !isMediaPreviewOpen,
-            // Fade saja (tanpa slide) agar posisi cover mini player diam
-            // sebagai sumber/tujuan shared element saat player dibuka/ditutup.
-            enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
             exit = fadeOut(animationSpec = tween(durationMillis = 200))
         ) {
-            AppMiniPlayerHost(
-                viewModel = viewModel,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = this
-            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    translationY = miniPlayerSlideOffset.value
+                }
+            ) {
+                AppMiniPlayerHost(
+                    viewModel = viewModel,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = this@AnimatedVisibility
+                )
+            }
         }
 
         LiquidGlassBottomBar(
@@ -634,6 +685,18 @@ private fun AppMiniPlayerHost(
     animatedVisibilityScope: AnimatedVisibilityScope
 ) {
     val musicState by viewModel.backgroundMusicState.collectAsStateWithLifecycle()
+    // Hangatkan cache parse lirik di latar selagi mini player tampil,
+    // agar membuka player penuh tidak membayar parse regex di frame
+    // pertama transisi sampul terbang.
+    val previewLyrics = musicState.previewState?.audioLyrics
+    LaunchedEffect(previewLyrics) {
+        if (!previewLyrics.isNullOrBlank()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.example.backup.BackupMediaMetadataHelper
+                    .parseLyricsLinesCached(previewLyrics)
+            }
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         LiquidMusicMiniPlayerBar(
             musicState = musicState,
@@ -804,6 +867,7 @@ private fun SettingsRoute(
     viewModel: MainBackupViewModel,
     isTabActive: Boolean,
     onAddSafFolder: () -> Unit,
+    onReplaceSafFolder: (Long) -> Unit,
     onExportCatalog: () -> Unit,
     onImportCatalog: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit,
@@ -892,6 +956,7 @@ private fun SettingsRoute(
         onToggleForwardLogs = viewModel::setForwardLogsToTelegram,
         onChangeChunkSizeMiB = viewModel::setChunkSizeMiB,
         onAddSafFolder = onAddSafFolder,
+        onReplaceSafFolder = onReplaceSafFolder,
         onRemoveSafFolder = viewModel::removeMonitoredSafFolder,
         onExportCatalog = onExportCatalog,
         onImportCatalog = onImportCatalog,
