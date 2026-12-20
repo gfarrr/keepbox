@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.7.2 (Build 198)
+
+- **Pratinjau Foto dan Vidio Stabil:** Membuka foto dan vidio kini memakai lapisan penuh di dalam aplikasi. Layar tidak lagi mantul atau bergeser saat vidio cloud dimuat, halaman di belakang tidak tembus di tepi bawah, dan bar aksi selalu utuh di atas area sistem, baik di perangkat dengan tombol navigasi maupun gestur navigasi.
+- **Vidio Cloud Memutar Progresif:** Vidio yang hanya ada di cloud langsung memutar dari bagian yang sudah terunduh sambil unduhan berlanjut, tanpa menunggu unduhan selesai. Persen buffering mengikuti progres unduhan sebenarnya.
+- **Join Telegram:** Tombol baru di bagian bawah Pengaturan untuk bergabung ke channel Telegram resmi Keepbox.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.2-beta.3 (Build 197)
 
 - **Vidio Cloud Kembali Muter Progresif:** Memutar vidio yang hanya ada di cloud kembali langsung berjalan dari bagian yang sudah terunduh sambil unduhan berlanjut, tidak lagi tertahan buffering sampai unduhan selesai penuh. Persentase buffering kini mencerminkan progres unduhan sebenarnya. Layar pratinjau tetap diam tanpa mantul seperti beta.2, dan cara kerja backup otomatis serta latar belakang tidak berubah.
