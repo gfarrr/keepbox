@@ -54,6 +54,36 @@ enum class ClassifiedUriType {
     INVALID_OR_NULL
 }
 
+/**
+ * Provider dokumen mengembalikan cursor null saat mendaftar anak folder
+ * SAF. Ini BUKAN bukti izin dicabut: grant yang benar-benar dicabut
+ * umumnya membuat Android melempar SecurityException asli dari query,
+ * sedangkan cursor null khas provider yang prosesnya mati/belum siap
+ * (mis. ExternalStorageProvider Vivo sesaat setelah boot/update).
+ * Klasifikasi akhir ditentukan dengan memeriksa grant persisten.
+ */
+class SafProviderNotRespondingException(message: String) : Exception(message)
+
+/** Awalan status folder SAF yang disimpan di lastPermissionError. */
+object SafFolderStatus {
+    const val PERMISSION_LOST_PREFIX = "PERMISSION_LOST:"
+    const val PROVIDER_NOT_RESPONDING_PREFIX = "PROVIDER_NOT_RESPONDING:"
+    const val QUERY_ERROR_PREFIX = "QUERY_ERROR:"
+
+    /** Kategori stabil untuk anti-spam diagnostik per folder. */
+    fun categoryOf(storedStatus: String?): String? = when {
+        storedStatus.isNullOrBlank() -> null
+        storedStatus.startsWith(PERMISSION_LOST_PREFIX) -> "PERMISSION_LOST"
+        storedStatus.startsWith(PROVIDER_NOT_RESPONDING_PREFIX) ->
+            "PROVIDER_NOT_RESPONDING"
+        storedStatus.startsWith(QUERY_ERROR_PREFIX) -> "QUERY_ERROR"
+        // Nilai lama sebelum awalan kategori ada adalah vonis izin
+        // versi lama; perlakukan sebagai izin hilang agar folder
+        // ditandai perlu dipilih ulang sampai scan berikutnya bersih.
+        else -> "PERMISSION_LOST"
+    }
+}
+
 data class MediaCandidateSummary(
     val uri: Uri,
     val displayName: String,
@@ -3879,6 +3909,23 @@ class MediaDetectionAndScanner(
     }
 
     /**
+     * Bukti langsung dari Android apakah grant baca persisten folder SAF
+     * masih terdaftar. Dipakai sebelum memvonis izin hilang: query yang
+     * gagal padahal grant masih ada adalah masalah provider sementara,
+     * bukan izin dicabut.
+     */
+    private fun hasPersistedSafReadGrant(treeUriStr: String): Boolean {
+        return runCatching {
+            val treeUri = Uri.parse(treeUriStr)
+            context.contentResolver.persistedUriPermissions.any { permission ->
+                permission.isReadPermission &&
+                    (permission.uri == treeUri ||
+                        permission.uri.toString() == treeUriStr)
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
      * Memindai folder SAF aktif pilihan pengguna beserta subfoldernya (hingga 8 tingkat) secara inkremental
      * menggunakan indeks metadata persisten (`SafDocumentMetadataEntity`) dan ringkasan batch database.
      *
@@ -4134,9 +4181,32 @@ class MediaDetectionAndScanner(
                         details = "Folder SAF '${folder.displayName}' menemukan ${selectedFromFolder.size} item baru (diperiksa=${traversalMetrics.entriesExamined}, folders=${maxOf(1, traversalMetrics.foldersTraversed)})"
                     )
                 }
-            } catch (se: SecurityException) {
-                totalPermissionErrors++
-                val safeReason = SecureTokenStore.redactSecrets(se.message ?: "Izin SAF dicabut")
+            } catch (providerError: SafProviderNotRespondingException) {
+                // Cursor null di akar setelah satu retry. Vonisnya
+                // ditentukan bukti grant persisten, bukan tebakan:
+                // grant masih ada = provider sesaat tidak menjawab
+                // (severity rendah, tidak menimpa Kegagalan Terakhir);
+                // grant tidak ada = izin benar-benar hilang dan folder
+                // ditandai perlu dipilih ulang.
+                val grantStillRegistered = hasPersistedSafReadGrant(folder.treeUri)
+                val safeReason = SecureTokenStore.redactSecrets(
+                    providerError.message ?: "Provider dokumen tidak menjawab"
+                )
+                val storedStatus = if (grantStillRegistered) {
+                    "${SafFolderStatus.PROVIDER_NOT_RESPONDING_PREFIX} " +
+                        "Provider dokumen tidak menjawab untuk folder ini; " +
+                        "izin masih terdaftar dan scan berikutnya akan mencoba lagi."
+                } else {
+                    "${SafFolderStatus.PERMISSION_LOST_PREFIX} " +
+                        "Izin folder tidak lagi terdaftar di Android; " +
+                        "pilih ulang folder ini di Pengaturan."
+                }
+                val statusCategory = SafFolderStatus.categoryOf(storedStatus)
+                val statusChanged =
+                    SafFolderStatus.categoryOf(folder.lastPermissionError) != statusCategory
+                if (!grantStillRegistered) {
+                    totalPermissionErrors++
+                }
                 runCatching {
                     dao.updateMonitoredFolderScanState(
                         id = folder.id,
@@ -4145,7 +4215,83 @@ class MediaDetectionAndScanner(
                         lastCompleteScanAt = folder.lastCompleteScanAt,
                         resumeCursorDocId = folder.resumeCursorDocId,
                         lastKnownFileCount = folder.lastKnownFileCount,
-                        lastPermissionError = safeReason
+                        lastPermissionError = storedStatus
+                    )
+                    dbLookups++
+                }
+                recordScanDiagnostic(
+                    ScanSourceDiagnostic(
+                        sourceLabel = "SAF:${folder.displayName}",
+                        sourceUri = folder.treeUri,
+                        status = if (grantStillRegistered) {
+                            "PROVIDER_NOT_RESPONDING"
+                        } else {
+                            "SECURITY_EXCEPTION"
+                        },
+                        discoveredCount = 0,
+                        errorReason = safeReason
+                    )
+                )
+                // Anti-spam: kejadian yang sama per folder hanya
+                // dicatat sekali sampai statusnya berubah atau scan
+                // berikutnya sukses membersihkannya.
+                if (statusChanged) {
+                    if (grantStillRegistered) {
+                        com.example.worker.SystemDiagnosticTracker.record(
+                            context,
+                            eventType = "SAF_PROVIDER_NOT_RESPONDING",
+                            componentName = "MediaScanner",
+                            status = "PROVIDER_NOT_RESPONDING",
+                            details = "Provider dokumen tidak menjawab untuk folder SAF " +
+                                "'${folder.displayName}' ($maskedTreeUri) setelah satu " +
+                                "percobaan ulang; izin masih terdaftar: $safeReason",
+                            exceptionClass = providerError.javaClass.simpleName
+                        )
+                        logger.log(
+                            level = "WARN",
+                            category = "BACKUP",
+                            title = "Provider Folder SAF Tidak Menjawab: ${folder.displayName}",
+                            message = "URI: $maskedTreeUri | Izin masih terdaftar, " +
+                                "scan berikutnya mencoba lagi. Detail: $safeReason"
+                        )
+                    } else {
+                        com.example.worker.SystemDiagnosticTracker.record(
+                            context,
+                            eventType = "SAF_PERMISSION_ERROR",
+                            componentName = "MediaScanner",
+                            status = "PERMISSION_DENIED",
+                            details = "Izin baca SAF tidak lagi terdaftar untuk " +
+                                "'${folder.displayName}' ($maskedTreeUri): $safeReason",
+                            exceptionClass = providerError.javaClass.simpleName
+                        )
+                        logger.log(
+                            level = "WARN",
+                            category = "BACKUP",
+                            title = "Izin Folder SAF Hilang: ${folder.displayName}",
+                            message = "URI: $maskedTreeUri | Pilih ulang folder di " +
+                                "Pengaturan. Detail: $safeReason"
+                        )
+                    }
+                }
+            } catch (se: SecurityException) {
+                // SecurityException asli dari Android: izin pohon
+                // benar-benar ditolak. Tetap error izin, tetapi dicatat
+                // sekali per folder sampai status berubah/sukses lagi.
+                totalPermissionErrors++
+                val safeReason = SecureTokenStore.redactSecrets(se.message ?: "Izin SAF dicabut")
+                val storedStatus =
+                    "${SafFolderStatus.PERMISSION_LOST_PREFIX} $safeReason"
+                val statusChanged =
+                    SafFolderStatus.categoryOf(folder.lastPermissionError) != "PERMISSION_LOST"
+                runCatching {
+                    dao.updateMonitoredFolderScanState(
+                        id = folder.id,
+                        scannedAt = nowScanMillis,
+                        initialScanCompleted = folder.initialScanCompleted,
+                        lastCompleteScanAt = folder.lastCompleteScanAt,
+                        resumeCursorDocId = folder.resumeCursorDocId,
+                        lastKnownFileCount = folder.lastKnownFileCount,
+                        lastPermissionError = storedStatus
                     )
                     dbLookups++
                 }
@@ -4158,25 +4304,45 @@ class MediaDetectionAndScanner(
                         errorReason = safeReason
                     )
                 )
-                com.example.worker.SystemDiagnosticTracker.record(
-                    context,
-                    eventType = "SAF_PERMISSION_ERROR",
-                    componentName = "MediaScanner",
-                    status = "PERMISSION_DENIED",
-                    details = "Izin baca SAF tidak valid pada '${folder.displayName}' ($maskedTreeUri): $safeReason",
-                    exceptionClass = se.javaClass.simpleName
-                )
-                logger.log(
-                    level = "WARN",
-                    category = "BACKUP",
-                    title = "Izin Folder SAF Dicabut: ${folder.displayName}",
-                    message = "URI: $maskedTreeUri | Detail: $safeReason"
-                )
+                if (statusChanged) {
+                    com.example.worker.SystemDiagnosticTracker.record(
+                        context,
+                        eventType = "SAF_PERMISSION_ERROR",
+                        componentName = "MediaScanner",
+                        status = "PERMISSION_DENIED",
+                        details = "Izin baca SAF tidak valid pada '${folder.displayName}' ($maskedTreeUri): $safeReason",
+                        exceptionClass = se.javaClass.simpleName
+                    )
+                    logger.log(
+                        level = "WARN",
+                        category = "BACKUP",
+                        title = "Izin Folder SAF Dicabut: ${folder.displayName}",
+                        message = "URI: $maskedTreeUri | Detail: $safeReason"
+                    )
+                }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                totalPermissionErrors++
+                // Kegagalan query lain bukan vonis izin: severity
+                // rendah, tidak menimpa Kegagalan Terakhir, dicatat
+                // sekali per folder sampai status berubah.
                 val safeReason = SecureTokenStore.redactSecrets(e.message ?: "Folder SAF tidak dapat diakses")
+                val storedStatus =
+                    "${SafFolderStatus.QUERY_ERROR_PREFIX} $safeReason"
+                val statusChanged =
+                    SafFolderStatus.categoryOf(folder.lastPermissionError) != "QUERY_ERROR"
+                runCatching {
+                    dao.updateMonitoredFolderScanState(
+                        id = folder.id,
+                        scannedAt = nowScanMillis,
+                        initialScanCompleted = folder.initialScanCompleted,
+                        lastCompleteScanAt = folder.lastCompleteScanAt,
+                        resumeCursorDocId = folder.resumeCursorDocId,
+                        lastKnownFileCount = folder.lastKnownFileCount,
+                        lastPermissionError = storedStatus
+                    )
+                    dbLookups++
+                }
                 recordScanDiagnostic(
                     ScanSourceDiagnostic(
                         sourceLabel = "SAF:${folder.displayName}",
@@ -4186,20 +4352,22 @@ class MediaDetectionAndScanner(
                         errorReason = safeReason
                     )
                 )
-                com.example.worker.SystemDiagnosticTracker.record(
-                    context,
-                    eventType = "SAF_PERMISSION_ERROR",
-                    componentName = "MediaScanner",
-                    status = "QUERY_ERROR",
-                    details = "Gagal mengakses folder SAF '${folder.displayName}': $safeReason",
-                    exceptionClass = e.javaClass.simpleName
-                )
-                logger.log(
-                    level = "WARN",
-                    category = "BACKUP",
-                    title = "Gagal Memindai Folder SAF: ${folder.displayName}",
-                    message = "URI: $maskedTreeUri | Detail: $safeReason"
-                )
+                if (statusChanged) {
+                    com.example.worker.SystemDiagnosticTracker.record(
+                        context,
+                        eventType = "SAF_SCAN_ERROR",
+                        componentName = "MediaScanner",
+                        status = "QUERY_ERROR",
+                        details = "Gagal mengakses folder SAF '${folder.displayName}': $safeReason",
+                        exceptionClass = e.javaClass.simpleName
+                    )
+                    logger.log(
+                        level = "WARN",
+                        category = "BACKUP",
+                        title = "Gagal Memindai Folder SAF: ${folder.displayName}",
+                        message = "URI: $maskedTreeUri | Detail: $safeReason"
+                    )
+                }
             }
         }
 
@@ -4484,8 +4652,32 @@ class MediaDetectionAndScanner(
             if (builtChildrenUri.toString() in simulatedSecurityExceptionUris) {
                 throw SecurityException("Izin akses dicabut pada subdirektori SAF $parentDocumentId")
             }
-            context.contentResolver.query(builtChildrenUri, projection, null, null, null)
-                ?: throw SecurityException("Provider dokumen mengembalikan cursor null untuk $builtChildrenUri (izin SAF tidak valid)")
+            var queriedCursor = context.contentResolver.query(
+                builtChildrenUri, projection, null, null, null
+            )
+            if (queriedCursor == null && currentDepth == 0) {
+                // Provider yang baru bangun biasanya menjawab pada
+                // percobaan kedua. Satu retry berjeda pendek khusus
+                // cursor null di akar, agar kegagalan sesaat tidak
+                // langsung jadi status folder bermasalah.
+                delay(1_200L)
+                coroutineContext.ensureActive()
+                queriedCursor = context.contentResolver.query(
+                    builtChildrenUri, projection, null, null, null
+                )
+            }
+            queriedCursor ?: throw SafProviderNotRespondingException(
+                "Provider dokumen mengembalikan cursor null untuk $builtChildrenUri"
+            )
+        } catch (e: SafProviderNotRespondingException) {
+            if (currentDepth == 0) throw e
+            metrics.skippedSubtreesCount++
+            recordSkippedFile(
+                childrenUri?.toString() ?: treeUriStr,
+                parentDocumentId.substringAfterLast('/').ifBlank { parentDocumentId },
+                "SAF_SUBTREE_UNREADABLE"
+            )
+            return 0
         } catch (e: SecurityException) {
             if (currentDepth == 0) throw e
             metrics.skippedSubtreesCount++

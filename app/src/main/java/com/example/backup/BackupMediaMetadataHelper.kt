@@ -54,6 +54,18 @@ object BackupMediaMetadataHelper {
     private val LRC_OFFSET_REGEX = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
     private val LRC_META_TAG_REGEX = Regex("""^\[[a-zA-Z0-9_ -]+:.*]$""")
 
+    // Cache hasil parse lirik terbatas: parse LRC per kata memakai regex
+    // per baris dan sebelumnya berjalan di main thread tepat saat player
+    // penuh dibuka. Mini player menghangatkan cache ini di latar, jadi
+    // frame pertama transisi sampul terbang tinggal mengambil hasilnya.
+    private const val MAX_CACHED_LYRICS = 6
+    private val parsedLyricsCache =
+        object : LinkedHashMap<String, List<AudioLyricLine>>(MAX_CACHED_LYRICS, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, List<AudioLyricLine>>?
+            ): Boolean = size > MAX_CACHED_LYRICS
+        }
+
     // =========================================================================
     // 1. EKSTRAKSI THUMBNAIL VIDEO MULTI-STRATEGI
     // =========================================================================
@@ -1399,6 +1411,18 @@ object BackupMediaMetadataHelper {
 
         val cleanText = rawSegments.joinToString(separator = "") { it.text }.trim()
         return cleanText to rawSegments
+    }
+
+    fun parseLyricsLinesCached(rawLyrics: String?): List<AudioLyricLine> {
+        if (rawLyrics.isNullOrBlank()) return emptyList()
+        synchronized(parsedLyricsCache) {
+            parsedLyricsCache[rawLyrics]?.let { return it }
+        }
+        val parsed = parseLyricsLines(rawLyrics)
+        synchronized(parsedLyricsCache) {
+            parsedLyricsCache[rawLyrics] = parsed
+        }
+        return parsed
     }
 
     fun parseLyricsLines(rawLyrics: String?): List<AudioLyricLine> {
