@@ -488,16 +488,40 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _nonAudioMediaPreview = MutableStateFlow<InAppMediaPreviewState?>(null)
     private val _isMusicPlayerDialogVisible = MutableStateFlow(false)
 
-    // Asal pembukaan pemutar terakhir: true bila dari mini player (sampul
-    // sudah tampil dan lagu sudah jalan, jadi shared element mulus), false
-    // bila mengetuk lagu langsung di Koleksi (lagu baru dimuat, jadi UI
-    // memakai transisi ringan dan menunda konten berat sesaat).
-    private val _musicPlayerOpenedFromMiniPlayer = MutableStateFlow(true)
-    val musicPlayerOpenedFromMiniPlayer: StateFlow<Boolean> =
-        _musicPlayerOpenedFromMiniPlayer.asStateFlow()
+    // Seed mini player saat lagu diketuk di Koleksi: mini player tampil
+    // seketika dengan judul/cover lagu yang ditekan, sementara antrean
+    // dan playback dibangun di belakang layar. Player penuh hanya dibuka
+    // dari mini player (atau mengetuk lagu yang sedang aktif), saat state
+    // engine sudah panas sehingga transisi shared element mulus. Token
+    // menjaga tap cepat/stop tidak menyisakan seed lagu lama.
+    private data class PendingMusicSeed(
+        val token: Long,
+        val state: com.example.media.BackgroundMusicState,
+        val openFullPlayerWhenReady: Boolean = false
+    )
 
-    val backgroundMusicState: StateFlow<com.example.media.BackgroundMusicState> =
-        locator.musicEngine.musicState
+    private val _pendingMusicSeed = MutableStateFlow<PendingMusicSeed?>(null)
+    private val pendingMusicLock = Any()
+
+    @Volatile
+    private var pendingMusicToken = 0L
+
+    val backgroundMusicState: StateFlow<com.example.media.BackgroundMusicState> = combine(
+        locator.musicEngine.musicState,
+        _pendingMusicSeed
+    ) { engineState, pendingSeed ->
+        if (pendingSeed != null &&
+            engineState.activeItem?.id != pendingSeed.state.activeItem?.id
+        ) {
+            pendingSeed.state
+        } else {
+            engineState
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        locator.musicEngine.musicState.value
+    )
 
     val inAppMediaPreview: StateFlow<InAppMediaPreviewState?> = combine(
         _nonAudioMediaPreview,
@@ -2364,9 +2388,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     /**
      * Aksi utama saat kartu di halaman Koleksi diketuk:
-     * - Jika Foto, Video, atau Musik/Audio: tampilkan/putar langsung di dalam aplikasi (In-App Viewer/Player)
-     *   tanpa harus membuka aplikasi pihak ketiga atau mengunduh manual ke Downloads.
-     * - Jika File (dokumen, arsip, APK, dll.): langsung buka menggunakan aplikasi pihak ketiga yang mendukung.
+     * - Musik/Audio: langsung putar dan tampilkan mini player di bawah,
+     *   tetap di halaman yang sama. Player penuh hanya dibuka dari mini
+     *   player, atau dengan mengetuk lagu yang sedang aktif.
+     * - Foto/Video: tampilkan langsung di dalam aplikasi.
+     * - File lain: buka menggunakan aplikasi pihak ketiga yang mendukung.
+     * Menu titik tiga "Putar Musik" memakai jalur yang sama persis.
      */
     fun onCollectionItemPrimaryClick(item: BackupItemEntity) {
         val descriptor = com.example.backup.UniversalFileFormatResolver.resolve(
@@ -2381,10 +2408,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             descriptor.backupCategory == com.example.data.db.BackupCategory.MUSIC ||
             descriptor.formatFamily == com.example.backup.UniversalFormatFamily.AUDIO
 
-        if (isPhoto || isVideo || isAudio) {
-            openInAppMediaPreview(item, isVideo = isVideo, isAudio = isAudio)
-        } else {
-            openItemWithThirdPartyApp(item)
+        when {
+            isAudio -> playMusicFromCollection(item)
+            isPhoto || isVideo -> openInAppMediaPreview(item, isVideo = isVideo, isAudio = false)
+            else -> openItemWithThirdPartyApp(item)
         }
     }
 
@@ -2398,38 +2425,193 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             descriptor.formatFamily == com.example.backup.UniversalFormatFamily.AUDIO
     }
 
+    /**
+     * Memutar lagu dari Koleksi tanpa membuka player penuh. Mini player
+     * tampil seketika dari seed (judul dari item, cover dari cache bersama
+     * Koleksi/mini player), sedangkan pembangunan antrean dan persiapan
+     * playback berjalan paralel di belakang layar. Mengetuk lagu yang
+     * sedang aktif membuka player penuh sebagai jalan pintas.
+     */
+    private fun playMusicFromCollection(item: BackupItemEntity) {
+        val engineState = locator.musicEngine.musicState.value
+        if (engineState.hasActiveSession && engineState.activeItem?.id == item.id) {
+            reopenActiveMusicPlayer()
+            return
+        }
+        synchronized(pendingMusicLock) {
+            val pending = _pendingMusicSeed.value
+            if (pending != null && pending.state.activeItem?.id == item.id) {
+                // Lagu yang sama masih disiapkan: anggap sebagai permintaan
+                // membuka player penuh begitu engine siap.
+                _pendingMusicSeed.value = pending.copy(openFullPlayerWhenReady = true)
+                return
+            }
+        }
+
+        val previousNonAudioId = _nonAudioMediaPreview.value?.item?.id
+        activePreviewJob?.cancel()
+        activePreviewJob = null
+        activeStreamObserverJob?.cancel()
+        activeStreamObserverJob = null
+        _nonAudioMediaPreview.value = null
+        _isMusicPlayerDialogVisible.value = false
+        if (previousNonAudioId != null && previousNonAudioId != item.id) {
+            locator.orchestrator.cancelPreviewPreparation(previousNonAudioId)
+        }
+
+        val cleanTitle = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
+        val seedPreview = InAppMediaPreviewState(
+            item = item,
+            mediaUri = null,
+            isVideo = false,
+            isAudio = true,
+            audioTitle = cleanTitle,
+            coverFile = null,
+            coverPalette = com.example.media.CoverColorExtractor.DefaultPalette,
+            mimeType = item.mimeType,
+            isLoading = false,
+            isBuffering = true,
+            bufferedFraction = 0f,
+            requiredBufferSeconds = 5,
+            isStreamedFromTelegram = true,
+            errorMessage = null,
+            loadedSnapshotFraction = 0f,
+            snapshotVersion = 0,
+            isCompleted = false
+        )
+        val token = synchronized(pendingMusicLock) {
+            val nextToken = ++pendingMusicToken
+            _pendingMusicSeed.value = PendingMusicSeed(
+                token = nextToken,
+                state = com.example.media.BackgroundMusicState(
+                    activeItem = item,
+                    previewState = seedPreview,
+                    autoAdvanceEnabled = engineState.autoAdvanceEnabled,
+                    shuffleEnabled = engineState.shuffleEnabled,
+                    isPlaying = true,
+                    isPreparing = true,
+                    isBuffering = true
+                )
+            )
+            nextToken
+        }
+
+        activePreviewJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val playlist = runCatching {
+                val visibleAudio = filteredCatalogItems.value.filter(::isAudioBackupItem)
+                if (visibleAudio.any { it.id == item.id }) {
+                    visibleAudio
+                } else {
+                    val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
+                    val settings = runCatching { locator.preferences.getSnapshot() }.getOrDefault(settingsState.value)
+                    val allAudio = mergeFilterAndSortCollectionItems(
+                        dbItems = dbItems,
+                        deviceCandidates = _deviceMediaCandidates.value,
+                        tab = CollectionTab.MUSIC,
+                        query = "",
+                        sort = _sortOption.value,
+                        deletedHiddenUris = settings.deletedHiddenUris,
+                        deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+                    ).filter(::isAudioBackupItem)
+                    if (allAudio.any { it.id == item.id }) {
+                        allAudio
+                    } else {
+                        listOf(item) + allAudio.filterNot { it.id == item.id }
+                    }
+                }
+            }.getOrDefault(listOf(item))
+
+            // Kunci yang sama dengan stop/tap berikutnya: lagu lama tidak
+            // boleh mulai bermain setelah pengguna membatalkan/mengganti.
+            synchronized(pendingMusicLock) {
+                if (!isActive || pendingMusicToken != token) return@launch
+                val pending = _pendingMusicSeed.value
+                if (pending?.token != token) return@launch
+                locator.musicEngine.playTrack(item = item, queue = playlist)
+                _pendingMusicSeed.value = null
+                if (!pending.state.isPlaying) {
+                    locator.musicEngine.pauseIfPlaying()
+                }
+                if (pending.openFullPlayerWhenReady) {
+                    _isMusicPlayerDialogVisible.value = true
+                }
+            }
+        }
+    }
+
+    /** Membatalkan seed mini player yang belum diambil alih engine. */
+    private fun cancelPendingMusicSeed() {
+        synchronized(pendingMusicLock) {
+            pendingMusicToken++
+            _pendingMusicSeed.value = null
+        }
+    }
+
     fun reopenActiveMusicPlayer() {
+        synchronized(pendingMusicLock) {
+            val pending = _pendingMusicSeed.value
+            if (pending != null &&
+                locator.musicEngine.musicState.value.activeItem?.id != pending.state.activeItem?.id
+            ) {
+                // Mini player masih seed: player penuh dibuka begitu engine
+                // mengambil alih, tanpa membatalkan pembangunan antrean.
+                _pendingMusicSeed.value = pending.copy(openFullPlayerWhenReady = true)
+                return
+            }
+            if (pending != null) {
+                _pendingMusicSeed.value = null
+            }
+        }
         if (locator.musicEngine.musicState.value.hasActiveSession) {
             activePreviewJob?.cancel()
             activePreviewJob = null
             activeStreamObserverJob?.cancel()
             activeStreamObserverJob = null
             _nonAudioMediaPreview.value = null
-            _musicPlayerOpenedFromMiniPlayer.value = true
             _isMusicPlayerDialogVisible.value = true
         }
     }
 
     fun stopBackgroundMusicPlayback() {
         _isMusicPlayerDialogVisible.value = false
-        if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.stopPlayback()
+        synchronized(pendingMusicLock) {
+            pendingMusicToken++
+            _pendingMusicSeed.value = null
+            activePreviewJob?.cancel()
+            activePreviewJob = null
+            if (locator.isMusicEngineInitialized) {
+                locator.musicEngine.stopPlayback()
+            }
         }
     }
 
     fun toggleBackgroundMusicPlayPause() {
+        synchronized(pendingMusicLock) {
+            val pending = _pendingMusicSeed.value
+            if (pending != null &&
+                locator.musicEngine.musicState.value.activeItem?.id != pending.state.activeItem?.id
+            ) {
+                _pendingMusicSeed.value = pending.copy(
+                    state = pending.state.copy(isPlaying = !pending.state.isPlaying)
+                )
+                return
+            }
+        }
         if (locator.isMusicEngineInitialized) {
             locator.musicEngine.togglePlayPause()
         }
     }
 
     fun skipToNextMusicTrack() {
+        // Selama seed, antrean belum ada: jangan menggerakkan antrean lama.
+        if (_pendingMusicSeed.value != null) return
         if (locator.isMusicEngineInitialized) {
             locator.musicEngine.skipToNext()
         }
     }
 
     fun skipToPreviousMusicTrack() {
+        if (_pendingMusicSeed.value != null) return
         if (locator.isMusicEngineInitialized) {
             locator.musicEngine.skipToPrevious()
         }
@@ -2458,45 +2640,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             com.example.backup.UniversalFormatFamily.AUDIO
     ) {
         if (isAudio) {
-            _musicPlayerOpenedFromMiniPlayer.value = false
-            val previousNonAudioId = _nonAudioMediaPreview.value?.item?.id
-            activePreviewJob?.cancel()
-            activePreviewJob = null
-            activeStreamObserverJob?.cancel()
-            activeStreamObserverJob = null
-            _nonAudioMediaPreview.value = null
-            if (previousNonAudioId != null && previousNonAudioId != item.id) {
-                locator.orchestrator.cancelPreviewPreparation(previousNonAudioId)
-            }
-            activePreviewJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val visibleAudio = filteredCatalogItems.value.filter(::isAudioBackupItem)
-                val playlist = if (visibleAudio.any { it.id == item.id }) {
-                    visibleAudio
-                } else {
-                    val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
-                    val settings = runCatching { locator.preferences.getSnapshot() }.getOrDefault(settingsState.value)
-                    val allAudio = mergeFilterAndSortCollectionItems(
-                        dbItems = dbItems,
-                        deviceCandidates = _deviceMediaCandidates.value,
-                        tab = CollectionTab.MUSIC,
-                        query = "",
-                        sort = _sortOption.value,
-                        deletedHiddenUris = settings.deletedHiddenUris,
-                        deletedLocalOnlyUris = settings.deletedLocalOnlyUris
-                    ).filter(::isAudioBackupItem)
-                    if (allAudio.any { it.id == item.id }) {
-                        allAudio
-                    } else {
-                        listOf(item) + allAudio.filterNot { it.id == item.id }
-                    }
-                }
-                if (!isActive) return@launch
-                locator.musicEngine.playTrack(item = item, queue = playlist)
-                _isMusicPlayerDialogVisible.value = true
-            }
+            // Musik tidak pernah membuka player penuh dari daftar:
+            // cukup putar + mini player, sama seperti tap item Koleksi.
+            playMusicFromCollection(item)
             return
         }
 
+        // Foto/video mengambil alih layar: seed musik yang belum jadi
+        // dibatalkan agar mini player tidak nyangkut di belakang viewer.
+        cancelPendingMusicSeed()
         if (isVideo && locator.isMusicEngineInitialized) {
             locator.musicEngine.pauseIfPlaying()
         }
@@ -2655,15 +2807,20 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closeInAppMediaPreview() {
         val nonAudioItemId = _nonAudioMediaPreview.value?.item?.id
-        activePreviewJob?.cancel()
-        activePreviewJob = null
+        // Seed musik yang masih membangun antrean bukan pratinjau yang
+        // ditutup: biarkan mini player-nya tetap hidup.
+        if (_pendingMusicSeed.value == null) {
+            activePreviewJob?.cancel()
+            activePreviewJob = null
+        }
         activeStreamObserverJob?.cancel()
         activeStreamObserverJob = null
         if (nonAudioItemId != null) {
             locator.orchestrator.cancelPreviewPreparation(nonAudioItemId)
             locator.orchestrator.clearActiveTransfer(nonAudioItemId)
         }
-        val protectedMusicId = if (locator.isMusicEngineInitialized) locator.musicEngine.currentItemId() else null
+        val protectedMusicId = _pendingMusicSeed.value?.state?.activeItem?.id
+            ?: if (locator.isMusicEngineInitialized) locator.musicEngine.currentItemId() else null
         locator.orchestrator.cancelAllUserPreviewPreparationsExcept(protectedMusicId)
         BackupForegroundService.dismissCompletionNotification(appContext)
         _nonAudioMediaPreview.value = null
