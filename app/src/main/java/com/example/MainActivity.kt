@@ -111,6 +111,9 @@ class MainActivity : ComponentActivity() {
     private var wasInactiveInBackground: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Ganti tema splash ke tema app sebelum konten digambar:
+        // splash hilang begitu frame pertama siap, tanpa jeda buatan.
+        setTheme(R.style.Theme_MyApplication)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
