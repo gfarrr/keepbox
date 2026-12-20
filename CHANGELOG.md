@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.10 (Build 185)
+
+- **Animasi Mini Player Terlihat:** Mini player kini meluncur naik dan turun dengan gerakan yang benar-benar terlihat saat lagu ditekan dan saat pemutaran dihentikan, tidak lagi muncul dan hilang seketika. Animasi buka-tutup pemutar penuh dan cara kerja pemutaran tidak berubah.
+
 ### v1.7.0-beta.9 (Build 184)
 
 - **Animasi Kembali Bersih:** Animasi mini player, buka-tutup pemutar penuh, dan toggle lirik dikembalikan ke perilaku beta.7 yang bersih tanpa tampilan dobel, dengan kemunculan mini player yang lebih halus saat lagu ditekan. Mengetuk area bawah saat lirik tertutup tidak lagi menggeser posisi lagu.
