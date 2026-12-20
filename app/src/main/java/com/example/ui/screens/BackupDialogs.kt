@@ -63,11 +63,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -157,6 +158,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -316,16 +318,11 @@ fun InAppMediaPreviewDialog(
         )
     }
     val backdropAnimMillis = 450
-    val defaultBackdropTop = if (glass.isDark) {
-        if (state.isAudio) Color(0xFF040B16) else Color(0xEB040B16)
-    } else {
-        glass.bgTop.copy(alpha = if (state.isAudio) 1f else 0.96f)
-    }
-    val defaultBackdropBottom = if (glass.isDark) {
-        if (state.isAudio) Color(0xFF030710) else Color(0xF5030710)
-    } else {
-        glass.bgBottom.copy(alpha = if (state.isAudio) 1f else 0.98f)
-    }
+    // Backdrop selalu pekat penuh: versi tembus pandang membuat halaman
+    // Koleksi/navigasi di belakang dialog foto-vidio tetap terbaca di
+    // tepi atas dan bawah layar.
+    val defaultBackdropTop = if (glass.isDark) Color(0xFF040B16) else glass.bgTop.copy(alpha = 1f)
+    val defaultBackdropBottom = if (glass.isDark) Color(0xFF030710) else glass.bgBottom.copy(alpha = 1f)
     val animatedDialogBackdropTop by animateColorAsState(
         targetValue = resolvedAudioUi?.let { Color(it.backdropTopArgb).copy(alpha = 1f) } ?: defaultBackdropTop,
         animationSpec = tween(durationMillis = backdropAnimMillis),
@@ -364,6 +361,50 @@ fun InAppMediaPreviewDialog(
         }
 
     val previewContent: @Composable () -> Unit = {
+        // Inset sistem dikunci pada nilai terbesar yang pernah terlihat
+        // selama pratinjau terbuka. Di sebagian perangkat (terutama
+        // tombol navigasi 3 tombol) inset navigation bar berubah-ubah
+        // saat dialog membuka dan selama buffering vidio cloud, dan
+        // windowInsetsPadding langsung membuat seluruh isi dialog
+        // mantul naik-turun mengikuti perubahan itu. Dengan kunci
+        // maksimum, isi hanya menyesuaikan sekali lalu diam, dan bar
+        // aksi bawah selalu di atas tombol/gestur sistem. Di navigasi
+        // gestur inset bawah kecil sehingga tampilan tetap lega.
+        val previewDensity = LocalDensity.current
+        val previewLayoutDirection = LocalLayoutDirection.current
+        // Bukan safeDrawing: itu ikut membawa inset keyboard (IME),
+        // dan kunci maksimum akan menahan tinggi keyboard selama
+        // pratinjau terbuka. Yang dilindungi cukup bar sistem + cutout.
+        val previewInsets = WindowInsets.systemBars
+            .union(WindowInsets.displayCutout)
+            .union(WindowInsets.statusBars)
+            .union(WindowInsets.navigationBars)
+        val currentInsetLeftPx = previewInsets.getLeft(previewDensity, previewLayoutDirection)
+        val currentInsetTopPx = previewInsets.getTop(previewDensity)
+        val currentInsetRightPx = previewInsets.getRight(previewDensity, previewLayoutDirection)
+        val currentInsetBottomPx = previewInsets.getBottom(previewDensity)
+        var maxInsetLeftPx by remember { mutableIntStateOf(0) }
+        var maxInsetTopPx by remember { mutableIntStateOf(0) }
+        var maxInsetRightPx by remember { mutableIntStateOf(0) }
+        var maxInsetBottomPx by remember { mutableIntStateOf(0) }
+        SideEffect {
+            if (currentInsetLeftPx > maxInsetLeftPx) maxInsetLeftPx = currentInsetLeftPx
+            if (currentInsetTopPx > maxInsetTopPx) maxInsetTopPx = currentInsetTopPx
+            if (currentInsetRightPx > maxInsetRightPx) maxInsetRightPx = currentInsetRightPx
+            if (currentInsetBottomPx > maxInsetBottomPx) maxInsetBottomPx = currentInsetBottomPx
+        }
+        val stableInsetStart = with(previewDensity) {
+            maxOf(currentInsetLeftPx, maxInsetLeftPx).toDp()
+        }
+        val stableInsetTop = with(previewDensity) {
+            maxOf(currentInsetTopPx, maxInsetTopPx).toDp()
+        }
+        val stableInsetEnd = with(previewDensity) {
+            maxOf(currentInsetRightPx, maxInsetRightPx).toDp()
+        }
+        val stableInsetBottom = with(previewDensity) {
+            maxOf(currentInsetBottomPx, maxInsetBottomPx).toDp()
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -384,16 +425,15 @@ fun InAppMediaPreviewDialog(
                         Modifier
                     }
                 )
-                // Dialog foto/video memakai decorFitsSystemWindows=false;
-                // di sebagian perangkat safeDrawing tidak membawa inset
-                // navigation bar sehingga bar aksi bawah tenggelam.
-                // Union eksplisit memastikan bar selalu di atas tombol sistem.
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing
-                        .union(WindowInsets.statusBars)
-                        .union(WindowInsets.navigationBars)
+                // Padding inset stabil (lihat kunci maksimum di atas);
+                // background digambar sebelum padding sehingga backdrop
+                // pekat menutup sampai belakang status/navigation bar.
+                .padding(
+                    start = 14.dp + stableInsetStart,
+                    top = 14.dp + stableInsetTop,
+                    end = 14.dp + stableInsetEnd,
+                    bottom = 14.dp + stableInsetBottom
                 )
-                .padding(14.dp)
                 .testTag("in_app_media_preview_dialog")
         ) {
             Column(
@@ -754,10 +794,17 @@ fun InAppMediaPreviewDialog(
             val dialogWindow = (view.parent as? DialogWindowProvider)?.window
             SideEffect {
                 dialogWindow?.let { window ->
-                    window.setLayout(
-                        android.view.WindowManager.LayoutParams.MATCH_PARENT,
-                        android.view.WindowManager.LayoutParams.MATCH_PARENT
-                    )
+                    // Hanya sekali: setLayout berulang pada tiap
+                    // recomposition (progres buffering) dapat membuat
+                    // jendela dialog diukur ulang dan tampak mantul.
+                    if (window.attributes.width != android.view.WindowManager.LayoutParams.MATCH_PARENT ||
+                        window.attributes.height != android.view.WindowManager.LayoutParams.MATCH_PARENT
+                    ) {
+                        window.setLayout(
+                            android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                            android.view.WindowManager.LayoutParams.MATCH_PARENT
+                        )
+                    }
                     WindowCompat.setDecorFitsSystemWindows(window, false)
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -1222,7 +1269,10 @@ fun InAppVideoPlayerWithControls(
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
+                            .widthIn(min = 252.dp)
+                            .height(118.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (glass.isDark) Color(0xCC040B16) else glass.dialogSurface.copy(alpha = 0.94f))
                             .border(
@@ -1246,12 +1296,16 @@ fun InAppVideoPlayerWithControls(
                                 tr("Memuat vidio ($pct%)...", "Loading video ($pct%)...")
                             },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = glass.textPrimary
+                            color = glass.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = byteSummary,
                             style = MaterialTheme.typography.labelSmall,
-                            color = glass.textSecondary
+                            color = glass.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 } else {
