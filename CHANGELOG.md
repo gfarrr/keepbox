@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.8 (Build 183)
+
+- **Animasi Lebih Halus:** Mini player, buka-tutup pemutar penuh, dan toggle lirik kini bergerak sebagai permukaan utuh tanpa ukur-ulang tampilan tiap frame, judul lagu tidak lagi bertumpuk saat berganti, dan halaman di belakang pemutar berhenti digambar selama pemutar terbuka. Tata letak akhir dan cara kerja pemutaran tidak berubah.
+- **Terjemahan Lirik Diingat:** Status terjemahan dan mode lirik kini diingat selama sesi musik yang sama, jadi menutup dan membuka lagi pemutar atau berganti lagu tidak lagi mengharuskan menekan tombol Terjemahkan ulang.
+
 ### v1.7.0-beta.7 (Build 182)
 
 - **Mini Player Lebih Hidup:** Mengetuk lagu kini memunculkan mini player meluncur naik halus dari bawah, dan ganti lagu menghaluskan pergantian sampul serta judulnya. Membuka dan menutup pemutar penuh tetap sama mulusnya, dengan beban awal yang lebih ringan.
