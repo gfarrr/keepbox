@@ -159,6 +159,7 @@ fun SettingsScreen(
     onToggleForwardLogs: (Boolean) -> Unit,
     onChangeChunkSizeMiB: (Int) -> Unit,
     onAddSafFolder: () -> Unit,
+    onReplaceSafFolder: (Long) -> Unit = {},
     onRemoveSafFolder: (Long) -> Unit,
     onExportCatalog: () -> Unit,
     onImportCatalog: () -> Unit,
@@ -1060,25 +1061,89 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 monitoredFolders.forEach { folder ->
+                                    // Status folder dari scan terakhir:
+                                    // izin hilang perlu dipilih ulang,
+                                    // provider sesaat tidak menjawab akan
+                                    // dicoba lagi otomatis.
+                                    val folderStatusCategory =
+                                        com.example.backup.SafFolderStatus
+                                            .categoryOf(folder.lastPermissionError)
+                                    val folderStatusText = when (folderStatusCategory) {
+                                        "PERMISSION_LOST" -> com.example.ui.tr(
+                                            "Izin akses hilang — pilih ulang folder ini",
+                                            "Access permission lost — re-pick this folder"
+                                        )
+                                        "PROVIDER_NOT_RESPONDING" -> com.example.ui.tr(
+                                            "Provider dokumen tidak menjawab sesaat; izin masih terdaftar dan akan dicoba lagi otomatis",
+                                            "Document provider did not respond briefly; permission is still registered and will retry automatically"
+                                        )
+                                        "QUERY_ERROR" -> com.example.ui.tr(
+                                            "Gagal diakses sesaat; akan dicoba lagi otomatis",
+                                            "Briefly inaccessible; will retry automatically"
+                                        )
+                                        else -> null
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(OptionTileShape14)
                                             .background(glass.fieldSurface)
-                                            .border(1.dp, glass.fieldBorder, OptionTileShape14)
-                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            .border(
+                                                1.dp,
+                                                if (folderStatusCategory == "PERMISSION_LOST") {
+                                                    glass.statusError.copy(alpha = 0.55f)
+                                                } else {
+                                                    glass.fieldBorder
+                                                },
+                                                OptionTileShape14
+                                            )
+                                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(19.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = folder.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = glass.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = glass.accentCyan, modifier = Modifier.size(19.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = folder.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = glass.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (folderStatusText != null) {
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Text(
+                                                    text = folderStatusText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (folderStatusCategory == "PERMISSION_LOST") {
+                                                        glass.statusError
+                                                    } else {
+                                                        glass.textSecondary
+                                                    },
+                                                    modifier = Modifier
+                                                        .padding(start = 27.dp)
+                                                        .testTag("text_saf_folder_status_${folder.id}")
+                                                )
+                                            }
+                                        }
+                                        if (folderStatusCategory == "PERMISSION_LOST") {
+                                            LiquidGlassButton(
+                                                text = com.example.ui.tr("Pilih Ulang", "Re-pick"),
+                                                icon = Icons.Default.FolderOpen,
+                                                onClick = { onReplaceSafFolder(folder.id) },
+                                                isPrimary = false,
+                                                testTag = "btn_replace_saf_folder_${folder.id}",
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 10.dp,
+                                                    vertical = 7.dp
+                                                ),
+                                                iconSize = 15.dp,
+                                                iconSpacing = 5.dp,
+                                                textStyle = MaterialTheme.typography.labelMedium
+                                                    .copy(fontWeight = FontWeight.SemiBold)
                                             )
                                         }
                                         IconButton(onClick = { onRemoveSafFolder(folder.id) }) {

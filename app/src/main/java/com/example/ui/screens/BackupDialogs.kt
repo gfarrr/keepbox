@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -24,9 +26,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +44,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -86,7 +92,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.MusicNote
@@ -1689,7 +1694,7 @@ fun InAppMusicPlayerView(
     }
 
     val lyricLines = remember(state.audioLyrics) {
-        BackupMediaMetadataHelper.parseLyricsLines(state.audioLyrics)
+        BackupMediaMetadataHelper.parseLyricsLinesCached(state.audioLyrics)
     }
     val hasLyrics = lyricLines.isNotEmpty()
     val hasSyncedLyrics = remember(lyricLines) {
@@ -1755,49 +1760,74 @@ fun InAppMusicPlayerView(
             .testTag("in_app_music_player"),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Area Atas + Lirik menggunakan Box berbobot tetap agar perpindahan sampul <-> lirik 60fps tanpa relayout LazyColumn!
-        Box(
+        // Area atas + lirik satu header yang bermorfosis: sampul,
+        // tinggi panel, dan teks menganimasi antara mode sampul besar
+        // dan mode header ringkas + panel lirik, jadi toggle lirik
+        // terasa hidup tanpa dua panel bertukar mendadak dan tanpa
+        // sampul ganda. Panel lirik mengisi ruang yang ditinggalkan
+        // header yang menyusut, tanpa lompatan layout.
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            // Mode A: Tampilan Sampul Besar (saat tidak ada lirik atau lirik disembunyikan)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !showLyricsLayout,
-                enter = fadeIn(animationSpec = tween(180)),
-                exit = fadeOut(animationSpec = tween(140)),
-                modifier = Modifier.fillMaxSize()
-            ) {
+            val lyricsMode = showLyricsLayout
+            val headerHeight by animateDpAsState(
+                targetValue = if (lyricsMode) 112.dp else maxHeight,
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f),
+                label = "music_header_height"
+            )
+            val animatedCoverSize by animateDpAsState(
+                targetValue = if (lyricsMode) 62.dp else 104.dp,
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f),
+                label = "music_cover_size"
+            )
+            val headerPadding by animateDpAsState(
+                targetValue = if (lyricsMode) 10.dp else 16.dp,
+                animationSpec = tween(durationMillis = 300),
+                label = "music_header_padding"
+            )
+            val headerSpacing by animateDpAsState(
+                targetValue = if (lyricsMode) 10.dp else 14.dp,
+                animationSpec = tween(durationMillis = 300),
+                label = "music_header_spacing"
+            )
+            val titleFontSize by animateFloatAsState(
+                targetValue = if (lyricsMode) 14f else 16f,
+                animationSpec = tween(durationMillis = 300),
+                label = "music_title_font_size"
+            )
+            val lyricsProgress by animateFloatAsState(
+                targetValue = if (lyricsMode) 1f else 0f,
+                animationSpec = tween(durationMillis = 320),
+                label = "music_lyrics_progress"
+            )
+
+            Column(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .height(headerHeight)
                         .clip(RoundedCornerShape(24.dp))
                         .background(panelBrush)
                         .background(panelSpecularBrush)
                         .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(headerPadding),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(headerSpacing)
                     ) {
                         MusicArtworkBox(
                             coverBitmap = coverBitmap,
                             displayName = state.item.displayName,
                             badgeText = descriptor.badgeText,
-                            coverSize = 104.dp,
-                            compact = false,
+                            coverSize = animatedCoverSize,
+                            compact = animatedCoverSize < 80.dp,
                             accentCyan = animatedAccent,
-                            // Shared element hanya pada cover mode yang
-                            // sedang menjadi tujuan, agar tidak ada dua
-                            // cover berkunci sama dalam satu waktu.
-                            modifier = if (!showLyricsLayout) {
-                                coverSharedModifier
-                            } else {
-                                Modifier
-                            }
+                            modifier = coverSharedModifier
                         )
 
                         Column(
@@ -1806,9 +1836,13 @@ fun InAppMusicPlayerView(
                         ) {
                             Text(
                                 text = displayTitle,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = titleFontSize.sp,
+                                    lineHeight = (titleFontSize + 5f).sp
+                                ),
                                 color = glass.textPrimary,
-                                maxLines = 2,
+                                maxLines = if (lyricsProgress < 0.5f) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("text_music_title")
                             )
@@ -1817,11 +1851,15 @@ fun InAppMusicPlayerView(
                                 text = artistAlbumLine,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = glass.textSecondary,
-                                maxLines = 2,
+                                maxLines = if (lyricsProgress < 0.5f) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("text_music_artist_album")
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(
+                                modifier = Modifier.height(
+                                    if (lyricsMode) 5.dp else 8.dp
+                                )
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1837,9 +1875,30 @@ fun InAppMusicPlayerView(
                                 }
                                 if (hasLyrics) {
                                     MusicLyricsToggleChip(
-                                        showLyrics = false,
+                                        showLyrics = showLyrics,
                                         accentColor = animatedAccent,
-                                        onToggle = { showLyrics = true }
+                                        onToggle = { showLyrics = !showLyrics }
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = lyricsMode && hasLyrics &&
+                                        lyricsTargetLanguage != "off",
+                                    enter = fadeIn(animationSpec = tween(240)) +
+                                        scaleIn(
+                                            initialScale = 0.85f,
+                                            animationSpec = tween(240)
+                                        ),
+                                    exit = fadeOut(animationSpec = tween(160)) +
+                                        scaleOut(
+                                            targetScale = 0.85f,
+                                            animationSpec = tween(160)
+                                        )
+                                ) {
+                                    MusicTranslateChip(
+                                        active = showTranslation,
+                                        loading = isTranslating,
+                                        accentColor = animatedAccent,
+                                        onToggle = onToggleTranslation
                                     )
                                 }
                             }
@@ -1862,160 +1921,76 @@ fun InAppMusicPlayerView(
                         }
                     }
                 }
-            }
 
-            // Mode B: Header Ringkas + Panel Lirik Per Kata (transisi pure alpha + translationY, tanpa shrink/expand LazyColumn)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showLyricsLayout,
-                enter = fadeIn(animationSpec = tween(180)) +
-                    slideInVertically(animationSpec = tween(200)) { fullHeight -> fullHeight / 16 },
-                exit = fadeOut(animationSpec = tween(140)) +
-                    slideOutVertically(animationSpec = tween(150)) { fullHeight -> fullHeight / 16 },
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(panelBrush)
-                            .background(panelSpecularBrush)
-                            .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        MusicArtworkBox(
-                            coverBitmap = coverBitmap,
-                            displayName = state.item.displayName,
-                            badgeText = descriptor.badgeText,
-                            coverSize = 62.dp,
-                            compact = true,
-                            accentCyan = animatedAccent,
-                            modifier = if (showLyricsLayout) {
-                                coverSharedModifier
-                            } else {
-                                Modifier
-                            }
-                        )
+                AnimatedVisibility(
+                    visible = lyricsMode,
+                    enter = fadeIn(
+                        animationSpec = tween(durationMillis = 300, delayMillis = 40)
+                    ) + slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 380f)
+                    ) { fullHeight -> fullHeight / 14 },
+                    exit = fadeOut(animationSpec = tween(durationMillis = 180)) +
+                        slideOutVertically(
+                            animationSpec = tween(durationMillis = 200)
+                        ) { fullHeight -> fullHeight / 14 },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.Center
-                        ) {
+                        translationError?.let { errorText ->
                             Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = glass.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("text_music_title")
+                                text = errorText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.statusError,
+                                modifier = Modifier.padding(bottom = 6.dp)
                             )
-                            Text(
-                                text = artistAlbumLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = glass.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("text_music_artist_album")
+                        }
+                        if (hasLyrics) {
+                            MusicLyricsPanel(
+                                itemId = itemId,
+                                translatedLines = if (showTranslation) translatedLines else null,
+                                lyricLines = lyricLines,
+                                hasSyncedLyrics = hasSyncedLyrics,
+                                exoPlayer = exoPlayer,
+                                isPlaying = effectiveIsPlaying,
+                                isUserSeeking = isUserSeeking,
+                                fallbackPosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs,
+                                durationMs = durationMs,
+                                seekSyncVersion = seekSyncVersion,
+                                onLineClickSeek = performSeekAndBump,
+                                panelBrush = panelBrush,
+                                panelBorderColor = panelBorderColor,
+                                panelAccentColor = animatedAccent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
                             )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        } else {
+                            // Panel penyiapan seukuran panel lirik final,
+                            // agar lirik yang tiba mengisi ruang yang sama.
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(panelBrush)
+                                    .background(panelSpecularBrush)
+                                    .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
+                                    .testTag("music_lyrics_preparing_panel"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(modifier = Modifier.weight(1f, fill = false)) {
-                                    LiquidStatusPill(
-                                        text = "${descriptor.badgeText} • ExoPlayer",
-                                        color = animatedAccent,
-                                        icon = Icons.Default.AudioFile,
-                                        compact = true
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = animatedAccent)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = tr("Menyiapkan audio...", "Preparing audio..."),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = glass.textSecondary
                                     )
                                 }
-                                MusicLyricsToggleChip(
-                                    showLyrics = true,
-                                    accentColor = animatedAccent,
-                                    onToggle = { showLyrics = false }
-                                )
-                                if (hasLyrics && lyricsTargetLanguage != "off") MusicTranslateChip(
-                                    active = showTranslation,
-                                    loading = isTranslating,
-                                    accentColor = animatedAccent,
-                                    onToggle = onToggleTranslation
-                                )
-                            }
-                            if (showBuffering && !hasPlayerError) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                MusicBufferingLine(
-                                    curSec = bufferedSecCurrent,
-                                    targetSec = bufferedSecTarget
-                                )
-                            } else if (playerErrorNote != null) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = playerErrorNote ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = glass.statusError,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    translationError?.let { errorText ->
-                        Text(
-                            text = errorText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = glass.statusError,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                    if (hasLyrics) {
-                        MusicLyricsPanel(
-                            itemId = itemId,
-                            translatedLines = if (showTranslation) translatedLines else null,
-                            lyricLines = lyricLines,
-                            hasSyncedLyrics = hasSyncedLyrics,
-                            exoPlayer = exoPlayer,
-                            isPlaying = effectiveIsPlaying,
-                            isUserSeeking = isUserSeeking,
-                            fallbackPosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs,
-                            durationMs = durationMs,
-                            seekSyncVersion = seekSyncVersion,
-                            onLineClickSeek = performSeekAndBump,
-                            panelBrush = panelBrush,
-                            panelBorderColor = panelBorderColor,
-                            panelAccentColor = animatedAccent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        )
-                    } else {
-                        // Panel penyiapan seukuran panel lirik final, agar
-                        // lirik yang tiba mengisi ruang yang sama.
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(panelBrush)
-                                .background(panelSpecularBrush)
-                                .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
-                                .testTag("music_lyrics_preparing_panel"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = animatedAccent)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = tr("Menyiapkan audio...", "Preparing audio..."),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = glass.textSecondary
-                                )
                             }
                         }
                     }
@@ -2369,7 +2344,7 @@ fun InAppMusicPlayerView(
  * Bilah pemutar musik mini yang melayang di atas navigasi bawah ketika dialog pemutar ditutup,
  * sehingga pengguna dapat terus mendengarkan di latar belakang, mengganti lagu, atau membuka kembali lirik.
  */
-@kotlin.OptIn(ExperimentalSharedTransitionApi::class)
+@kotlin.OptIn(ExperimentalSharedTransitionApi::class, ExperimentalAnimationApi::class)
 @Composable
 fun LiquidMusicMiniPlayerBar(
     musicState: BackgroundMusicState,
@@ -2521,49 +2496,97 @@ fun LiquidMusicMiniPlayerBar(
                         .border(1.dp, animatedMiniAccent.copy(alpha = 0.40f), RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    val bmp = coverBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = tr("Sampul $title", "Cover of $title"),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = animatedMiniAccent,
-                            modifier = Modifier.size(24.dp)
-                        )
+                    // Ganti lagu: sampul crossfade halus di dalam kotak
+                    // yang sama, tanpa mengubah batas shared element.
+                    AnimatedContent(
+                        targetState = coverBitmap,
+                        contentKey = { bmp -> activeItem.id to (bmp != null) },
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(durationMillis = 260)) +
+                                scaleIn(
+                                    initialScale = 0.92f,
+                                    animationSpec = tween(durationMillis = 260)
+                                )) togetherWith
+                                (fadeOut(animationSpec = tween(durationMillis = 200)) +
+                                    scaleOut(
+                                        targetScale = 0.96f,
+                                        animationSpec = tween(durationMillis = 200)
+                                    ))
+                        },
+                        label = "mini_player_cover"
+                    ) { bmp ->
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = tr("Sampul $title", "Cover of $title"),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = animatedMiniAccent,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = glass.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("text_mini_player_title")
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = if (musicState.errorMessage != null) glass.statusError else glass.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("text_mini_player_subtitle")
-                    )
+                // Judul/artis crossfade mengikuti lagu; perubahan
+                // subtitel lagu yang sama (menyiapkan -> artis) tampil
+                // di tempat tanpa animasi ulang.
+                AnimatedContent(
+                    targetState = Triple(activeItem.id, title, subtitle),
+                    contentKey = { it.first },
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(durationMillis = 260)) +
+                            slideInVertically(
+                                animationSpec = tween(durationMillis = 260)
+                            ) { fullHeight -> fullHeight / 3 }) togetherWith
+                            (fadeOut(animationSpec = tween(durationMillis = 180)) +
+                                slideOutVertically(
+                                    animationSpec = tween(durationMillis = 180)
+                                ) { fullHeight -> -fullHeight / 3 })
+                    },
+                    label = "mini_player_text",
+                    modifier = Modifier.weight(1f)
+                ) { (_, animatedTitle, animatedSubtitle) ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = animatedTitle,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = glass.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("text_mini_player_title")
+                        )
+                        Text(
+                            text = animatedSubtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (musicState.errorMessage != null) {
+                                glass.statusError
+                            } else {
+                                glass.textSecondary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("text_mini_player_subtitle")
+                        )
+                    }
                 }
             }
 
@@ -2574,11 +2597,36 @@ fun LiquidMusicMiniPlayerBar(
                         .minimumInteractiveComponentSize()
                         .testTag("btn_mini_player_play_pause")
                 ) {
-                    Icon(
-                        imageVector = if (musicState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (musicState.isPlaying) tr("Jeda musik", "Pause music") else tr("Putar musik", "Play music"),
-                        tint = animatedMiniAccent
-                    )
+                    AnimatedContent(
+                        targetState = musicState.isPlaying,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(durationMillis = 160)) +
+                                scaleIn(
+                                    initialScale = 0.8f,
+                                    animationSpec = tween(durationMillis = 160)
+                                )) togetherWith
+                                (fadeOut(animationSpec = tween(durationMillis = 120)) +
+                                    scaleOut(
+                                        targetScale = 0.8f,
+                                        animationSpec = tween(durationMillis = 120)
+                                    ))
+                        },
+                        label = "mini_player_play_pause"
+                    ) { playing ->
+                        Icon(
+                            imageVector = if (playing) {
+                                Icons.Default.Pause
+                            } else {
+                                Icons.Default.PlayArrow
+                            },
+                            contentDescription = if (playing) {
+                                tr("Jeda musik", "Pause music")
+                            } else {
+                                tr("Putar musik", "Play music")
+                            },
+                            tint = animatedMiniAccent
+                        )
+                    }
                 }
 
                 IconButton(
@@ -2709,15 +2757,33 @@ private fun MusicLyricsToggleChip(
     onToggle: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
-    val chipBg = if (showLyrics) {
-        accentColor.copy(alpha = if (glass.isDark) 0.20f else 0.14f)
-    } else {
-        accentColor.copy(alpha = if (glass.isDark) 0.10f else 0.08f)
-    }
-    val chipBorder = accentColor.copy(
-        alpha = if (showLyrics) (if (glass.isDark) 0.48f else 0.38f) else (if (glass.isDark) 0.28f else 0.24f)
+    val chipBg by animateColorAsState(
+        targetValue = if (showLyrics) {
+            accentColor.copy(alpha = if (glass.isDark) 0.20f else 0.14f)
+        } else {
+            accentColor.copy(alpha = if (glass.isDark) 0.10f else 0.08f)
+        },
+        animationSpec = tween(durationMillis = 280),
+        label = "lyrics_chip_bg"
     )
-    val contentTint = if (showLyrics) accentColor else glass.textPrimary
+    val chipBorder by animateColorAsState(
+        targetValue = accentColor.copy(
+            alpha = if (showLyrics) (if (glass.isDark) 0.48f else 0.38f)
+            else (if (glass.isDark) 0.28f else 0.24f)
+        ),
+        animationSpec = tween(durationMillis = 280),
+        label = "lyrics_chip_border"
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (showLyrics) accentColor else glass.textPrimary,
+        animationSpec = tween(durationMillis = 280),
+        label = "lyrics_chip_tint"
+    )
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (showLyrics) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "lyrics_chip_arrow"
+    )
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -2742,10 +2808,12 @@ private fun MusicLyricsToggleChip(
             maxLines = 1
         )
         Icon(
-            imageVector = if (showLyrics) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            imageVector = Icons.Default.KeyboardArrowDown,
             contentDescription = null,
             tint = accentColor,
-            modifier = Modifier.size(12.dp)
+            modifier = Modifier
+                .size(12.dp)
+                .graphicsLayer { rotationZ = arrowRotation }
         )
     }
 }
