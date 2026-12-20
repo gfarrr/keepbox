@@ -503,6 +503,38 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _pendingMusicSeed = MutableStateFlow<PendingMusicSeed?>(null)
     private val pendingMusicLock = Any()
 
+    // Mode lirik dan status terjemahan diingat selama sesi musik yang
+    // sama: tutup-buka player penuh dan ganti lagu tidak meresetnya.
+    // Direset saat sesi dihentikan / sesi baru dimulai dari kosong.
+    private val _musicShowLyrics = MutableStateFlow(true)
+    val musicShowLyrics: StateFlow<Boolean> = _musicShowLyrics.asStateFlow()
+    private val _musicShowTranslation = MutableStateFlow(false)
+    val musicShowTranslation: StateFlow<Boolean> = _musicShowTranslation.asStateFlow()
+
+    fun setMusicShowLyrics(show: Boolean) {
+        _musicShowLyrics.value = show
+    }
+
+    fun setMusicShowTranslation(show: Boolean) {
+        _musicShowTranslation.value = show
+    }
+
+    private fun resetMusicLyricsUiState() {
+        _musicShowLyrics.value = true
+        _musicShowTranslation.value = false
+    }
+
+    // Judul/artis metadata terakhir per lagu, agar seed mini player
+    // langsung memakai judul asli dari cache, bukan nama file mentah
+    // yang lalu berganti di tempat saat metadata engine tiba.
+    private val musicTitleCache = object : LinkedHashMap<String, Pair<String?, String?>>(
+        16, 0.75f, true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Pair<String?, String?>>
+        ): Boolean = size > 64
+    }
+
     @Volatile
     private var pendingMusicToken = 0L
 
@@ -510,6 +542,16 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         locator.musicEngine.musicState,
         _pendingMusicSeed
     ) { engineState, pendingSeed ->
+        engineState.previewState?.let { preview ->
+            val metaTitle = preview.audioTitle?.takeIf { it.isNotBlank() }
+            val metaArtist = preview.audioArtist?.takeIf { it.isNotBlank() }
+            if (metaTitle != null || metaArtist != null) {
+                synchronized(musicTitleCache) {
+                    musicTitleCache[preview.item.id + "_" + preview.item.sha256] =
+                        metaTitle to metaArtist
+                }
+            }
+        }
         if (pendingSeed != null &&
             engineState.activeItem?.id != pendingSeed.state.activeItem?.id
         ) {
@@ -2459,13 +2501,24 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             locator.orchestrator.cancelPreviewPreparation(previousNonAudioId)
         }
 
+        if (!engineState.hasActiveSession && _pendingMusicSeed.value == null) {
+            resetMusicLyricsUiState()
+        }
         val cleanTitle = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
+        val cachedMeta = synchronized(musicTitleCache) {
+            musicTitleCache[item.id + "_" + item.sha256]
+        }
+        // Label antrean dihitung sejak seed dari daftar yang terlihat,
+        // agar tidak muncul belakangan dan menggeser subtitel mini player.
+        val visibleAudioSeed = filteredCatalogItems.value.filter(::isAudioBackupItem)
+        val seedQueueIndex = visibleAudioSeed.indexOfFirst { it.id == item.id }
         val seedPreview = InAppMediaPreviewState(
             item = item,
             mediaUri = null,
             isVideo = false,
             isAudio = true,
-            audioTitle = cleanTitle,
+            audioTitle = cachedMeta?.first ?: cleanTitle,
+            audioArtist = cachedMeta?.second,
             coverFile = null,
             coverPalette = com.example.media.CoverColorExtractor.DefaultPalette,
             mimeType = item.mimeType,
@@ -2486,6 +2539,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 state = com.example.media.BackgroundMusicState(
                     activeItem = item,
                     previewState = seedPreview,
+                    queue = if (seedQueueIndex >= 0) visibleAudioSeed else emptyList(),
+                    currentIndex = seedQueueIndex,
                     autoAdvanceEnabled = engineState.autoAdvanceEnabled,
                     shuffleEnabled = engineState.shuffleEnabled,
                     isPlaying = true,
@@ -2574,6 +2629,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     fun stopBackgroundMusicPlayback() {
         _isMusicPlayerDialogVisible.value = false
+        resetMusicLyricsUiState()
         synchronized(pendingMusicLock) {
             pendingMusicToken++
             _pendingMusicSeed.value = null
