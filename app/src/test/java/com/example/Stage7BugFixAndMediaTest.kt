@@ -279,6 +279,121 @@ class Stage7BugFixAndMediaTest {
     }
 
     @Test
+    fun `BackupMediaMetadataHelper loosened lyrics reader covers varied sources`() {
+        fun flacWithBlocks(blocks: List<Pair<Int, ByteArray>>): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write("fLaC".toByteArray(StandardCharsets.US_ASCII))
+            out.write(byteArrayOf(0x00, 0x00, 0x00, 34))
+            out.write(ByteArray(34))
+            blocks.forEachIndexed { idx, (type, payload) ->
+                val last = idx == blocks.lastIndex
+                out.write((if (last) 0x80 else 0x00) or type)
+                out.write((payload.size ushr 16) and 0xFF)
+                out.write((payload.size ushr 8) and 0xFF)
+                out.write(payload.size and 0xFF)
+                out.write(payload)
+            }
+            return out.toByteArray()
+        }
+        fun extract(bytes: ByteArray): String? =
+            BackupMediaMetadataHelper.extractEmbeddedLyricsFromStream(
+                BufferedInputStream(ByteArrayInputStream(bytes))
+            )
+
+        // 1. Varian kunci: LYRIC dan LYRICS:eng
+        assertEquals(
+            "Lirik kunci tunggal",
+            extract(flacWithBlocks(listOf(4 to buildVorbisCommentPayload("enc", listOf("LYRIC=Lirik kunci tunggal")))))
+        )
+        assertEquals(
+            "Lirik sufiks bahasa",
+            extract(flacWithBlocks(listOf(4 to buildVorbisCommentPayload("enc", listOf("LYRICS:eng=Lirik sufiks bahasa")))))
+        )
+
+        // 2. Isi tersinkron didahulukan dari lirik polos
+        val synced = "[00:01.00] Baris tersinkron"
+        assertEquals(
+            synced,
+            extract(
+                flacWithBlocks(
+                    listOf(
+                        4 to buildVorbisCommentPayload(
+                            "enc",
+                            listOf("LYRICS=Lirik polos tanpa waktu", "SYNCEDLYRICS=$synced")
+                        )
+                    )
+                )
+            )
+        )
+
+        // 3. Blok PICTURE raksasa sebelum comment tidak menghalangi
+        val bigPicture = ByteArray(3 * 1024 * 1024)
+        assertEquals(
+            "Lirik setelah cover besar",
+            extract(
+                flacWithBlocks(
+                    listOf(
+                        6 to bigPicture,
+                        4 to buildVorbisCommentPayload("enc", listOf("LYRICS=Lirik setelah cover besar"))
+                    )
+                )
+            )
+        )
+
+        // 4. Blok comment >256KB: entri raksasa dilewati, lirik tetap ketemu
+        val hugeEntry = "COMMENT=" + "x".repeat(300 * 1024)
+        assertEquals(
+            "Lirik di blok comment besar",
+            extract(
+                flacWithBlocks(
+                    listOf(
+                        4 to buildVorbisCommentPayload(
+                            "enc",
+                            listOf(hugeEntry, "LYRICS=Lirik di blok comment besar")
+                        )
+                    )
+                )
+            )
+        )
+
+        // 5. FLAC ditempeli tag ID3 tanpa lirik di depan
+        val id3NoLyrics = ByteArrayOutputStream().apply {
+            val titleBytes = byteArrayOf(0x03) + "Judul".toByteArray(StandardCharsets.UTF_8)
+            write("ID3".toByteArray(StandardCharsets.US_ASCII))
+            write(byteArrayOf(0x03, 0x00, 0x00))
+            write(encodeSynchsafeInt(10 + titleBytes.size))
+            write("TIT2".toByteArray(StandardCharsets.US_ASCII))
+            write(encodeIntBE(titleBytes.size))
+            write(byteArrayOf(0x00, 0x00))
+            write(titleBytes)
+        }.toByteArray()
+        val flacPart = flacWithBlocks(
+            listOf(4 to buildVorbisCommentPayload("enc", listOf("LYRICS=Lirik FLAC di belakang ID3")))
+        )
+        assertEquals("Lirik FLAC di belakang ID3", extract(id3NoLyrics + flacPart))
+
+        // 6. Tanpa lirik tetap null
+        assertNull(
+            extract(flacWithBlocks(listOf(4 to buildVorbisCommentPayload("enc", listOf("TITLE=Tanpa lirik")))))
+        )
+
+        // 7. Sidecar .LRC kapital + nama beda kapital
+        val audio = File(tempDir, "Lagu Sidecar.flac").apply { writeBytes(byteArrayOf(0, 1, 2, 3)) }
+        File(tempDir, "lagu sidecar.LRC").apply {
+            writeText("[00:02.00] Lirik sidecar kapital", StandardCharsets.UTF_8)
+        }
+        assertEquals(
+            "[00:02.00] Lirik sidecar kapital",
+            BackupMediaMetadataHelper.extractAudioLyrics(
+                context = context,
+                localFile = audio,
+                mediaUri = null,
+                displayName = audio.name
+            )
+        )
+    }
+
+    @Test
     fun `InAppMusicPlayerView renders lyrics toggle and panel only when lyrics exist and toggles cleanly`() {
         val baseItem = BackupItemEntity(
             id = "music_item_1",
