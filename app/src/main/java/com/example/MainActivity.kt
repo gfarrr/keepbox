@@ -51,6 +51,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.media.BackgroundMusicState
 import com.example.media.MusicPlaybackService
 import com.example.ui.MainBackupViewModel
 import com.example.ui.components.LiquidGlassBackdrop
@@ -651,25 +653,47 @@ private fun AppBottomBarHost(
             miniPlayerAnimating = it
         }
     }
+    // Spring sengaja lebih lambat (~340ms terlihat) dari beta.9:
+    // stiffness 420/520 selesai ~150ms dan frame pertama komposisi
+    // (decode sampul + glass) memakan bagian yang terlihat, jadi
+    // mini player terasa pop satu frame di perangkat Far.
     LaunchedEffect(hasActiveMusicSession) {
         if (hasActiveMusicSession) {
             miniPlayerSlideOffset.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 190f)
             )
         } else {
             miniPlayerSlideOffset.animateTo(
                 targetValue = miniPlayerSlideDistancePx,
-                animationSpec = spring(dampingRatio = 0.92f, stiffness = 520f)
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 210f)
             )
         }
+    }
+    // Bedakan mini player muncul karena sesi baru (naik dari bawah,
+    // fade sangat pendek agar gerakan terlihat sejak awal) vs muncul
+    // lagi setelah player penuh ditutup (offset sudah 0, cukup fade
+    // beta.7). Keluar karena stop harus hidup selama spring turun
+    // (~340ms), sedangkan keluar karena player penuh dibuka tetap
+    // fade 200ms beta.7.
+    var wasMediaPreviewOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isMediaPreviewOpen) {
+        wasMediaPreviewOpen = isMediaPreviewOpen
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedVisibility(
             visible = hasActiveMusicSession && !isMediaPreviewOpen,
-            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 200))
+            enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = if (wasMediaPreviewOpen) 200 else 90
+                )
+            ),
+            exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = if (isMediaPreviewOpen) 200 else 360
+                )
+            )
         ) {
             Box(
                 modifier = Modifier.graphicsLayer {
@@ -703,6 +727,38 @@ private fun AppMiniPlayerHost(
     reduceEffects: Boolean = false
 ) {
     val musicState by viewModel.backgroundMusicState.collectAsStateWithLifecycle()
+    // Snapshot tampilan terakhir selama sesi aktif. Stop mengosongkan
+    // activeItem seketika; tanpa snapshot ini bar mengembalikan
+    // tampilan kosong dan animasi turun AnimatedVisibility berjalan
+    // di atas kotak kosong (mini player lenyap satu frame, beta.9).
+    // Snapshot hanya diperbarui saat isi tampilan berubah berarti,
+    // bukan tiap tick posisi, dan ikut terbuang bersama host setelah
+    // animasi keluar selesai (AnimatedVisibility melepas kontennya).
+    var retainedMusicState by remember { mutableStateOf<BackgroundMusicState?>(null) }
+    SideEffect {
+        val retained = retainedMusicState
+        val activeItem = musicState.activeItem
+        if (activeItem != null && (
+                retained == null ||
+                    retained.activeItem?.id != activeItem.id ||
+                    retained.previewState !== musicState.previewState ||
+                    retained.isPlaying != musicState.isPlaying ||
+                    retained.isPreparing != musicState.isPreparing ||
+                    retained.isBuffering != musicState.isBuffering ||
+                    retained.errorMessage != musicState.errorMessage ||
+                    retained.coverPalette !== musicState.coverPalette ||
+                    retained.queuePositionLabel != musicState.queuePositionLabel
+                )
+        ) {
+            retainedMusicState = musicState
+        }
+    }
+    val isExiting = musicState.activeItem == null
+    val displayMusicState = if (isExiting) {
+        retainedMusicState ?: musicState
+    } else {
+        musicState
+    }
     // Hangatkan cache parse lirik di latar selagi mini player tampil,
     // agar membuka player penuh tidak membayar parse regex di frame
     // pertama transisi sampul terbang.
@@ -715,15 +771,22 @@ private fun AppMiniPlayerHost(
             }
         }
     }
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Selama animasi turun tampilan hanya sisa beku: tidak
+            // boleh terbaca aksesibilitas sebagai kontrol aktif.
+            .then(if (isExiting) Modifier.clearAndSetSemantics { } else Modifier)
+    ) {
         LiquidMusicMiniPlayerBar(
-            musicState = musicState,
+            musicState = displayMusicState,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
-            onOpenPlayer = viewModel::reopenActiveMusicPlayer,
-            onTogglePlayPause = viewModel::toggleBackgroundMusicPlayPause,
-            onNextTrack = viewModel::skipToNextMusicTrack,
-            onStopPlayback = viewModel::stopBackgroundMusicPlayback,
+            // Kontrol mati selama animasi turun; sesi sudah berhenti.
+            onOpenPlayer = if (isExiting) ({}) else viewModel::reopenActiveMusicPlayer,
+            onTogglePlayPause = if (isExiting) ({}) else viewModel::toggleBackgroundMusicPlayPause,
+            onNextTrack = if (isExiting) ({}) else viewModel::skipToNextMusicTrack,
+            onStopPlayback = if (isExiting) ({}) else viewModel::stopBackgroundMusicPlayback,
             reduceEffects = reduceEffects
         )
         Spacer(modifier = Modifier.height(4.dp))
