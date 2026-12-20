@@ -23,6 +23,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -96,6 +98,7 @@ import com.example.ui.screens.OldFilesApprovalDialog
 import com.example.ui.screens.NotificationForwardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UpdateCheckHost
+import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.theme.TelegramAutoBackupTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -689,7 +692,11 @@ private fun AppBottomBarHost(
             visible = hasActiveMusicSession && !isMediaPreviewOpen,
             enter = fadeIn(
                 animationSpec = tween(
-                    durationMillis = if (wasMediaPreviewOpen) 200 else 90
+                    durationMillis = if (wasMediaPreviewOpen) 200 else 90,
+                    // Setelah player penuh ditutup, mini player menunggu
+                    // overlay hampir hilang dulu agar tidak terlihat dobel
+                    // menembus animasi keluar (ghosting di video Far).
+                    delayMillis = if (wasMediaPreviewOpen) 140 else 0
                 )
             ),
             exit = fadeOut(
@@ -1097,6 +1104,30 @@ private fun AppModalsHost(
     // fade-nya dipendekkan agar Beranda tidak lama tembus sebagai hantu;
     // sapuan karaoke tetap jalan, mode sampul tidak berubah.
     val musicShowLyrics by viewModel.musicShowLyrics.collectAsStateWithLifecycle()
+    // Backdrop pekat terpisah yang masuk jauh lebih cepat daripada isi
+    // player: halaman belakang dan mini player tertutup duluan, jadi
+    // selama fade isi player tidak ada judul/kontrol dobel yang tembus
+    // (ghosting buka-tutup di video Far). Sampul shared element tetap
+    // terbang di atasnya.
+    val glass = LocalLiquidGlassColors.current
+    AnimatedVisibility(
+        visible = audioPreview != null,
+        enter = fadeIn(animationSpec = tween(durationMillis = 90)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 240))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            glass.bgTop.copy(alpha = 1f),
+                            glass.bgBottom.copy(alpha = 1f)
+                        )
+                    )
+                )
+        )
+    }
     AnimatedVisibility(
         visible = audioPreview != null,
         enter = fadeIn(
@@ -1235,7 +1266,11 @@ private fun InAppMediaPreviewHost(
     InAppMediaPreviewDialog(
         state = activePreview,
         isFavorite = com.example.data.db.collectionItemKey(activePreview.item) in favoriteItemKeys,
-        onToggleFavorite = { viewModel.toggleFavoriteItem(activePreview.item) },
+        onToggleFavorite = if (touchEnabled) {
+            { viewModel.toggleFavoriteItem(activePreview.item) }
+        } else {
+            { }
+        },
         isCloudOnly = activePreview.item.let {
             it.id in missingLocalItemIds ||
                 it.sourceUri.startsWith("deleted_local://") ||
@@ -1255,23 +1290,26 @@ private fun InAppMediaPreviewHost(
         onMusicPreviousTrack = if (touchEnabled) viewModel::skipToPreviousMusicTrack else { },
         onMusicNextTrack = if (touchEnabled) viewModel::skipToNextMusicTrack else { },
         onMusicTogglePlayPause = if (touchEnabled) viewModel::toggleBackgroundMusicPlayPause else { },
-        onMusicToggleAutoAdvance = viewModel::toggleMusicAutoAdvance,
-        onMusicToggleShuffle = viewModel::toggleMusicShuffle,
+        onMusicToggleAutoAdvance = if (touchEnabled) viewModel::toggleMusicAutoAdvance else { },
+        onMusicToggleShuffle = if (touchEnabled) viewModel::toggleMusicShuffle else { },
         onMusicStopPlayback = if (touchEnabled) viewModel::stopBackgroundMusicPlayback else { },
-        onDownloadToDevice = viewModel::restoreItem,
-        onBackupItemNow = viewModel::backupSingleCollectionItem,
-        onOpenWithExternalApp = viewModel::openItemWithThirdPartyApp,
-        onOpenDetails = viewModel::openItemDetail,
-        onDeleteItem = viewModel::requestDeleteCollectionItem,
+        // Selama animasi keluar semua aksi mati, bukan cuma kontrol
+        // pemutar: tap nyasar tidak boleh mengunduh/menghapus/membuka
+        // rincian dari overlay yang sedang menutup.
+        onDownloadToDevice = if (touchEnabled) viewModel::restoreItem else { _ -> },
+        onBackupItemNow = if (touchEnabled) viewModel::backupSingleCollectionItem else { _ -> },
+        onOpenWithExternalApp = if (touchEnabled) viewModel::openItemWithThirdPartyApp else { _ -> },
+        onOpenDetails = if (touchEnabled) viewModel::openItemDetail else { _ -> },
+        onDeleteItem = if (touchEnabled) viewModel::requestDeleteCollectionItem else { _ -> },
         onSeekRequestToFraction = if (touchEnabled) viewModel::requestMediaPreviewSeek else { _ -> },
         onDismiss = if (touchEnabled) viewModel::closeInAppMediaPreview else { },
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
         audioOverlay = audioOverlay,
         showLyrics = musicShowLyrics,
-        onShowLyricsChange = viewModel::setMusicShowLyrics,
+        onShowLyricsChange = if (touchEnabled) viewModel::setMusicShowLyrics else { _ -> },
         showTranslation = musicShowTranslation,
-        onShowTranslationChange = viewModel::setMusicShowTranslation
+        onShowTranslationChange = if (touchEnabled) viewModel::setMusicShowTranslation else { _ -> }
     )
 }
 
