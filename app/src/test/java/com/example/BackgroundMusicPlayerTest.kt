@@ -396,17 +396,28 @@ class BackgroundMusicPlayerTest {
                 }
             }
 
+            // Tap lagu di Koleksi: musik jalan + mini player, TANPA
+            // membuka player penuh.
             viewModel.onCollectionItemPrimaryClick(track1)
             withTimeout(5_000L) {
                 while (true) {
                     shadowOf(Looper.getMainLooper()).idle()
-                    val modal = viewModel.inAppMediaPreview.value
-                    if (modal != null && modal.item.id == "vm_m1" && modal.mediaUri != null) break
+                    val music = viewModel.backgroundMusicState.value
+                    if (music.activeItem?.id == "vm_m1" &&
+                        music.previewState?.mediaUri != null
+                    ) break
                     delay(20L)
                 }
             }
+            assertNull(viewModel.inAppMediaPreview.value)
+            assertTrue(viewModel.backgroundMusicState.value.hasActiveSession)
             assertEquals(2, viewModel.backgroundMusicState.value.queue.size)
             assertTrue(viewModel.backgroundMusicState.value.hasNext)
+
+            // Tap lagu yang sedang aktif membuka player penuh.
+            viewModel.onCollectionItemPrimaryClick(track1)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("vm_m1", viewModel.inAppMediaPreview.value?.item?.id)
 
             // Menutup dialog hanya menutup UI modal; sesi musik tetap hidup!
             viewModel.closeInAppMediaPreview()
