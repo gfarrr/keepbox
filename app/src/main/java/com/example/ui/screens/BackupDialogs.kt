@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -383,7 +384,15 @@ fun InAppMediaPreviewDialog(
                         Modifier
                     }
                 )
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                // Dialog foto/video memakai decorFitsSystemWindows=false;
+                // di sebagian perangkat safeDrawing tidak membawa inset
+                // navigation bar sehingga bar aksi bawah tenggelam.
+                // Union eksplisit memastikan bar selalu di atas tombol sistem.
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing
+                        .union(WindowInsets.statusBars)
+                        .union(WindowInsets.navigationBars)
+                )
                 .padding(14.dp)
                 .testTag("in_app_media_preview_dialog")
         ) {
@@ -745,6 +754,10 @@ fun InAppMediaPreviewDialog(
             val dialogWindow = (view.parent as? DialogWindowProvider)?.window
             SideEffect {
                 dialogWindow?.let { window ->
+                    window.setLayout(
+                        android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                        android.view.WindowManager.LayoutParams.MATCH_PARENT
+                    )
                     WindowCompat.setDecorFitsSystemWindows(window, false)
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -951,6 +964,11 @@ fun InAppVideoPlayerWithControls(
     var exoBufferedMs by remember(itemId) { mutableLongStateOf(0L) }
     var isUserSeeking by remember(itemId) { mutableStateOf(false) }
     var seekSliderMs by remember(itemId) { mutableFloatStateOf(0f) }
+    // Target seek terakhir: ticker posisi tidak boleh menimpa posisi
+    // optimistis sebelum ExoPlayer mendarat, agar tap +/-10 detik
+    // beruntun terakumulasi, bukan hilang.
+    var lastSeekTargetMs by remember(itemId) { mutableLongStateOf(-1L) }
+    var lastSeekAtMs by remember(itemId) { mutableLongStateOf(0L) }
 
     val exoBufferedFraction = if (durationMs > 0L && mediaUri != null && !hasPlayerError && !isWaitingForSeekBuffer) {
         (exoBufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -1083,6 +1101,8 @@ fun InAppVideoPlayerWithControls(
     fun performVideoSeek(targetMsLong: Long) {
         val maxDur = if (durationMs > 0L) durationMs else (currentPosMs + 60_000L).coerceAtLeast(10_000L)
         val clampedMs = targetMsLong.coerceIn(0L, maxDur)
+        lastSeekTargetMs = clampedMs
+        lastSeekAtMs = android.os.SystemClock.elapsedRealtime()
         currentPosMs = clampedMs
         seekSliderMs = clampedMs.toFloat()
         val targetFraction = if (maxDur > 0L) (clampedMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f) else 0f
@@ -1697,7 +1717,13 @@ fun InAppMusicPlayerView(
                 if (resolvedDur > 0L && resolvedDur != durationMs) durationMs = resolvedDur
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val clampedPos = if (durationMs > 0L) pos.coerceAtMost(durationMs) else pos
-                if (clampedPos != currentPosMs) {
+                // Sama seperti pemutar video: selama seek baru mendarat,
+                // ticker tidak menimpa posisi optimistis agar tap +10/-10
+                // beruntun terakumulasi dari target terakhir.
+                val seekStillLanding = lastSeekTargetMs >= 0L &&
+                    android.os.SystemClock.elapsedRealtime() - lastSeekAtMs < 700L &&
+                    kotlin.math.abs(clampedPos - lastSeekTargetMs) > 1_500L
+                if (!seekStillLanding && clampedPos != currentPosMs) {
                     currentPosMs = clampedPos
                     seekSliderMs = clampedPos.toFloat()
                 }
@@ -2450,15 +2476,17 @@ fun LiquidMusicMiniPlayerBar(
         defaultBackdropBottomArgb = glass.bgBottom.toArgb()
     )
     val animatedMiniBg by animateColorAsState(
+        // Kepekatan permukaan mini player 85% (pilihan Far): cukup pekat
+        // agar tulisan di belakang tidak terbaca menembus, warna sampul
+        // dan kesan glass tetap terasa.
         targetValue = if (coverPalette.isFromCover) {
             lerp(
                 glass.dockSurface,
-                Color(resolvedMiniUi.panelTopArgb)
-                    .copy(alpha = if (glass.isDark) 0.68f else 0.80f),
+                Color(resolvedMiniUi.panelTopArgb).copy(alpha = 0.85f),
                 if (glass.isDark) 0.44f else 0.58f
-            )
+            ).copy(alpha = 0.85f)
         } else {
-            glass.dockSurface
+            glass.dockSurface.copy(alpha = 0.85f)
         },
         animationSpec = tween(durationMillis = 420),
         label = "mini_player_bg"
@@ -2491,6 +2519,9 @@ fun LiquidMusicMiniPlayerBar(
                 shadowElevation = 16.dp,
                 highlight = miniBorderColor,
                 highlightBottom = miniBorderColor.copy(alpha = miniBorderColor.alpha * 0.5f),
+                // Tanpa peluruhan alpha ke bawah: 85% merata seperti contoh
+                // yang dipilih Far.
+                bottomAlphaFactor = 1f,
                 reduceEffects = reduceEffects
             )
             .testTag("music_mini_player_container")
