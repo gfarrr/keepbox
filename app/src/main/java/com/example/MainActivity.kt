@@ -1287,29 +1287,29 @@ private fun InAppMediaPreviewHost(
         musicIsPreparing = musicUiControls?.isPreparing ?: false,
         musicDurationMs = musicUiControls?.durationMs ?: 0L,
         musicCoverPalette = musicUiControls?.coverPalette,
-        onMusicPreviousTrack = if (touchEnabled) viewModel::skipToPreviousMusicTrack else { },
-        onMusicNextTrack = if (touchEnabled) viewModel::skipToNextMusicTrack else { },
-        onMusicTogglePlayPause = if (touchEnabled) viewModel::toggleBackgroundMusicPlayPause else { },
-        onMusicToggleAutoAdvance = if (touchEnabled) viewModel::toggleMusicAutoAdvance else { },
-        onMusicToggleShuffle = if (touchEnabled) viewModel::toggleMusicShuffle else { },
-        onMusicStopPlayback = if (touchEnabled) viewModel::stopBackgroundMusicPlayback else { },
+        onMusicPreviousTrack = { if (touchEnabled) viewModel.skipToPreviousMusicTrack() },
+        onMusicNextTrack = { if (touchEnabled) viewModel.skipToNextMusicTrack() },
+        onMusicTogglePlayPause = { if (touchEnabled) viewModel.toggleBackgroundMusicPlayPause() },
+        onMusicToggleAutoAdvance = { if (touchEnabled) viewModel.toggleMusicAutoAdvance() },
+        onMusicToggleShuffle = { if (touchEnabled) viewModel.toggleMusicShuffle() },
+        onMusicStopPlayback = { if (touchEnabled) viewModel.stopBackgroundMusicPlayback() },
         // Selama animasi keluar semua aksi mati, bukan cuma kontrol
         // pemutar: tap nyasar tidak boleh mengunduh/menghapus/membuka
         // rincian dari overlay yang sedang menutup.
-        onDownloadToDevice = if (touchEnabled) viewModel::restoreItem else { _ -> },
-        onBackupItemNow = if (touchEnabled) viewModel::backupSingleCollectionItem else { _ -> },
-        onOpenWithExternalApp = if (touchEnabled) viewModel::openItemWithThirdPartyApp else { _ -> },
-        onOpenDetails = if (touchEnabled) viewModel::openItemDetail else { _ -> },
-        onDeleteItem = if (touchEnabled) viewModel::requestDeleteCollectionItem else { _ -> },
-        onSeekRequestToFraction = if (touchEnabled) viewModel::requestMediaPreviewSeek else { _ -> },
-        onDismiss = if (touchEnabled) viewModel::closeInAppMediaPreview else { },
+        onDownloadToDevice = { if (touchEnabled) viewModel.restoreItem(it) },
+        onBackupItemNow = { if (touchEnabled) viewModel.backupSingleCollectionItem(it) },
+        onOpenWithExternalApp = { if (touchEnabled) viewModel.openItemWithThirdPartyApp(it) },
+        onOpenDetails = { if (touchEnabled) viewModel.openItemDetail(it) },
+        onDeleteItem = { if (touchEnabled) viewModel.requestDeleteCollectionItem(it) },
+        onSeekRequestToFraction = { if (touchEnabled) viewModel.requestMediaPreviewSeek(it) },
+        onDismiss = { if (touchEnabled) viewModel.closeInAppMediaPreview() },
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
         audioOverlay = audioOverlay,
         showLyrics = musicShowLyrics,
-        onShowLyricsChange = if (touchEnabled) viewModel::setMusicShowLyrics else { _ -> },
+        onShowLyricsChange = { if (touchEnabled) viewModel.setMusicShowLyrics(it) },
         showTranslation = musicShowTranslation,
-        onShowTranslationChange = if (touchEnabled) viewModel::setMusicShowTranslation else { _ -> }
+        onShowTranslationChange = { if (touchEnabled) viewModel.setMusicShowTranslation(it) }
     )
 }
 
