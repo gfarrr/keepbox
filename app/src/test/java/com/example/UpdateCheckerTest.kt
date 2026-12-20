@@ -128,6 +128,18 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `jangan munculkan hari ini berakhir tengah malam lokal besok`() {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(2026, java.util.Calendar.DECEMBER, 20, 15, 30, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        val hideUntil = UpdateChecker.nextLocalMidnightMs(cal.timeInMillis)
+        val expected = java.util.Calendar.getInstance()
+        expected.set(2026, java.util.Calendar.DECEMBER, 21, 0, 0, 0)
+        expected.set(java.util.Calendar.MILLISECOND, 0)
+        assertEquals(expected.timeInMillis, hideUntil)
+    }
+
+    @Test
     fun `catatan rilis dibersihkan dari markdown mentah`() {
         val body = "### v1.4.1 (Build 158)\n\n- **Antrean Notifikasi:** terkuras `sendiri`.\n" +
             "- Lihat [rilis](https://example.invalid) untuk detail."
