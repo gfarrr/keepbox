@@ -2928,7 +2928,42 @@ private fun MusicLyricsPanel(
     val glass = LocalLiquidGlassColors.current
     // Warna aktif mengikuti aksen sampul lagu atau biru cyan terang (LiquidElectricCyan)
     val lyricCyan = panelAccentColor ?: if (glass.isDark) glass.accentCyan else LiquidElectricCyan
-    val lyricsListState = rememberLazyListState()
+    // Daftar lirik langsung dibuka di baris anchor aktif agar tidak ada
+    // animasi scroll meluncur bersaing dengan fade buka player. Sapuan
+    // karaoke/terjemahan tidak ditahan sama sekali.
+    val initialAnchorIndex = remember(itemId) {
+        if (!hasSyncedLyrics || lyricLines.isEmpty()) {
+            0
+        } else {
+            val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                .takeIf { it > 0L } ?: fallbackPosMs
+            val phase = resolveLyricPlaybackPhase(
+                lyricLines = lyricLines,
+                posMs = startPosMs,
+                durationMs = durationMs
+            )
+            when {
+                phase.instrumentalGap != null &&
+                    phase.gapInsertBeforeLineIndex in 0 until lyricLines.size ->
+                    (phase.gapInsertBeforeLineIndex - 1).coerceAtLeast(0)
+                phase.instrumentalGap != null ->
+                    (lyricLines.size - 1).coerceAtLeast(0)
+                phase.activeLineIndex >= 0 ->
+                    (phase.activeLineIndex - 1).coerceAtLeast(0)
+                else -> 0
+            }
+        }
+    }
+    val lyricsListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialAnchorIndex
+    )
+    // Auto-scroll animasi hanya untuk pergantian baris setelah panel
+    // settle; 300ms pertama (fade/morfosis) tidak ada scroll meluncur.
+    var lyricsAutoScrollReady by remember(itemId) { mutableStateOf(false) }
+    LaunchedEffect(itemId) {
+        kotlinx.coroutines.delay(300)
+        lyricsAutoScrollReady = true
+    }
     val isUserDraggingLyrics by lyricsListState.interactionSource.collectIsDraggedAsState()
     var isUserTouchingLyrics by remember(itemId) { mutableStateOf(false) }
     val isUserManuallyControlling = isUserTouchingLyrics || isUserDraggingLyrics
@@ -3040,8 +3075,9 @@ private fun MusicLyricsPanel(
     }
 
     // Hanya jalankan animateScrollToItem saat pergantian baris aktif/jeda instrumen & batalkan jika user menyentuh layar
-    LaunchedEffect(scrollAnchorIndex, hasSyncedLyrics) {
+    LaunchedEffect(scrollAnchorIndex, hasSyncedLyrics, lyricsAutoScrollReady) {
         if (!hasSyncedLyrics || scrollAnchorIndex < 0) return@LaunchedEffect
+        if (!lyricsAutoScrollReady) return@LaunchedEffect
         if (isUserManuallyControlling) return@LaunchedEffect
         if (lyricsListState.isScrollInProgress && isUserTouchingLyrics) return@LaunchedEffect
         coroutineScope {
