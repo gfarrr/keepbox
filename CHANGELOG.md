@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.9 (Build 184)
+
+- **Animasi Kembali Bersih:** Animasi mini player, buka-tutup pemutar penuh, dan toggle lirik dikembalikan ke perilaku beta.7 yang bersih tanpa tampilan dobel, dengan kemunculan mini player yang lebih halus saat lagu ditekan. Mengetuk area bawah saat lirik tertutup tidak lagi menggeser posisi lagu.
+- **Terjemahan Lirik Diingat:** Status terjemahan dan mode lirik tetap diingat selama sesi musik yang sama, jadi menutup dan membuka lagi pemutar atau berganti lagu tidak mengharuskan menekan tombol Terjemahkan ulang.
+
 ### v1.7.0-beta.8 (Build 183)
 
 - **Animasi Lebih Halus:** Mini player, buka-tutup pemutar penuh, dan toggle lirik kini bergerak sebagai permukaan utuh tanpa ukur-ulang tampilan tiap frame, judul lagu tidak lagi bertumpuk saat berganti, dan halaman di belakang pemutar berhenti digambar selama pemutar terbuka. Tata letak akhir dan cara kerja pemutaran tidak berubah.
