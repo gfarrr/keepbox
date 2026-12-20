@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.2-beta.1 (Build 195)
+
+- **Pratinjau Vidio Stabil:** Membuka vidio yang hanya ada di cloud tidak lagi membuat layar mantul naik-turun selama menunggu buffering. Tampilan kini menyesuaikan diri dengan tombol navigasi maupun gestur navigasi, bar aksi bawah selalu utuh di atas area sistem, dan halaman di belakang pratinjau tidak lagi tembus terlihat di tepi layar.
+- **Join Telegram:** Tombol baru Join Telegram di bagian bawah Pengaturan untuk bergabung ke kanal resmi Keepbox.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.7.1 (Build 194)
 
 - **Lirik Lebih Mudah Ditemukan:** Pembaca lirik kini mengenali lebih banyak varian nama tag dari berbagai sumber, termasuk sufiks bahasa, membaca lirik FLAC yang ditempeli tag ID3, tidak lagi melewati blok tag besar atau cover hi-res sebelum lirik, dan menerima file pendamping .LRC tanpa peka huruf kapital. Bila tersedia, lirik tersinkron didahulukan dari lirik polos.
