@@ -1093,10 +1093,18 @@ private fun AppModalsHost(
     }
     // Player penuh hanya dibuka dari mini player (atau lagu aktif),
     // saat state sudah panas: fade lembut, sampul terbang shared element.
+    // Mode lirik frame pertamanya lebih berat (panel lirik penuh), jadi
+    // fade-nya dipendekkan agar Beranda tidak lama tembus sebagai hantu;
+    // sapuan karaoke tetap jalan, mode sampul tidak berubah.
+    val musicShowLyrics by viewModel.musicShowLyrics.collectAsStateWithLifecycle()
     AnimatedVisibility(
         visible = audioPreview != null,
-        enter = fadeIn(animationSpec = tween(durationMillis = 220)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 280))
+        enter = fadeIn(
+            animationSpec = tween(durationMillis = if (musicShowLyrics) 140 else 220)
+        ),
+        exit = fadeOut(
+            animationSpec = tween(durationMillis = if (musicShowLyrics) 180 else 280)
+        )
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
