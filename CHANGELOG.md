@@ -1,5 +1,15 @@
 ## Catatan Rilis
 
+### v1.7.1 (Build 194)
+
+- **Lirik Lebih Mudah Ditemukan:** Pembaca lirik kini mengenali lebih banyak varian nama tag dari berbagai sumber, termasuk sufiks bahasa, membaca lirik FLAC yang ditempeli tag ID3, tidak lagi melewati blok tag besar atau cover hi-res sebelum lirik, dan menerima file pendamping .LRC tanpa peka huruf kapital. Bila tersedia, lirik tersinkron didahulukan dari lirik polos.
+- **Transisi Pemutar Lebih Bersih:** Membuka dan menutup pemutar penuh, termasuk dalam mode lirik, tidak lagi menampilkan halaman belakang, judul, kontrol, atau lirik secara dobel menembus animasi. Daftar lirik langsung tampil di baris aktif tanpa meluncur saat masuk, dan sapuan karaoke serta terjemahan tetap berjalan selama transisi.
+- **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun di pemutar musik dan video kini terakumulasi dengan benar, lagu tidak lagi berhenti sendiri saat seek mendekati ujung, dan sentuhan selama animasi menutup pemutar tidak lagi menekan tombol apa pun di belakangnya.
+- **Bar Aksi Foto dan Video Utuh:** Tombol Cadangkan/Unduh Asli, App Lain, rincian, dan hapus tidak lagi tenggelam atau terpotong di tepi bawah layar pada penampil foto dan pemutar video.
+- **Mini Player dan Navigasi Lebih Pekat:** Permukaan mini player dan navigasi bawah dibuat 85% pekat agar tulisan di belakangnya tidak terbaca menembus, dengan kesan kaca yang tetap terasa.
+- **Popup Pembaruan Lebih Sigap:** Pembaruan resmi diperiksa setiap aplikasi dibuka dan langsung ditawarkan, versi beta tidak pernah dimunculkan. Tombol Nanti menampilkan popup lagi pada pembukaan berikutnya, dan centang "Jangan munculkan hari ini" menyembunyikannya sampai besok.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.7.1-beta.6 (Build 193)
 
 - **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun di pemutar musik dan video kini terakumulasi dengan benar, lagu tidak lagi berhenti sendiri saat seek mendekati ujung, dan sentuhan selama animasi menutup pemutar tidak lagi menekan tombol apa pun di belakangnya.
