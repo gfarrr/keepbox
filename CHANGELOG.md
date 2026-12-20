@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.2-beta.3 (Build 197)
+
+- **Vidio Cloud Kembali Muter Progresif:** Memutar vidio yang hanya ada di cloud kembali langsung berjalan dari bagian yang sudah terunduh sambil unduhan berlanjut, tidak lagi tertahan buffering sampai unduhan selesai penuh. Persentase buffering kini mencerminkan progres unduhan sebenarnya. Layar pratinjau tetap diam tanpa mantul seperti beta.2, dan cara kerja backup otomatis serta latar belakang tidak berubah.
+
 ### v1.7.2-beta.2 (Build 196)
 
 - **Pratinjau Vidio Benar-Benar Diam:** Layar pratinjau foto dan vidio kini dibuka sebagai lapisan penuh di dalam aplikasi, bukan jendela terpisah yang di sebagian perangkat bergeser sendiri saat buffering vidio cloud dimulai. Posisi header, area vidio, kontrol, dan bar aksi tetap sama sejak frame pertama sampai vidio memutar, halaman di belakang tidak lagi tembus di tepi bawah, dan tampilan menyesuaikan tombol navigasi maupun gestur navigasi.
