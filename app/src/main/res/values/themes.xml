@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
+        <!-- Latar jendela gelap senada splash agar tidak ada kilat
+             abu-abu/putih saat splash berganti ke UI pertama. -->
+        <item name="android:windowBackground">@color/splash_background</item>
+    </style>
+
+    <!-- Tema awal MainActivity: sistem menggambar splash ini sebelum
+         proses app siap. MainActivity mengganti ke Theme.MyApplication
+         sebelum setContent, jadi splash hilang begitu frame pertama
+         siap, tanpa jeda buatan. -->
+    <style name="Theme.Splash" parent="Theme.MyApplication">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
 </resources>
