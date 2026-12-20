@@ -88,6 +88,7 @@ private val SnackbarShape24 = RoundedCornerShape(24.dp)
 @Composable
 fun LiquidGlassBackdrop(
     modifier: Modifier = Modifier,
+    drawBackground: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
@@ -122,6 +123,9 @@ fun LiquidGlassBackdrop(
                     )
                 }
                 onDrawBehind {
+                    // Saat overlay player penuh sudah menetap, backdrop
+                    // tertutup total: lewati gambar gradien/orb-nya.
+                    if (!drawBackground) return@onDrawBehind
                     drawRect(brush = bgBrush)
                     if (cyanOrbBrush != null) {
                         drawCircle(
@@ -163,7 +167,8 @@ fun Modifier.frostedGlassSurface(
     highlight: Color? = null,
     highlightBottom: Color? = null,
     bottomAlphaFactor: Float = 0.86f,
-    borderWidth: Dp = 1.dp
+    borderWidth: Dp = 1.dp,
+    reduceEffects: Boolean = false
 ): Modifier {
     val glass = LocalLiquidGlassColors.current
     val lowEndMode = LocalLowEndRenderMode.current
@@ -190,7 +195,7 @@ fun Modifier.frostedGlassSurface(
             )
         )
     }
-    if (lowEndMode) {
+    if (lowEndMode || reduceEffects) {
         return this
             .clip(shape)
             .background(color = tint, shape = shape)
@@ -405,6 +410,7 @@ fun LiquidGlassCard(
     isDialog: Boolean = false,
     contentPadding: Dp = 16.dp,
     accentGlow: Color? = null,
+    reduceEffects: Boolean = false,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -434,7 +440,8 @@ fun LiquidGlassCard(
         highlightBottom = bottomHighlight,
         // Dialog menjaga tint bawahnya agar teks padat tetap terbaca;
         // kartu biasa melarut lebih tembus ke backdrop.
-        bottomAlphaFactor = if (isDialog) 0.96f else 0.86f
+        bottomAlphaFactor = if (isDialog) 0.96f else 0.86f,
+        reduceEffects = reduceEffects
     )
 
     val clickMod = when {
@@ -901,7 +908,8 @@ fun LiquidGlassBottomBar(
     items: List<LiquidNavItem>,
     selectedRoute: String,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    reduceEffects: Boolean = false
 ) {
     val glass = LocalLiquidGlassColors.current
     val barSurfaceModifier = Modifier
@@ -909,7 +917,8 @@ fun LiquidGlassBottomBar(
         .frostedGlassSurface(
             shape = BottomBarShape32,
             tint = glass.dockSurface,
-            shadowElevation = 16.dp
+            shadowElevation = 16.dp,
+            reduceEffects = reduceEffects
         )
         .padding(horizontal = 6.dp, vertical = 6.dp)
 
