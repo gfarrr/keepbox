@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.11 (Build 186)
+
+- **Splash Screen:** Membuka Keepbox kini menampilkan logo K sunset dan nama Keepbox di latar gelap selama app dimuat, menggantikan layar abu-abu polos. Splash hilang begitu tampilan pertama siap, tanpa menambah waktu tunggu.
+
 ### v1.7.0-beta.10 (Build 185)
 
 - **Animasi Mini Player Terlihat:** Mini player kini meluncur naik dan turun dengan gerakan yang benar-benar terlihat saat lagu ditekan dan saat pemutaran dihentikan, tidak lagi muncul dan hilang seketika. Animasi buka-tutup pemutar penuh dan cara kerja pemutaran tidak berubah.
