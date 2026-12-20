@@ -582,6 +582,7 @@ fun InAppMediaPreviewDialog(
                         state.isVideo -> {
                             InAppVideoPlayerWithControls(
                                 state = state,
+                                liveTransferProgress = liveTransferProgress,
                                 onSeekRequestToFraction = onSeekRequestToFraction
                             )
                         }
@@ -982,6 +983,7 @@ fun BufferedSeekBarWithGrayShadow(
 @Composable
 fun InAppVideoPlayerWithControls(
     state: InAppMediaPreviewState,
+    liveTransferProgress: ActiveTransferProgress? = null,
     initialDurationMs: Long = 0L,
     initialHasPlaybackStarted: Boolean = state.isCompleted,
     onSeekRequestToFraction: (Float) -> Unit = {}
@@ -1034,12 +1036,27 @@ fun InAppVideoPlayerWithControls(
     } else {
         0f
     }
+    // Persen yang ditampilkan harus mencerminkan unduhan nyata:
+    // fraksi terkalibrasi bisa tertahan 0 selama SeekMap belum
+    // terbaca, padahal byte unduhan sudah jauh (notifikasi 90%,
+    // pemutar menulis Buffering 0% di beta.2).
+    val transferFraction = liveTransferProgress
+        ?.takeIf { it.itemId == itemId && it.totalBytes > 0L }
+        ?.let { (it.transferredBytes.toFloat() / it.totalBytes.toFloat()).coerceIn(0f, 1f) }
+        ?: 0f
+    val contiguousByteFraction = if (state.item.sizeBytes > 0L) {
+        (state.bufferedBytes.toFloat() / state.item.sizeBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val effectiveBufferedFraction = when {
         state.isCompleted -> 1f
         else -> maxOf(
             state.bufferedFraction.coerceIn(0f, 1f),
             exoBufferedFraction,
-            activePlayFloorFraction
+            activePlayFloorFraction,
+            transferFraction,
+            contiguousByteFraction
         )
     }
 
@@ -1133,6 +1150,12 @@ fun InAppVideoPlayerWithControls(
         }
     }
 
+    val latestBufferedBytes by rememberUpdatedState(state.bufferedBytes)
+    val latestTransferBytes by rememberUpdatedState(
+        liveTransferProgress?.takeIf { it.itemId == itemId }?.transferredBytes ?: 0L
+    )
+    val latestIsCompleted by rememberUpdatedState(state.isCompleted)
+    var stallRetryDone by remember(itemId) { mutableStateOf(false) }
     LaunchedEffect(itemId, mediaUri) {
         if (mediaUri != null && boundUri != mediaUri) {
             boundUri = mediaUri
@@ -1142,6 +1165,37 @@ fun InAppVideoPlayerWithControls(
             exoPlayer.setMediaItem(MediaItem.fromUri(mediaUri))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
+        }
+        if (mediaUri != null) {
+            // Watchdog anti-macet progresif (regresi beta.2): frame
+            // pertama tampil dan durasi terbaca, tetapi pemutar
+            // tertahan Buffering di posisi 0 padahal byte unduhan
+            // sudah jauh, dan baru jalan setelah unduhan penuh.
+            // Loader yang tertahan membaca sumber progresif
+            // dibatalkan dengan prepare ulang sekali; sesudah itu
+            // bagian yang sudah terunduh langsung diputar sambil
+            // unduhan lanjut. Sekali saja agar tidak berputar.
+            while (!stallRetryDone && !latestIsCompleted) {
+                delay(6_000L)
+                if (latestIsCompleted ||
+                    exoPlayer.playbackState == Player.STATE_READY ||
+                    exoPlayer.currentPosition > 0L
+                ) {
+                    break
+                }
+                val downloadedNow = maxOf(latestBufferedBytes, latestTransferBytes)
+                if (exoPlayer.playWhenReady &&
+                    exoPlayer.playbackState == Player.STATE_BUFFERING &&
+                    exoPlayer.currentPosition == 0L &&
+                    downloadedNow > 256L * 1024L
+                ) {
+                    stallRetryDone = true
+                    hasPlayerError = false
+                    exoPlayer.setMediaItem(MediaItem.fromUri(mediaUri))
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                }
+            }
         }
     }
 
@@ -1227,26 +1281,37 @@ fun InAppVideoPlayerWithControls(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            // PlayerView dipasang sejak frame pertama, sebelum
-            // mediaUri tiba: menyisipkan surface di tengah buffering
-            // tidak boleh mengubah layout/jendela. Kartu buffering
-            // menutupinya sampai frame pertama siap.
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("in_app_video_player"),
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        player = exoPlayer
+            // PlayerView dipasang hanya setelah mediaUri siap,
+            // sama seperti sebelum beta.2: memasang surface sebelum
+            // sumber progresif terikat membuat pemutar tertahan
+            // Buffering dan baru jalan setelah unduhan penuh.
+            // Placeholder berukuran sama persis di dalam viewport
+            // berbobot tetap, jadi geometri overlay tidak berubah
+            // saat PlayerView masuk (tidak mantul).
+            if (mediaUri != null) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("in_app_video_player"),
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            player = exoPlayer
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
+                        }
                     }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
-                }
-            )
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("in_app_video_player")
+                )
+            }
 
             if (showBuffering && !hasPlayerError) {
                 if (!hasPlaybackStarted) {
