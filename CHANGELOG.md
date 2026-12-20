@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.1-beta.2 (Build 189)
+
+- **Lirik Lebih Mudah Ditemukan:** Pembaca lirik kini mengenali lebih banyak varian nama tag dari berbagai sumber, termasuk sufiks bahasa, membaca lirik FLAC yang ditempeli tag ID3, tidak lagi melewati blok tag besar atau cover hi-res sebelum lirik, dan menerima file pendamping .LRC tanpa peka huruf kapital. Bila tersedia, lirik tersinkron didahulukan dari lirik polos.
+
 ### v1.7.1-beta.1 (Build 188)
 
 - **Transisi Lirik Lebih Bersih:** Membuka dan menutup pemutar penuh dalam mode lirik kini memudar lebih cepat dan daftar lirik langsung tampil di baris aktif, tanpa lirik tembus melayang di atas halaman belakang dan tanpa daftar meluncur saat masuk. Sapuan karaoke dan terjemahan tetap berjalan selama transisi, mode sampul tidak berubah.
