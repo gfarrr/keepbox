@@ -1112,7 +1112,10 @@ fun InAppVideoPlayerWithControls(
                 if (dur > 0L && dur != durationMs) durationMs = dur
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val clampedPos = if (durationMs > 0L) pos.coerceAtMost(durationMs) else pos
-                if (clampedPos != currentPosMs) {
+                val seekStillLanding = lastSeekTargetMs >= 0L &&
+                    android.os.SystemClock.elapsedRealtime() - lastSeekAtMs < 700L &&
+                    kotlin.math.abs(clampedPos - lastSeekTargetMs) > 1_500L
+                if (!seekStillLanding && clampedPos != currentPosMs) {
                     currentPosMs = clampedPos
                     seekSliderMs = clampedPos.toFloat()
                 }
@@ -1514,6 +1517,11 @@ fun InAppMusicPlayerView(
     var exoBufferedMs by remember(itemId) { mutableLongStateOf(0L) }
     var isUserSeeking by remember(itemId) { mutableStateOf(false) }
     var seekSliderMs by remember(itemId) { mutableFloatStateOf(currentPosMs.toFloat()) }
+    // Target seek terakhir: ticker posisi tidak boleh menimpa posisi
+    // optimistis sebelum ExoPlayer mendarat, agar tap +/-10 detik
+    // beruntun terakumulasi, bukan hilang.
+    var lastSeekTargetMs by remember(itemId) { mutableLongStateOf(-1L) }
+    var lastSeekAtMs by remember(itemId) { mutableLongStateOf(0L) }
     var playerErrorNote by remember(itemId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(itemId, state.audioDurationMs, initialDurationMs) {
@@ -1564,7 +1572,13 @@ fun InAppMusicPlayerView(
 
     fun performMusicSeek(targetMsLong: Long) {
         val maxDur = if (durationMs > 0L) durationMs else (currentPosMs + 60_000L).coerceAtLeast(10_000L)
-        val clampedMs = targetMsLong.coerceIn(0L, maxDur)
+        // Jangan seek persis ke durasi: ExoPlayer langsung STATE_ENDED
+        // dan lagu terasa berhenti sendiri saat +10 ditekan beruntun
+        // sampai ujung. Beri napas setengah detik.
+        val seekCeiling = if (durationMs > 1_000L) maxDur - 500L else maxDur
+        val clampedMs = targetMsLong.coerceIn(0L, seekCeiling)
+        lastSeekTargetMs = clampedMs
+        lastSeekAtMs = android.os.SystemClock.elapsedRealtime()
         currentPosMs = clampedMs
         seekSliderMs = clampedMs.toFloat()
         val targetFraction = if (maxDur > 0L) (clampedMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f) else 0f
