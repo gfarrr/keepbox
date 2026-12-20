@@ -954,6 +954,19 @@ object BackupMediaMetadataHelper {
             val txt = File(parent, "$stem.txt")
             if (txt.exists() && txt.isFile && txt.length() in 1L..MAX_LYRICS_PAYLOAD_BYTES) return txt
         }
+        // Fallback case-insensitive: sumber lirik beragam, ekstensi .LRC dan
+        // perbedaan kapital nama file tetap dikenali. .lrc didahulukan dari .txt.
+        val siblings = runCatching { parent.listFiles() }.getOrNull() ?: return null
+        for (ext in listOf("lrc", "txt")) {
+            for (stem in candidateStems) {
+                val match = siblings.firstOrNull { f ->
+                    f.isFile && f.length() in 1L..MAX_LYRICS_PAYLOAD_BYTES &&
+                        f.extension.equals(ext, ignoreCase = true) &&
+                        f.nameWithoutExtension.equals(stem, ignoreCase = true)
+                }
+                if (match != null) return match
+            }
+        }
         return null
     }
 
@@ -981,7 +994,9 @@ object BackupMediaMetadataHelper {
 
         return when {
             magic[0] == 'I'.code.toByte() && magic[1] == 'D'.code.toByte() && magic[2] == '3'.code.toByte() ->
-                parseId3v2Lyrics(input)
+                // FLAC nonstandar kadang ditempeli tag ID3v2 di depan: bila ID3
+                // tidak punya lirik, lanjut cari header fLaC dan baca Vorbis-nya.
+                parseId3v2Lyrics(input) ?: scanForFlacVorbisLyrics(input)
             magic[0] == 'f'.code.toByte() && magic[1] == 'L'.code.toByte() &&
                 magic[2] == 'a'.code.toByte() && magic[3] == 'C'.code.toByte() ->
                 parseFlacVorbisLyrics(input)
@@ -1234,30 +1249,113 @@ object BackupMediaMetadataHelper {
         val sig = ByteArray(4)
         if (!readExact(input, sig)) return null
         if (String(sig, StandardCharsets.US_ASCII) != "fLaC") return null
+        return parseFlacMetadataBlocks(input)
+    }
 
+    // Blok non-comment (PICTURE/PADDING besar) dilewati dengan skip tanpa
+    // dimuat ke RAM dan tanpa menghabiskan jatah pindaian, jadi comment yang
+    // letaknya setelah cover hi-res tetap tercapai. Blok comment dibaca
+    // streaming per entri dengan batas per nilai lirik.
+    private fun parseFlacMetadataBlocks(input: InputStream): String? {
         val blockHdr = ByteArray(4)
-        var scanned = 0
-        while (scanned < MAX_METADATA_SCAN_BYTES) {
+        var blocks = 0
+        while (blocks < 64) {
             if (!readExact(input, blockHdr)) break
+            blocks++
             val isLast = (blockHdr[0].toInt() and 0x80) != 0
             val blockType = blockHdr[0].toInt() and 0x7F
             val len = ((blockHdr[1].toInt() and 0xFF) shl 16) or
                 ((blockHdr[2].toInt() and 0xFF) shl 8) or
                 (blockHdr[3].toInt() and 0xFF)
             if (len < 0) break
-            scanned += 4 + len
 
-            if (blockType == 4 && len in 8..MAX_LYRICS_PAYLOAD_BYTES) {
-                val buf = ByteArray(len)
-                if (readExact(input, buf)) {
-                    parseVorbisCommentBlock(buf, offset = 0)?.let { return it }
-                }
+            if (blockType == 4 && len >= 8) {
+                parseVorbisCommentStream(input, len)?.let { return it }
             } else {
                 skipFully(input, len.toLong())
             }
             if (isLast) break
         }
         return null
+    }
+
+    // Cari header fLaC setelah tag ID3 (maks jatah pindaian metadata).
+    // Kandidat hanya diterima bila blok pertamanya STREAMINFO 34 byte,
+    // agar urutan byte "fLaC" acak di data audio tidak salah dikenali.
+    private fun scanForFlacVorbisLyrics(input: BufferedInputStream): String? {
+        val target = byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte())
+        var matched = 0
+        var scanned = 0
+        while (scanned < MAX_METADATA_SCAN_BYTES) {
+            val b = input.read()
+            if (b < 0) return null
+            scanned++
+            matched = if (b.toByte() == target[matched]) matched + 1 else if (b.toByte() == target[0]) 1 else 0
+            if (matched == target.size) {
+                input.mark(8)
+                val hdr = ByteArray(4)
+                val plausible = readExact(input, hdr) &&
+                    (hdr[0].toInt() and 0x7F) == 0 &&
+                    (((hdr[1].toInt() and 0xFF) shl 16) or ((hdr[2].toInt() and 0xFF) shl 8) or
+                        (hdr[3].toInt() and 0xFF)) == 34
+                input.reset()
+                if (plausible) return parseFlacMetadataBlocks(input)
+                matched = 0
+            }
+        }
+        return null
+    }
+
+    // Baca blok Vorbis Comment secara streaming: entri non-lirik atau yang
+    // melebihi batas nilai dilewati dengan skip, tidak dimuat ke RAM.
+    private fun parseVorbisCommentStream(input: InputStream, blockLen: Int): String? {
+        var remaining = blockLen
+        fun readLeInt(): Int? {
+            if (remaining < 4) return null
+            val buf = ByteArray(4)
+            if (!readExact(input, buf)) return null
+            remaining -= 4
+            return readIntLE(buf, 0)
+        }
+        fun skip(n: Int): Boolean {
+            if (n < 0 || n > remaining) return false
+            if (n > 0) skipFully(input, n.toLong())
+            remaining -= n
+            return true
+        }
+
+        fun bail(): String? {
+            if (remaining > 0) runCatching { skipFully(input, remaining.toLong()) }
+            return null
+        }
+        val vendorLen = readLeInt() ?: return bail()
+        if (!skip(vendorLen)) return bail()
+        val listLen = readLeInt() ?: return bail()
+        if (listLen < 0) return bail()
+
+        val candidates = ArrayList<Pair<String, String>>()
+        for (i in 0 until listLen.coerceAtMost(4096)) {
+            val itemLen = readLeInt() ?: break
+            if (itemLen < 0 || itemLen > remaining) break
+            if (itemLen <= MAX_LYRICS_PAYLOAD_BYTES + 1024) {
+                val buf = ByteArray(itemLen)
+                if (!readExact(input, buf)) break
+                remaining -= itemLen
+                val entry = String(buf, StandardCharsets.UTF_8)
+                val eqIdx = entry.indexOf('=')
+                if (eqIdx > 0) {
+                    val key = entry.substring(0, eqIdx).trim().uppercase()
+                    val value = entry.substring(eqIdx + 1).trim()
+                    if (value.isNotBlank() && isVorbisLyricsKey(key)) {
+                        candidates.add(key to value)
+                    }
+                }
+            } else {
+                if (!skip(itemLen)) break
+            }
+        }
+        if (remaining > 0) skipFully(input, remaining.toLong())
+        return selectVorbisLyricsCandidate(candidates)
     }
 
     private fun parseOggVorbisLyrics(input: InputStream): String? {
@@ -1306,27 +1404,51 @@ object BackupMediaMetadataHelper {
         pos += vendorLen
         val listLen = readIntLE(data, pos)
         pos += 4
-        var syncedFallback: String? = null
-        for (i in 0 until listLen.coerceIn(0, 512)) {
+        val candidates = ArrayList<Pair<String, String>>()
+        for (i in 0 until listLen.coerceIn(0, 4096)) {
             if (pos + 4 > data.size) break
             val itemLen = readIntLE(data, pos)
             pos += 4
             if (itemLen < 0 || pos + itemLen > data.size) break
-            val entry = String(data, pos, itemLen, StandardCharsets.UTF_8)
-            pos += itemLen
-            val eqIdx = entry.indexOf('=')
-            if (eqIdx > 0) {
-                val key = entry.substring(0, eqIdx).trim().uppercase()
-                val value = entry.substring(eqIdx + 1).trim()
-                if (value.isNotBlank()) {
-                    when (key) {
-                        "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS" -> return value
-                        "SYNCEDLYRICS" -> if (syncedFallback == null) syncedFallback = value
+            if (itemLen <= MAX_LYRICS_PAYLOAD_BYTES + 1024) {
+                val entry = String(data, pos, itemLen, StandardCharsets.UTF_8)
+                val eqIdx = entry.indexOf('=')
+                if (eqIdx > 0) {
+                    val key = entry.substring(0, eqIdx).trim().uppercase()
+                    val value = entry.substring(eqIdx + 1).trim()
+                    if (value.isNotBlank() && isVorbisLyricsKey(key)) {
+                        candidates.add(key to value)
                     }
                 }
             }
+            pos += itemLen
         }
-        return syncedFallback
+        return selectVorbisLyricsCandidate(candidates)
+    }
+
+    // Nama kunci lirik dari berbagai sumber/tagger: LYRICS (termasuk sufiks
+    // bahasa LYRICS:eng), LYRIC, UNSYNCEDLYRICS, USLT, SYNCEDLYRICS, SYLT.
+    private fun isVorbisLyricsKey(key: String): Boolean =
+        key == "LYRIC" || key == "USLT" || key == "SYLT" ||
+            key == "UNSYNCEDLYRICS" || key == "UNSYNCED LYRICS" ||
+            key == "SYNCEDLYRICS" || key == "LYRICS" || key.startsWith("LYRICS:")
+
+    private fun isSyncedVorbisLyricsKey(key: String): Boolean =
+        key == "SYNCEDLYRICS" || key == "SYLT"
+
+    // Utamakan isi yang terlihat tersinkron (punya timestamp LRC), lalu kunci
+    // sinkron, terakhir lirik polos pertama. Nilai biner (mengandung NUL)
+    // dilewati agar SYLT biner tidak tampil sebagai teks rusak.
+    private fun selectVorbisLyricsCandidate(candidates: List<Pair<String, String>>): String? {
+        val usable = candidates.filter { (_, value) -> !value.contains('\u0000') }
+        if (usable.isEmpty()) return null
+        usable.firstOrNull { (key, value) ->
+            isSyncedVorbisLyricsKey(key) && LRC_TIMESTAMP_REGEX.containsMatchIn(value)
+        }?.let { return it.second }
+        usable.firstOrNull { (_, value) -> LRC_TIMESTAMP_REGEX.containsMatchIn(value) }
+            ?.let { return it.second }
+        usable.firstOrNull { (key, _) -> isSyncedVorbisLyricsKey(key) }?.let { return it.second }
+        return usable.first().second
     }
 
     // =========================================================================
