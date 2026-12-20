@@ -1,5 +1,26 @@
 ## Catatan Rilis
 
+### v1.7.0 (Build 187)
+
+**Tampilan Liquid Glass**
+
+- **Frosted Glass di Seluruh Aplikasi:** Kartu, chip, menu, dialog, panel Pengaturan, kontrol pemutar, mini player, dan navigasi bawah kini memakai material kaca buram yang sama, tembus pandang dengan highlight tepi dan bayangan lembut. Tata letak, urutan menu, dan fungsi tidak berubah, dan efeknya dibuat tanpa blur realtime agar tetap ringan di perangkat Android lama.
+- **Bar Bawah Melayang:** Mini player dan navigasi bawah berbentuk pill kaca melayang dengan sudut membulat besar, dan konten halaman berjalan di belakangnya. Item terakhir tetap dapat dijangkau dengan menggulir sampai bawah.
+- **Splash Screen:** Membuka Keepbox kini menampilkan logo K sunset dan nama Keepbox di latar gelap selama app dimuat, menggantikan layar abu-abu polos, tanpa menambah waktu tunggu.
+
+**Pemutar Musik**
+
+- **Tap Lagu Cukup Mini Player:** Mengetuk lagu di Koleksi langsung memutar musik dan menampilkan mini player meluncur naik dari bawah, tanpa masuk ke pemutar penuh. Pemutar penuh dibuka dengan mengetuk mini player atau lagu yang sedang aktif. Menu "Putar Musik" berperilaku sama, khusus file musik; foto dan vidio tidak berubah.
+- **Mini Player Lebih Rapi dan Hidup:** Bilah progres pindah ke bagian bawah di dalam pill, sampul lagu lebih besar hampir setinggi pill, judul dan nama artis tetap jelas terbaca, dan mini player meluncur naik-turun dengan gerakan yang benar-benar terlihat saat lagu dimulai dan dihentikan.
+- **Sampul Terbang:** Membuka pemutar penuh membesarkan sampul lagu terbang dari mini player, dan menutupnya mengecilkan sampul kembali mendarat di mini player, dengan latar yang digelapkan rapi tanpa tampilan dobel.
+- **Toggle Lirik Beranimasi:** Beralih antara sampul besar dan panel lirik bermorfosis halus tanpa lompatan tampilan, dan mengetuk area bawah saat lirik tertutup tidak lagi menggeser posisi lagu.
+- **Mode Lirik dan Terjemahan Diingat:** Status mode lirik dan terjemahan tetap diingat selama sesi musik yang sama, jadi menutup dan membuka lagi pemutar atau berganti lagu tidak mengharuskan menekan tombol Terjemahkan ulang.
+
+**Perbaikan**
+
+- **Status Folder SAF Lebih Jujur:** Provider dokumen yang sesaat tidak menjawab tidak lagi dilaporkan sebagai izin hilang. Izin folder pantauan diperiksa langsung ke Android, folder yang izinnya benar-benar hilang ditandai di Pengaturan dengan aksi Pilih Ulang, dan catatan diagnostik yang sama tidak lagi berulang menenggelamkan kegagalan lain.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.7.0-beta.11 (Build 186)
 
 - **Splash Screen:** Membuka Keepbox kini menampilkan logo K sunset dan nama Keepbox di latar gelap selama app dimuat, menggantikan layar abu-abu polos. Splash hilang begitu tampilan pertama siap, tanpa menambah waktu tunggu.
