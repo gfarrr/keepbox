@@ -1,14 +1,20 @@
 ## Catatan Rilis
 
+### v1.7.1-beta.6 (Build 193)
+
+- **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun di pemutar musik dan video kini terakumulasi dengan benar, lagu tidak lagi berhenti sendiri saat seek mendekati ujung, dan sentuhan selama animasi menutup pemutar tidak lagi menekan tombol apa pun di belakangnya.
+- **Bar Aksi Foto dan Video Utuh:** Tombol Cadangkan/Unduh Asli, App Lain, rincian, dan hapus tidak lagi tenggelam atau terpotong di tepi bawah layar pada penampil foto dan pemutar video.
+- **Transisi Pemutar Lebih Bersih:** Membuka dan menutup pemutar penuh tidak lagi menampilkan halaman belakang, judul, dan kontrol secara dobel menembus animasi.
+- **Mini Player dan Navigasi Lebih Pekat:** Permukaan mini player dan navigasi bawah dibuat 85% pekat agar tulisan di belakangnya tidak terbaca menembus, dengan kesan kaca yang tetap terasa.
+- **Popup Pembaruan Lebih Sigap:** Pembaruan resmi diperiksa setiap aplikasi dibuka dan langsung ditawarkan, versi beta tidak pernah dimunculkan. Tombol Nanti menampilkan popup lagi pada pembukaan berikutnya, dan centang "Jangan munculkan hari ini" menyembunyikannya sampai besok.
+
 ### v1.7.1-beta.5 (Build 192)
 
 - **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun kini terakumulasi dengan benar dan tidak lagi membuat lagu berhenti sendiri di ujung, dan sentuhan nyasar selama animasi menutup pemutar tidak lagi menekan tombol Hentikan atau seek. Buka-tutup pemutar dan animasi tidak berubah.
-- **Perbaikan Build:** Konfigurasi build dibuat sepenuhnya serial dan deterministik untuk mengatasi kegagalan acak pemrosesan anotasi di CI. Tidak ada perubahan fungsi aplikasi.
 
 ### v1.7.1-beta.4 (Build 191)
 
 - **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun kini terakumulasi dengan benar dan tidak lagi membuat lagu berhenti sendiri di ujung, dan sentuhan nyasar selama animasi menutup pemutar tidak lagi menekan tombol Hentikan atau seek. Buka-tutup pemutar dan animasi tidak berubah.
-- **Perbaikan Build:** Konfigurasi build dibuat deterministik untuk mengatasi kegagalan acak pemrosesan anotasi di CI. Tidak ada perubahan fungsi aplikasi.
 
 ### v1.7.1-beta.3 (Build 190)
 
