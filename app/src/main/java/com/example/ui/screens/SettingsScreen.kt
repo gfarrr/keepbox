@@ -1910,6 +1910,21 @@ private fun SettingsDonationFooter() {
             testTag = "btn_donation",
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        LiquidGlassButton(
+            text = com.example.ui.tr("Join Telegram", "Join Telegram"),
+            icon = Icons.AutoMirrored.Filled.Send,
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/keepbox_official"))
+                    )
+                }
+            },
+            isPrimary = false,
+            testTag = "btn_join_telegram",
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
+        )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = "© 2026 gfar",
