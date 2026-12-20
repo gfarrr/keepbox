@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 /** Info rilis stabil yang lebih baru, siap ditampilkan sebagai popup. */
@@ -42,22 +43,23 @@ private val Context.updateCheckDataStore by preferencesDataStore(name = "gfar_up
  *   tanpa mengganggu backup latar belakang. Kelas ini tidak menyentuh
  *   jalur backup/worker/service sama sekali; hanya dipanggil dari UI
  *   saat aplikasi dibuka.
- * - Jaringan dibatasi: cek sukses berikutnya paling cepat 24 jam lagi,
- *   percobaan gagal 1 jam lagi, kena rate limit mengikuti Retry-After.
- *   Batas API GitHub tanpa token adalah 60 request/jam per IP, jadi
- *   pola ini jauh di bawah batas.
- * - Versi yang ditutup lewat "Nanti" diingat dan tidak ditawarkan lagi;
- *   versi yang lebih baru dari itu tetap ditawarkan. Tombol "Unduh"
- *   hanya menunda tawaran 24 jam (kalau unduhan batal, masih diingatkan).
+ * - Dicek setiap aplikasi dibuka (keputusan Far 2026-12-20): rilis
+ *   resmi baru langsung ditawarkan, tidak menunggu jatah harian.
+ *   Hanya kegagalan jaringan yang diberi jeda 1 jam dan rate limit
+ *   mengikuti Retry-After; selama jeda itu popup dijawab dari cache.
+ * - "Nanti" hanya menutup popup sesi ini; buka aplikasi lagi popup
+ *   muncul lagi. Centang "Jangan munculkan hari ini" menyembunyikan
+ *   popup sampai besok. Tombol "Unduh" menunda tawaran 24 jam (kalau
+ *   unduhan batal, masih diingatkan).
  */
 object UpdateChecker {
 
     private const val OWNER = "gfarrr"
-    private const val REPO = "telegram-beckup"
+    private const val REPO = "keepbox"
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
 
-    private const val SUCCESS_THROTTLE_MS = 24L * 60 * 60 * 1000
+    private const val MAX_BACKOFF_MS = 24L * 60 * 60 * 1000
     private const val FAILURE_THROTTLE_MS = 60L * 60 * 1000
     private const val DOWNLOAD_SNOOZE_MS = 24L * 60 * 60 * 1000
     // Batas pengaman sangat longgar saja: catatan rilis harus tampil LENGKAP
@@ -66,11 +68,13 @@ object UpdateChecker {
     private const val MAX_NOTES_CHARS = 20_000
 
     private object Keys {
-        val NEXT_CHECK_AT = longPreferencesKey("next_check_at")
-        val DISMISSED_VERSION = stringPreferencesKey("dismissed_version")
+        // Jeda hanya setelah gagal/rate limit; cek sukses tidak
+        // menunda cek berikutnya (popup tiap aplikasi dibuka).
+        val FAILURE_BACKOFF_UNTIL = longPreferencesKey("failure_backoff_until")
+        val HIDE_UNTIL = longPreferencesKey("hide_until")
         val SNOOZED_UNTIL = longPreferencesKey("snoozed_until")
         // Cache rilis stabil terakhir yang terlihat, supaya popup tetap bisa
-        // muncul dari data lokal tanpa request baru di dalam masa throttle.
+        // muncul dari data lokal saat jaringan gagal/kena rate limit.
         val CACHED_VERSION = stringPreferencesKey("cached_version")
         val CACHED_NOTES = stringPreferencesKey("cached_notes")
         val CACHED_DOWNLOAD_URL = stringPreferencesKey("cached_download_url")
@@ -91,9 +95,9 @@ object UpdateChecker {
      * belum waktunya / sudah ditutup pengguna. Aman dipanggil setiap
      * aplikasi dibuka; throttle dan cache ditangani di dalam.
      *
-     * [force] melewati throttle (untuk tombol manual "Cek pembaruan" di
-     * Pengaturan kelak), tetapi tetap menghormati versi yang ditutup
-     * kecuali pemanggil memang ingin menampilkannya lagi.
+     * [force] melewati jeda kegagalan (untuk tombol manual "Cek
+     * pembaruan" di Pengaturan kelak), tetapi tetap menghormati
+     * centang "jangan munculkan hari ini".
      */
     suspend fun checkForUpdate(
         context: Context,
@@ -105,14 +109,14 @@ object UpdateChecker {
         val prefs = store.data.first()
         val now = System.currentTimeMillis()
 
-        if (!force && now < (prefs[Keys.NEXT_CHECK_AT] ?: 0L)) {
-            // Masih masa throttle: jawab dari cache lokal saja.
+        if (!force && now < (prefs[Keys.FAILURE_BACKOFF_UNTIL] ?: 0L)) {
+            // Baru saja gagal/kena rate limit: jawab dari cache lokal.
             return cachedUpdate(prefs, current, now)
         }
 
         val fetched = fetchLatestStableRelease(currentVersionName)
         store.edit { p ->
-            p[Keys.NEXT_CHECK_AT] = now + fetched.nextCheckDelayMs
+            p[Keys.FAILURE_BACKOFF_UNTIL] = now + fetched.nextCheckDelayMs
             fetched.update?.let { update ->
                 p[Keys.CACHED_VERSION] = update.version.displayName()
                 p[Keys.CACHED_NOTES] = update.releaseNotes
@@ -124,11 +128,29 @@ object UpdateChecker {
         return latest.takeIf { isOfferable(it.version, current, prefs, now) }
     }
 
-    /** Pengguna menekan "Nanti": jangan tawarkan versi ini lagi. */
-    suspend fun dismiss(context: Context, version: AppVersion) {
+    /**
+     * Pengguna menekan "Nanti". Tanpa centang: tidak ada yang disimpan,
+     * popup muncul lagi saat aplikasi dibuka berikutnya. Dengan centang
+     * "Jangan munculkan hari ini": sembunyi sampai tengah malam lokal,
+     * besok muncul lagi.
+     */
+    suspend fun dismiss(context: Context, hideToday: Boolean) {
+        if (!hideToday) return
         context.applicationContext.updateCheckDataStore.edit { p ->
-            p[Keys.DISMISSED_VERSION] = version.displayName()
+            p[Keys.HIDE_UNTIL] = nextLocalMidnightMs(System.currentTimeMillis())
         }
+    }
+
+    /** Tengah malam lokal berikutnya setelah [nowMs]. */
+    internal fun nextLocalMidnightMs(nowMs: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = nowMs
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
     }
 
     /** Pengguna menekan "Unduh": tunda tawaran, jangan hapus permanen. */
@@ -146,7 +168,7 @@ object UpdateChecker {
     ): Boolean {
         if (!latest.isStable) return false // beta/prerelease tidak pernah popup
         if (latest <= current) return false // tidak lebih baru = tidak ada popup
-        if (prefs[Keys.DISMISSED_VERSION] == latest.displayName()) return false
+        if (now < (prefs[Keys.HIDE_UNTIL] ?: 0L)) return false
         if (now < (prefs[Keys.SNOOZED_UNTIL] ?: 0L)) return false
         return true
     }
@@ -188,7 +210,7 @@ object UpdateChecker {
                             val retryAfterSec =
                                 response.header("Retry-After")?.toLongOrNull()
                             val delayMs = retryAfterSec?.times(1000)
-                                ?.coerceIn(FAILURE_THROTTLE_MS, SUCCESS_THROTTLE_MS)
+                                ?.coerceIn(FAILURE_THROTTLE_MS, MAX_BACKOFF_MS)
                                 ?: FAILURE_THROTTLE_MS
                             FetchResult(null, delayMs)
                         }
@@ -196,7 +218,7 @@ object UpdateChecker {
                         else -> {
                             val body = response.body?.string()
                                 ?: return@use FetchResult(null, FAILURE_THROTTLE_MS)
-                            FetchResult(parseRelease(body), SUCCESS_THROTTLE_MS)
+                            FetchResult(parseRelease(body), 0L)
                         }
                     }
                 }
