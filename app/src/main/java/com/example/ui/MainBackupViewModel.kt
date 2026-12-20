@@ -3363,23 +3363,81 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // SAF Monitored Folders
+
+    /**
+     * Ambil grant persisten folder SAF dan buktikan terdaftar di
+     * Android. Folder tanpa grant tidak boleh diam-diam tersimpan,
+     * karena dia akan error di setiap scan selamanya.
+     */
+    private fun takePersistableSafGrant(treeUri: Uri): Boolean {
+        val taken = runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }.isSuccess || runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }.isSuccess
+        if (!taken) return false
+        return runCatching {
+            appContext.contentResolver.persistedUriPermissions.any { permission ->
+                permission.isReadPermission &&
+                    (permission.uri == treeUri ||
+                        permission.uri.toString() == treeUri.toString())
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Lepas grant persisten folder yang dihapus/diganti. */
+    private fun releasePersistableSafGrant(treeUri: Uri) {
+        runCatching {
+            val permission = appContext.contentResolver.persistedUriPermissions
+                .firstOrNull {
+                    it.uri == treeUri || it.uri.toString() == treeUri.toString()
+                } ?: return
+            var flags = 0
+            if (permission.isReadPermission) {
+                flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            }
+            if (permission.isWritePermission) {
+                flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            }
+            if (flags != 0) {
+                appContext.contentResolver.releasePersistableUriPermission(
+                    permission.uri,
+                    flags
+                )
+            }
+        }
+    }
+
+    private fun safFolderDisplayName(treeUri: Uri): String =
+        treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() } ?: "Folder Pilihan"
+
     fun addMonitoredSafFolder(treeUri: Uri) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                appContext.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            if (!takePersistableSafGrant(treeUri)) {
+                locator.logger.log(
+                    "WARN",
+                    "SYSTEM",
+                    "Folder Pantauan Gagal Ditambahkan",
+                    "Grant izin persisten tidak terdaftar untuk folder pilihan; " +
+                        "folder tidak disimpan."
                 )
-            }.onFailure {
-                runCatching {
-                    appContext.contentResolver.takePersistableUriPermission(
-                        treeUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                postMessage(
+                    tr(
+                        "Folder tidak ditambahkan: izin akses persisten tidak diberikan Android. Coba pilih foldernya lagi.",
+                        "Folder not added: Android did not grant persistent access. Try picking the folder again."
                     )
-                }
+                )
+                return@launch
             }
-            val name = treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
-                ?.takeIf { it.isNotBlank() } ?: "Folder Pilihan"
+            val name = safFolderDisplayName(treeUri)
             locator.dao.insertMonitoredFolder(
                 MonitoredFolderEntity(
                     treeUri = treeUri.toString(),
@@ -3417,9 +3475,101 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Pilih ulang folder pantauan yang izinnya hilang: baris folder yang
+     * sama diganti URI/grant barunya, bukan menambah folder baru. Grant
+     * baru diambil dan dibuktikan dulu; bila gagal, folder lama tidak
+     * disentuh sama sekali.
+     */
+    fun replaceMonitoredSafFolder(folderId: Long, treeUri: Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = locator.dao.getMonitoredFolderById(folderId)
+            if (existing == null) {
+                postMessage(
+                    tr(
+                        "Folder pantauan tidak ditemukan lagi.",
+                        "The watched folder no longer exists."
+                    )
+                )
+                return@launch
+            }
+            if (!takePersistableSafGrant(treeUri)) {
+                locator.logger.log(
+                    "WARN",
+                    "SYSTEM",
+                    "Pilih Ulang Folder Pantauan Gagal",
+                    "Grant izin persisten tidak terdaftar untuk folder pilihan; " +
+                        "folder lama tidak diubah."
+                )
+                postMessage(
+                    tr(
+                        "Folder tidak diganti: izin akses persisten tidak diberikan Android. Coba pilih foldernya lagi.",
+                        "Folder not replaced: Android did not grant persistent access. Try picking the folder again."
+                    )
+                )
+                return@launch
+            }
+            val name = safFolderDisplayName(treeUri)
+            val newTreeUri = treeUri.toString()
+            val duplicate = locator.dao.getMonitoredFolderByTreeUri(newTreeUri)
+            if (duplicate != null && duplicate.id != folderId) {
+                // Folder pilihan sudah dipantau baris lain: baris lama
+                // yang bermasalah dibuang, pemantauan tetap satu.
+                locator.dao.deleteMonitoredFolder(folderId)
+                if (existing.treeUri != newTreeUri) {
+                    releasePersistableSafGrant(Uri.parse(existing.treeUri))
+                }
+                postMessage(
+                    tr(
+                        "Folder '$name' sudah ada di daftar pantauan; entri lama yang bermasalah dihapus.",
+                        "Folder '$name' is already watched; the broken old entry was removed."
+                    )
+                )
+            } else {
+                val uriChanged = existing.treeUri != newTreeUri
+                locator.dao.updateMonitoredFolderTreeUri(
+                    id = folderId,
+                    treeUri = newTreeUri,
+                    displayName = name
+                )
+                if (uriChanged) {
+                    // Indeks metadata pohon lama tidak berlaku untuk
+                    // pohon baru; progres scan dimulai ulang dan grant
+                    // lama dilepas agar tidak menumpuk.
+                    locator.dao.deleteSafMetadataForTree(existing.treeUri)
+                    locator.dao.resetMonitoredFolderScanProgress(folderId)
+                    releasePersistableSafGrant(Uri.parse(existing.treeUri))
+                }
+                locator.logger.log(
+                    "INFO",
+                    "SYSTEM",
+                    "Folder Pantauan Dipilih Ulang",
+                    "Folder SAF: $name | URI berubah: $uriChanged"
+                )
+                postMessage(
+                    tr(
+                        "Folder '$name' dipilih ulang dan izinnya diperbarui.",
+                        "Folder '$name' re-picked and its permission refreshed."
+                    )
+                )
+            }
+            locator.mediaScanner.registerObserversIfNeeded()
+            locator.mediaScanner.requestSafScan(
+                explicitTreeUri = treeUri,
+                source = com.example.backup.ScanTriggerSource.SAF_SCANNER
+            )
+            refreshDeviceGalleryItems()
+            refreshSystemAndBotState()
+        }
+    }
+
     fun removeMonitoredSafFolder(folderId: Long) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = locator.dao.getMonitoredFolderById(folderId)
             locator.dao.deleteMonitoredFolder(folderId)
+            // Lepas grant persisten agar tidak menumpuk sampai batas
+            // grant per-app Android.
+            existing?.let { releasePersistableSafGrant(Uri.parse(it.treeUri)) }
             locator.logger.log(
                 level = "INFO",
                 category = "PENGATURAN",
