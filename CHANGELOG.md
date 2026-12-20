@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.1-beta.3 (Build 190)
+
+- **Tap Cepat Lebih Andal:** Menekan +10/-10 detik beruntun kini terakumulasi dengan benar dan tidak lagi membuat lagu berhenti sendiri di ujung, dan sentuhan nyasar selama animasi menutup pemutar tidak lagi menekan tombol Hentikan atau seek. Buka-tutup pemutar dan animasi tidak berubah.
+
 ### v1.7.1-beta.2 (Build 189)
 
 - **Lirik Lebih Mudah Ditemukan:** Pembaca lirik kini mengenali lebih banyak varian nama tag dari berbagai sumber, termasuk sufiks bahasa, membaca lirik FLAC yang ditempeli tag ID3, tidak lagi melewati blok tag besar atau cover hi-res sebelum lirik, dan menerima file pendamping .LRC tanpa peka huruf kapital. Bila tersedia, lirik tersinkron didahulukan dari lirik polos.
