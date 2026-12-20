@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -342,10 +343,19 @@ fun InAppMediaPreviewDialog(
     // dan balik mendarat di tempat semula saat ditutup. Host membungkus
     // overlay ini dengan AnimatedVisibility; menutup cukup memanggil
     // onDismiss dan animasi keluar berjalan dengan state yang ditahan
-    // host. Foto/vidio tetap Dialog seperti sebelumnya.
-    val useAudioOverlay = audioOverlay && state.isAudio
+    // host.
+    // Foto/vidio juga overlay satu jendela, bukan Dialog: di Vivo
+    // (Android 11, tombol navigasi) jendela Dialog MATCH_PARENT tetap
+    // tidak menutup strip bawah layar dan seluruh isinya bergeser
+    // ~26px sebagai satu kesatuan saat metadata/buffer pertama vidio
+    // cloud tiba (terukur dari rekaman Far: tinggi semua kartu tetap,
+    // hanya posisi yang berpindah, halaman belakang tembus di bawah).
+    // Overlay di jendela activity yang sama geometrinya tetap sejak
+    // frame pertama dan backdrop menutup sampai tepi layar.
+    val useInAppOverlay = true
+    val isAudioOverlay = audioOverlay && state.isAudio
     val coverSharedModifier: Modifier =
-        if (useAudioOverlay && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        if (isAudioOverlay && sharedTransitionScope != null && animatedVisibilityScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedElement(
                     rememberSharedContentState(key = "music-cover-${item.id}"),
@@ -361,49 +371,36 @@ fun InAppMediaPreviewDialog(
         }
 
     val previewContent: @Composable () -> Unit = {
-        // Inset sistem dikunci pada nilai terbesar yang pernah terlihat
-        // selama pratinjau terbuka. Di sebagian perangkat (terutama
-        // tombol navigasi 3 tombol) inset navigation bar berubah-ubah
-        // saat dialog membuka dan selama buffering vidio cloud, dan
-        // windowInsetsPadding langsung membuat seluruh isi dialog
-        // mantul naik-turun mengikuti perubahan itu. Dengan kunci
-        // maksimum, isi hanya menyesuaikan sekali lalu diam, dan bar
-        // aksi bawah selalu di atas tombol/gestur sistem. Di navigasi
-        // gestur inset bawah kecil sehingga tampilan tetap lega.
+        // Inset sistem dibaca SEKALI saat pratinjau dibuka lalu
+        // dikunci. Kunci maksimum beta.1 masih bisa menggeser isi
+        // bila inset tumbuh di tengah buffering; snapshot awal di
+        // jendela activity sudah nilai sebenarnya (halaman di
+        // belakang sudah ter-layout), jadi geometri header, viewport,
+        // kontrol, dan bar aksi identik sebelum/selama/sesudah
+        // buffering. Tombol navigasi: inset bawah besar, bar aksi di
+        // atas tombol sistem. Gestur: inset bawah kecil, lebih lega.
+        // Bukan safeDrawing: itu ikut membawa inset keyboard (IME).
         val previewDensity = LocalDensity.current
         val previewLayoutDirection = LocalLayoutDirection.current
-        // Bukan safeDrawing: itu ikut membawa inset keyboard (IME),
-        // dan kunci maksimum akan menahan tinggi keyboard selama
-        // pratinjau terbuka. Yang dilindungi cukup bar sistem + cutout.
         val previewInsets = WindowInsets.systemBars
             .union(WindowInsets.displayCutout)
             .union(WindowInsets.statusBars)
             .union(WindowInsets.navigationBars)
-        val currentInsetLeftPx = previewInsets.getLeft(previewDensity, previewLayoutDirection)
-        val currentInsetTopPx = previewInsets.getTop(previewDensity)
-        val currentInsetRightPx = previewInsets.getRight(previewDensity, previewLayoutDirection)
-        val currentInsetBottomPx = previewInsets.getBottom(previewDensity)
-        var maxInsetLeftPx by remember { mutableIntStateOf(0) }
-        var maxInsetTopPx by remember { mutableIntStateOf(0) }
-        var maxInsetRightPx by remember { mutableIntStateOf(0) }
-        var maxInsetBottomPx by remember { mutableIntStateOf(0) }
-        SideEffect {
-            if (currentInsetLeftPx > maxInsetLeftPx) maxInsetLeftPx = currentInsetLeftPx
-            if (currentInsetTopPx > maxInsetTopPx) maxInsetTopPx = currentInsetTopPx
-            if (currentInsetRightPx > maxInsetRightPx) maxInsetRightPx = currentInsetRightPx
-            if (currentInsetBottomPx > maxInsetBottomPx) maxInsetBottomPx = currentInsetBottomPx
+        val stableInsetStart = remember(item.id) {
+            with(previewDensity) {
+                previewInsets.getLeft(previewDensity, previewLayoutDirection).toDp()
+            }
         }
-        val stableInsetStart = with(previewDensity) {
-            maxOf(currentInsetLeftPx, maxInsetLeftPx).toDp()
+        val stableInsetTop = remember(item.id) {
+            with(previewDensity) { previewInsets.getTop(previewDensity).toDp() }
         }
-        val stableInsetTop = with(previewDensity) {
-            maxOf(currentInsetTopPx, maxInsetTopPx).toDp()
+        val stableInsetEnd = remember(item.id) {
+            with(previewDensity) {
+                previewInsets.getRight(previewDensity, previewLayoutDirection).toDp()
+            }
         }
-        val stableInsetEnd = with(previewDensity) {
-            maxOf(currentInsetRightPx, maxInsetRightPx).toDp()
-        }
-        val stableInsetBottom = with(previewDensity) {
-            maxOf(currentInsetBottomPx, maxInsetBottomPx).toDp()
+        val stableInsetBottom = remember(item.id) {
+            with(previewDensity) { previewInsets.getBottom(previewDensity).toDp() }
         }
         Box(
             modifier = Modifier
@@ -416,7 +413,7 @@ fun InAppMediaPreviewDialog(
                 .then(
                     // Overlay menelan sentuhan agar halaman di belakang
                     // tidak ikut tertekan selama player terbuka.
-                    if (useAudioOverlay) {
+                    if (useInAppOverlay) {
                         Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -425,7 +422,7 @@ fun InAppMediaPreviewDialog(
                         Modifier
                     }
                 )
-                // Padding inset stabil (lihat kunci maksimum di atas);
+                // Padding inset snapshot awal (lihat di atas);
                 // background digambar sebelum padding sehingga backdrop
                 // pekat menutup sampai belakang status/navigation bar.
                 .padding(
@@ -780,7 +777,10 @@ fun InAppMediaPreviewDialog(
         }
     }
 
-    if (useAudioOverlay) {
+    if (useInAppOverlay) {
+        // Host hanya memasang BackHandler untuk overlay audio;
+        // foto/vidio menutup lewat tombol back di sini.
+        BackHandler(enabled = !state.isAudio) { onDismiss() }
         previewContent()
     } else {
         Dialog(
@@ -1227,30 +1227,26 @@ fun InAppVideoPlayerWithControls(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (mediaUri != null) {
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("in_app_video_player"),
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            player = exoPlayer
-                        }
-                    },
-                    update = { view ->
-                        if (view.player !== exoPlayer) {
-                            view.player = exoPlayer
-                        }
+            // PlayerView dipasang sejak frame pertama, sebelum
+            // mediaUri tiba: menyisipkan surface di tengah buffering
+            // tidak boleh mengubah layout/jendela. Kartu buffering
+            // menutupinya sampai frame pertama siap.
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("in_app_video_player"),
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        player = exoPlayer
                     }
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("in_app_video_player")
-                )
-            }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                }
+            )
 
             if (showBuffering && !hasPlayerError) {
                 if (!hasPlaybackStarted) {
