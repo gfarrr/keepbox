@@ -31,6 +31,11 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
   <img src="screenshots/screenshot-9-isi-folder.jpg" width="30%" alt="Isi folder Keepbox" />
   <img src="screenshots/screenshot-10-pemutar-video.jpg" width="30%" alt="Pemutar video Keepbox" />
 </p>
+<p align="center">
+  <img src="screenshots/screenshot-11-folder-album.jpg" width="30%" alt="Folder album Keepbox" />
+  <img src="screenshots/screenshot-12-equalizer.jpg" width="30%" alt="Equalizer musik Keepbox" />
+  <img src="screenshots/screenshot-13-terjemahan-lirik.jpg" width="30%" alt="Terjemahan lirik Keepbox" />
+</p>
 
 ## fitur
 
@@ -38,6 +43,7 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 - **jalan sendiri habis restart** — ini yang paling lama kuperjuangkan. habis hp restart, tanpa dibuka pun app-nya bangun sendiri, standby, lalu backup file baru. ada beberapa pemicu berlapis (file baru, ngecas, layar nyala/unlock, jaringan balik, notifikasi) jadi kalau satu jalur dimatikan sistem, jalur lain yang bangunin.
 - **koleksi** — semua file yang sudah ke-backup bisa dilihat lagi dari dalam app, dikelompokkan foto / video / file / musik. ada tab **Love** buat file favorit, dan **Folder** custom kayak album/playlist: satu file boleh masuk banyak folder, folder cuma pengelompokan di app, file asli & backup-nya nggak dipindah.
 - **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
+- **equalizer & terjemahan lirik** — ada equalizer 5 band dengan preset, Bass Boost dan Treble Boost yang berdiri sendiri, plus lirik yang bisa diterjemahkan langsung di pemutar. bahasa app-nya juga bisa diganti indonesia/inggris.
 - **teruskan notifikasi (opsional, mati secara bawaan)** — kalau kamu mau, notifikasi dari aplikasi yang kamu pilih sendiri bisa diteruskan ke bot telegram ketiga yang terpisah. cuma aplikasi pilihanmu yang dibaca, sisanya nggak disentuh. nggak mau pakai? biarin aja mati, nggak ngaruh ke backup.
 - **bot log terpisah (opsional)** — log aktivitas bisa dikirim ke bot/group lain biar chat backup tetap bersih.
 - **file besar aman** — file gede dipecah jadi potongan-potongan, ada verifikasi SHA-256 biar ketahuan kalau ada yang rusak di jalan.
