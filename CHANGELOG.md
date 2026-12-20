@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.7.2-beta.2 (Build 196)
+
+- **Pratinjau Vidio Benar-Benar Diam:** Layar pratinjau foto dan vidio kini dibuka sebagai lapisan penuh di dalam aplikasi, bukan jendela terpisah yang di sebagian perangkat bergeser sendiri saat buffering vidio cloud dimulai. Posisi header, area vidio, kontrol, dan bar aksi tetap sama sejak frame pertama sampai vidio memutar, halaman di belakang tidak lagi tembus di tepi bawah, dan tampilan menyesuaikan tombol navigasi maupun gestur navigasi.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
 ### v1.7.2-beta.1 (Build 195)
 
 - **Pratinjau Vidio Stabil:** Membuka vidio yang hanya ada di cloud tidak lagi membuat layar mantul naik-turun selama menunggu buffering. Tampilan kini menyesuaikan diri dengan tombol navigasi maupun gestur navigasi, bar aksi bawah selalu utuh di atas area sistem, dan halaman di belakang pratinjau tidak lagi tembus terlihat di tepi layar.
