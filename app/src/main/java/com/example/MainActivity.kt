@@ -15,7 +15,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -23,7 +22,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -926,7 +924,6 @@ private fun AppModalsHost(
     val selectedDetailItem by viewModel.selectedDetailItem.collectAsStateWithLifecycle()
     val selectedDetailParts by viewModel.selectedDetailParts.collectAsStateWithLifecycle()
     val inAppMediaPreview by viewModel.inAppMediaPreview.collectAsStateWithLifecycle()
-    val musicPlayerOpenedFromMini by viewModel.musicPlayerOpenedFromMiniPlayer.collectAsStateWithLifecycle()
     val itemPendingDelete by viewModel.itemPendingDelete.collectAsStateWithLifecycle()
     val itemsPendingBatchDelete by viewModel.itemsPendingBatchDelete.collectAsStateWithLifecycle()
 
@@ -944,23 +941,12 @@ private fun AppModalsHost(
     BackHandler(enabled = audioPreview != null) {
         viewModel.closeInAppMediaPreview()
     }
+    // Player penuh hanya dibuka dari mini player (atau lagu aktif),
+    // saat state sudah panas: fade lembut, sampul terbang shared element.
     AnimatedVisibility(
         visible = audioPreview != null,
-        // Dari mini player: fade lembut, sampul terbang shared element.
-        // Dari Koleksi: latar pekat langsung menutup halaman belakang
-        // seketika (tanpa geseran satu layar penuh yang patah-patah di
-        // perangkat lama); isi pemutar memudar masuk sambil naik
-        // sedikit dari dalam dialog itu sendiri.
-        enter = if (musicPlayerOpenedFromMini) {
-            fadeIn(animationSpec = tween(durationMillis = 220))
-        } else {
-            EnterTransition.None
-        },
-        exit = if (musicPlayerOpenedFromMini) {
-            fadeOut(animationSpec = tween(durationMillis = 280))
-        } else {
-            slideOutVertically(animationSpec = tween(durationMillis = 260)) { fullHeight -> fullHeight }
-        }
+        enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 280))
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
@@ -970,8 +956,7 @@ private fun AppModalsHost(
                 missingLocalItemIds = missingLocalItemIds,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = this,
-                audioOverlay = true,
-                openedFromMiniPlayer = musicPlayerOpenedFromMini
+                audioOverlay = true
             )
         }
     }
@@ -1048,8 +1033,7 @@ private fun InAppMediaPreviewHost(
     missingLocalItemIds: Set<String>,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope?,
-    audioOverlay: Boolean,
-    openedFromMiniPlayer: Boolean = true
+    audioOverlay: Boolean
 ) {
     val activePreview = inAppMediaPreview ?: return
     val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
@@ -1071,6 +1055,7 @@ private fun InAppMediaPreviewHost(
                         autoAdvanceEnabled = st.autoAdvanceEnabled,
                         shuffleEnabled = st.shuffleEnabled,
                         isPlaying = st.isPlaying,
+                        isPreparing = st.isPreparing,
                         durationMs = st.durationMs,
                         coverPalette = st.coverPalette
                     )
@@ -1099,6 +1084,7 @@ private fun InAppMediaPreviewHost(
         musicAutoAdvanceEnabled = musicUiControls?.autoAdvanceEnabled ?: true,
         musicShuffleEnabled = musicUiControls?.shuffleEnabled ?: false,
         musicIsPlaying = musicUiControls?.isPlaying,
+        musicIsPreparing = musicUiControls?.isPreparing ?: false,
         musicDurationMs = musicUiControls?.durationMs ?: 0L,
         musicCoverPalette = musicUiControls?.coverPalette,
         onMusicPreviousTrack = viewModel::skipToPreviousMusicTrack,
@@ -1116,8 +1102,7 @@ private fun InAppMediaPreviewHost(
         onDismiss = viewModel::closeInAppMediaPreview,
         sharedTransitionScope = sharedTransitionScope,
         animatedVisibilityScope = animatedVisibilityScope,
-        audioOverlay = audioOverlay,
-        deferHeavyContent = audioOverlay && !openedFromMiniPlayer
+        audioOverlay = audioOverlay
     )
 }
 
@@ -1129,6 +1114,7 @@ private data class MusicPreviewControlsSnapshot(
     val autoAdvanceEnabled: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val isPlaying: Boolean = false,
+    val isPreparing: Boolean = false,
     val durationMs: Long = 0L,
     val coverPalette: com.example.media.CoverThemePalette? = null
 )
