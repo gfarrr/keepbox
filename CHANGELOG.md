@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.7.0-beta.6 (Build 181)
+
+- **Tap Musik Cukup Mini Player:** Mengetuk lagu di Koleksi kini langsung memutar musik dan menampilkan mini player di bawah, tanpa masuk ke tampilan pemutar penuh dan tanpa layar peralihan. Pemutar penuh dibuka dengan mengetuk mini player, atau mengetuk lagu yang sedang aktif, dengan animasi sampul terbang yang sama mulusnya. Menu "Putar Musik" berperilaku sama, khusus file musik; foto dan vidio tidak berubah, dan cara kerja pemutaran serta backup otomatis tetap sama.
+
 ### v1.7.0-beta.5 (Build 180)
 
 - **Transisi Pemutar dari Koleksi Dihaluskan:** Mengetuk lagu di Koleksi kini membuka pemutar dengan latar pekat yang langsung menutup halaman belakang dan isi pemutar yang memudar masuk sambil naik sedikit, tanpa geseran satu layar penuh yang patah-patah di perangkat lama. Sampul lagu memakai cache yang sama dengan Koleksi dan mini player sehingga langsung tampil sejak frame pertama, tidak hilang sesaat. Animasi sampul terbang dari mini player tetap sama, dan cara kerja pemutaran serta backup otomatis tidak berubah.
