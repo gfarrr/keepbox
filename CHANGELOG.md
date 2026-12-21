@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.3 (Build 203)
+
+- **Polesan Animasi Navigasi:** Warna ikon dan label navigasi bawah kini berubah bertahap mengikuti kapsul indikator, kapsul sedikit memanjang lentur saat digeser, dan menempel ke tab tujuan dengan pegas halus.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.2 (Build 202)
 
 - **Perbaikan Navigasi Geser:** Kapsul indikator navigasi bawah kini setinggi bar navigasi, tidak lagi memanjang memenuhi layar.
