@@ -85,6 +85,11 @@ class SecureTokenStore(private val context: Context) {
 
         private val TOKEN_REDACT_REGEX = Regex("""(?:bot)?\d{6,12}:[A-Za-z0-9_-]{20,60}""")
         private val CHAT_ID_PARAM_REDACT_REGEX = Regex("""(?i)(chat_id|user_id)=[-+]?\d+""")
+        private val API_KEY_REDACT_REGEX = Regex("""(?:sk-[A-Za-z0-9_-]{10,}|AIza[A-Za-z0-9_-]{10,}|gsk_[A-Za-z0-9_-]{10,}|xai-[A-Za-z0-9_-]{10,})""")
+        private val API_KEY_PARAM_REDACT_REGEX =
+            Regex("""(?i)((?:api[_-]?key|key)\s*[:=]\s*"?)[^\s",}]+""")
+        private val AUTH_HEADER_REDACT_REGEX =
+            Regex("""(?i)(authorization\s*[:=]\s*bearer\s+|x-goog-api-key\s*[:=]\s*)\S+""")
 
         fun redactSecrets(input: String?): String {
             if (input.isNullOrBlank()) return ""
@@ -96,6 +101,9 @@ class SecureTokenStore(private val context: Context) {
             if (cleaned.contains("chat_id=", ignoreCase = true) || cleaned.contains("user_id=", ignoreCase = true)) {
                 cleaned = cleaned.replace(CHAT_ID_PARAM_REDACT_REGEX, "$1=[ID_TUJUAN_DIREDAKSI]")
             }
+            cleaned = cleaned.replace(AUTH_HEADER_REDACT_REGEX, "$1[KUNCI_API_DIREDAKSI]")
+            cleaned = cleaned.replace(API_KEY_PARAM_REDACT_REGEX, "$1[KUNCI_API_DIREDAKSI]")
+            cleaned = cleaned.replace(API_KEY_REDACT_REGEX, "[KUNCI_API_DIREDAKSI]")
             return cleaned
         }
     }
@@ -419,6 +427,48 @@ class SecureTokenStore(private val context: Context) {
         }
         root.put(key, obj)
         writeVaultJson(root)
+    }
+
+    /**
+     * Kunci API terjemahan lirik AI per provider (slot terpisah agar kunci
+     * Gemini tidak pernah terkirim ke endpoint OpenAI/Custom dan sebaliknya).
+     * Hanya kunci yang masuk vault terenkripsi.
+     */
+    fun getLyricsAiApiKey(providerId: String): String? {
+        val root = readVaultJson()
+        val keys = root.optJSONObject("lyrics_ai_keys") ?: return null
+        return keys.optString(providerId, "").trim().takeIf { it.isNotBlank() }
+    }
+
+    fun getLyricsAiProvidersWithKey(): Set<String> {
+        val root = readVaultJson()
+        val keys = root.optJSONObject("lyrics_ai_keys") ?: return emptySet()
+        return keys.keys().asSequence()
+            .filter { keys.optString(it, "").isNotBlank() }
+            .toSet()
+    }
+
+    fun saveLyricsAiApiKey(providerId: String, apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) {
+            clearLyricsAiApiKey(providerId)
+            return
+        }
+        val root = readVaultJson()
+        val keys = root.optJSONObject("lyrics_ai_keys") ?: JSONObject()
+        keys.put(providerId, clean)
+        root.put("lyrics_ai_keys", keys)
+        writeVaultJson(root)
+    }
+
+    fun clearLyricsAiApiKey(providerId: String) {
+        val root = readVaultJson()
+        val keys = root.optJSONObject("lyrics_ai_keys") ?: return
+        if (keys.has(providerId)) {
+            keys.remove(providerId)
+            root.put("lyrics_ai_keys", keys)
+            writeVaultJson(root)
+        }
     }
 
     private fun clearBotConfig(key: String) {
