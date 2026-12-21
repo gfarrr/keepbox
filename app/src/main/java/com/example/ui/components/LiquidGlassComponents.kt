@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -941,6 +943,7 @@ fun LiquidGlassBottomBar(
     // jari dilepas (keputusan Far, biar ringan); yang bergerak hanya pill.
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val pillX = remember { Animatable(0f) }
+    val pillScale = remember { Animatable(1f) }
     var pillInitialized by remember { mutableStateOf(false) }
     val spacingPx = with(density) { 4.dp.toPx() }
     val itemWidthPx = if (rowSize.width > 0 && items.isNotEmpty()) {
@@ -1017,6 +1020,7 @@ fun LiquidGlassBottomBar(
                             var cancelled = false
                             var current = indexAtLatest(down.position.x)
                             previewIndex = current
+                            scope.launch { pillScale.animateTo(1.07f, tween(160)) }
                             scope.launch {
                                 pillX.snapTo(
                                     (down.position.x - latestItemWidthPx / 2f)
@@ -1056,20 +1060,26 @@ fun LiquidGlassBottomBar(
                                 change.consume()
                             }
                             previewIndex = null
+                            scope.launch {
+                                pillScale.animateTo(
+                                    1f,
+                                    spring(dampingRatio = 0.6f, stiffness = 420f)
+                                )
+                            }
                             if (!cancelled) {
                                 // Satu-satunya titik pindah halaman: jari lepas.
                                 onSelect(latestItems[current].route)
                                 scope.launch {
                                     pillX.animateTo(
                                         targetXLatest(current),
-                                        tween(220, easing = FastOutSlowInEasing)
+                                        spring(dampingRatio = 0.72f, stiffness = 380f)
                                     )
                                 }
                             } else {
                                 scope.launch {
                                     pillX.animateTo(
                                         targetXLatest(latestSelectedIndex),
-                                        tween(220, easing = FastOutSlowInEasing)
+                                        spring(dampingRatio = 0.72f, stiffness = 380f)
                                     )
                                 }
                             }
@@ -1082,6 +1092,7 @@ fun LiquidGlassBottomBar(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(pillX.value.roundToInt(), 0) }
+                        .graphicsLayer { scaleX = pillScale.value }
                         .width(with(density) { itemWidthPx.toDp() })
                         .height(with(density) { rowSize.height.toDp() })
                         .clip(BottomPillShape24)
@@ -1114,7 +1125,20 @@ fun LiquidGlassBottomBar(
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = index == (previewIndex ?: selectedIndex)
-                    val itemTint = if (isSelected) glass.accentCyan else glass.textSecondary
+                    val itemTint by animateColorAsState(
+                        targetValue = if (isSelected) glass.accentCyan else glass.textSecondary,
+                        animationSpec = tween(durationMillis = 220),
+                        label = "navIconTint"
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            if (glass.isDark) glass.textPrimary else glass.accentCyan
+                        } else {
+                            glass.textSecondary
+                        },
+                        animationSpec = tween(durationMillis = 220),
+                        label = "navLabelColor"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1167,11 +1191,7 @@ fun LiquidGlassBottomBar(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                 ),
-                                color = if (isSelected) {
-                                    if (glass.isDark) glass.textPrimary else glass.accentCyan
-                                } else {
-                                    glass.textSecondary
-                                },
+                                color = labelColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
