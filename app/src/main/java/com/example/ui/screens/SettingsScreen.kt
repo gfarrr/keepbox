@@ -56,6 +56,8 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
@@ -77,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +94,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -115,6 +119,7 @@ import com.example.ui.components.LiquidStatusPill
 import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidColorPreset
 import com.example.ui.theme.LocalLiquidGlassColors
+import kotlinx.coroutines.launch
 
 private val OptionTileShape14 = RoundedCornerShape(14.dp)
 private val CalloutShape14 = RoundedCornerShape(14.dp)
@@ -171,6 +176,14 @@ fun SettingsScreen(
     onChangeEqTrebleBoost: (Int) -> Unit = {},
     onChangeAppLanguage: (String) -> Unit = {},
     onChangeLyricsTargetLanguage: (String) -> Unit = {},
+    lyricsAiProvidersWithKey: Set<String> = emptySet(),
+    onChangeLyricsTranslationSource: (String) -> Unit = {},
+    onChangeLyricsAiProvider: (String) -> Unit = {},
+    onChangeLyricsAiModel: (String) -> Unit = {},
+    onChangeLyricsAiBaseUrl: (String) -> Unit = {},
+    onChangeLyricsAiTemperature: (Float) -> Unit = {},
+    onSaveLyricsAiApiKey: (String, String) -> Unit = { _, _ -> },
+    onClearLyricsAiApiKey: (String) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
     onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
@@ -1540,6 +1553,362 @@ fun SettingsScreen(
                                     selected = settings.lyricsTargetLanguage == code,
                                     onClick = { onChangeLyricsTargetLanguage(code) },
                                     testTag = "lyrics_target_$code"
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 14.dp),
+                            color = glass.divider
+                        )
+                        Text(
+                            com.example.ui.tr("Sumber Terjemahan Lirik", "Lyrics Translation Source"),
+                            style = MaterialTheme.typography.titleSmall, color = glass.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            com.example.ui.tr(
+                                "MyMemory gratis tanpa kunci. AI memakai kunci API milikmu sendiri dan hasil terjemahannya lebih natural; bila AI gagal, otomatis memakai MyMemory.",
+                                "MyMemory is free with no key. AI uses your own API key for more natural results; if AI fails, MyMemory is used automatically."
+                            ),
+                            style = MaterialTheme.typography.bodySmall, color = glass.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidOptionChip(
+                                label = "MyMemory",
+                                selected = settings.lyricsTranslationSource != "ai",
+                                onClick = { onChangeLyricsTranslationSource("mymemory") },
+                                testTag = "lyrics_source_mymemory"
+                            )
+                            LiquidOptionChip(
+                                label = "AI",
+                                selected = settings.lyricsTranslationSource == "ai",
+                                onClick = { onChangeLyricsTranslationSource("ai") },
+                                testTag = "lyrics_source_ai"
+                            )
+                        }
+                        if (settings.lyricsTranslationSource == "ai") {
+                            val aiScope = rememberCoroutineScope()
+                            val aiContext = LocalContext.current
+                            var aiKeyInput by remember { mutableStateOf("") }
+                            var aiKeyVisible by remember { mutableStateOf(false) }
+                            var aiModelInput by remember(settings.lyricsAiModel) {
+                                mutableStateOf(settings.lyricsAiModel)
+                            }
+                            var aiBaseUrlInput by remember(settings.lyricsAiBaseUrl) {
+                                mutableStateOf(settings.lyricsAiBaseUrl)
+                            }
+                            var aiTemperature by remember(settings.lyricsAiTemperature) {
+                                mutableStateOf(settings.lyricsAiTemperature)
+                            }
+                            var aiTesting by remember { mutableStateOf(false) }
+                            var aiTestResult by remember { mutableStateOf<String?>(null) }
+                            var aiSavedNote by remember { mutableStateOf(false) }
+                            val providerDefaults = mapOf(
+                                "gemini" to "gemini-2.5-flash",
+                                "openai" to "gpt-4o-mini",
+                                "custom" to ""
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "gemini" to "Gemini",
+                                    "openai" to "OpenAI-compatible",
+                                    "custom" to "Custom"
+                                ).forEach { (providerId, label) ->
+                                    LiquidOptionChip(
+                                        label = label,
+                                        selected = settings.lyricsAiProvider == providerId,
+                                        onClick = {
+                                            val oldDefault = providerDefaults[settings.lyricsAiProvider] ?: ""
+                                            onChangeLyricsAiProvider(providerId)
+                                            if (aiModelInput.isBlank() || aiModelInput == oldDefault) {
+                                                aiModelInput = providerDefaults[providerId] ?: ""
+                                                onChangeLyricsAiModel(aiModelInput)
+                                            }
+                                        },
+                                        testTag = "lyrics_ai_provider_$providerId"
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = aiKeyInput,
+                                onValueChange = { aiKeyInput = it; aiSavedNote = false },
+                                modifier = Modifier.fillMaxWidth().testTag("input_lyrics_ai_key"),
+                                label = { Text(com.example.ui.tr("Kunci API", "API Key")) },
+                                placeholder = {
+                                    Text(
+                                        if (settings.lyricsAiProvider in lyricsAiProvidersWithKey) {
+                                            com.example.ui.tr(
+                                                "Sudah tersimpan terenkripsi, isi untuk mengganti",
+                                                "Saved encrypted, type to replace"
+                                            )
+                                        } else {
+                                            com.example.ui.tr("Tempel kunci API kamu", "Paste your API key")
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentCyan)
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { aiKeyVisible = !aiKeyVisible }) {
+                                        Icon(
+                                            if (aiKeyVisible) Icons.Default.VisibilityOff
+                                            else Icons.Default.Visibility,
+                                            contentDescription = com.example.ui.tr(
+                                                "Lihat kunci", "Show key"
+                                            ),
+                                            tint = glass.textSecondary
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (aiKeyVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                singleLine = true,
+                                shape = TextFieldShape16,
+                                colors = inputColors
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = aiModelInput,
+                                onValueChange = { aiModelInput = it; aiSavedNote = false },
+                                modifier = Modifier.fillMaxWidth().testTag("input_lyrics_ai_model"),
+                                label = { Text("Model") },
+                                placeholder = {
+                                    Text(providerDefaults[settings.lyricsAiProvider]?.ifBlank { "model" } ?: "model")
+                                },
+                                singleLine = true,
+                                shape = TextFieldShape16,
+                                colors = inputColors
+                            )
+                            if (settings.lyricsAiProvider != "gemini") {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = aiBaseUrlInput,
+                                    onValueChange = { aiBaseUrlInput = it; aiSavedNote = false },
+                                    modifier = Modifier.fillMaxWidth().testTag("input_lyrics_ai_base_url"),
+                                    label = { Text("Base URL") },
+                                    placeholder = {
+                                        Text(
+                                            if (settings.lyricsAiProvider == "openai") {
+                                                "https://api.openai.com/v1"
+                                            } else {
+                                                "https://contoh.com/v1"
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    shape = TextFieldShape16,
+                                    colors = inputColors
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    com.example.ui.tr("Temperatur", "Temperature"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = glass.textPrimary
+                                )
+                                Text(
+                                    String.format(java.util.Locale.US, "%.2f", aiTemperature),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = glass.textSecondary
+                                )
+                            }
+                            Slider(
+                                value = aiTemperature,
+                                onValueChange = { aiTemperature = it },
+                                onValueChangeFinished = { onChangeLyricsAiTemperature(aiTemperature) },
+                                valueRange = 0f..2f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = glass.accentCyan,
+                                    activeTrackColor = glass.accentCyan
+                                ),
+                                modifier = Modifier.testTag("lyrics_ai_temperature")
+                            )
+                            if (aiTemperature > 0.8f) {
+                                Text(
+                                    com.example.ui.tr(
+                                        "Temperatur tinggi lebih puitis, tapi baris terjemahan bisa tidak konsisten.",
+                                        "High temperature is more poetic, but translated lines may become inconsistent."
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glass.textSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            Text(
+                                com.example.ui.tr(
+                                    "Lirik dikirim ke provider AI pilihanmu saat terjemahan dimuat, termasuk otomatis bila mode terjemahan masih menyala. Kunci API disimpan terenkripsi di perangkat, terpisah per provider.",
+                                    "Lyrics are sent to your chosen AI provider when translation loads, including automatically while translation mode stays on. Your API key is stored encrypted on this device, separately per provider."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassButton(
+                                    text = com.example.ui.tr("Simpan", "Save"),
+                                    onClick = {
+                                        onChangeLyricsAiModel(aiModelInput)
+                                        onChangeLyricsAiBaseUrl(aiBaseUrlInput)
+                                        if (aiKeyInput.isNotBlank()) {
+                                            onSaveLyricsAiApiKey(settings.lyricsAiProvider, aiKeyInput)
+                                            aiKeyInput = ""
+                                        }
+                                        aiSavedNote = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "btn_save_lyrics_ai"
+                                )
+                                LiquidGlassButton(
+                                    text = if (aiTesting) {
+                                        com.example.ui.tr("Menguji...", "Testing...")
+                                    } else {
+                                        com.example.ui.tr("Tes Koneksi", "Test Connection")
+                                    },
+                                    onClick = {
+                                        if (!aiTesting) {
+                                            aiTesting = true
+                                            aiTestResult = null
+                                            val providerId = settings.lyricsAiProvider
+                                            val model = aiModelInput
+                                            val baseUrl = aiBaseUrlInput
+                                            val temperature = aiTemperature
+                                            val keyInput = aiKeyInput
+                                            val target = settings.lyricsTargetLanguage
+                                                .takeIf { it != "off" } ?: "id"
+                                            aiScope.launch {
+                                                val result = kotlinx.coroutines.withContext(
+                                                    kotlinx.coroutines.Dispatchers.IO
+                                                ) {
+                                                    val key = keyInput.trim().ifBlank {
+                                                        runCatching {
+                                                            com.example.security.SecureTokenStore(
+                                                                aiContext.applicationContext
+                                                            ).getLyricsAiApiKey(providerId)
+                                                        }.getOrNull() ?: ""
+                                                    }
+                                                    com.example.media.ai.LyricsAiTranslator.testConnection(
+                                                        com.example.media.ai.LyricsAiConfig(
+                                                            provider = com.example.media.ai.LyricsAiProvider
+                                                                .fromId(providerId),
+                                                            model = model,
+                                                            baseUrl = baseUrl,
+                                                            temperature = temperature
+                                                        ),
+                                                        key,
+                                                        target
+                                                    )
+                                                }
+                                                aiTesting = false
+                                                aiTestResult = if (result.isSuccess) {
+                                                    com.example.ui.tr("Berhasil: ", "Success: ") +
+                                                        (result.text ?: "")
+                                                } else {
+                                                    when (result.error) {
+                                                        com.example.media.ai.LyricsAiError.INVALID_KEY ->
+                                                            com.example.ui.tr(
+                                                                "Kunci API salah atau tidak diterima.",
+                                                                "API key is wrong or was rejected."
+                                                            )
+                                                        com.example.media.ai.LyricsAiError.QUOTA,
+                                                        com.example.media.ai.LyricsAiError.RATE_LIMIT ->
+                                                            com.example.ui.tr(
+                                                                "Kuota AI habis atau kena batas. Coba lagi nanti.",
+                                                                "AI quota is used up or rate limited. Try again later."
+                                                            )
+                                                        com.example.media.ai.LyricsAiError.TIMEOUT ->
+                                                            com.example.ui.tr(
+                                                                "Koneksi ke AI timeout. Cek internet lalu coba lagi.",
+                                                                "AI connection timed out. Check your internet and retry."
+                                                            )
+                                                        com.example.media.ai.LyricsAiError.NETWORK ->
+                                                            com.example.ui.tr(
+                                                                "Tidak bisa menjangkau AI. Cek koneksi internet.",
+                                                                "Could not reach the AI. Check your internet connection."
+                                                            )
+                                                        com.example.media.ai.LyricsAiError.REGION ->
+                                                            com.example.ui.tr(
+                                                                "Provider menolak dari wilayah ini.",
+                                                                "The provider rejected requests from this region."
+                                                            )
+                                                        com.example.media.ai.LyricsAiError.BAD_CONFIG ->
+                                                            com.example.ui.tr(
+                                                                "Model, base URL, atau kunci belum lengkap.",
+                                                                "Model, base URL, or key is incomplete."
+                                                            )
+                                                        else -> com.example.ui.tr(
+                                                            "Tes gagal. Periksa kunci, model, dan base URL.",
+                                                            "Test failed. Check the key, model, and base URL."
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    isPrimary = false,
+                                    enabled = !aiTesting,
+                                    testTag = "btn_test_lyrics_ai"
+                                )
+                            }
+                            if (settings.lyricsAiProvider in lyricsAiProvidersWithKey) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LiquidGlassButton(
+                                    text = com.example.ui.tr(
+                                        "Hapus Kunci Provider Ini", "Delete This Provider's Key"
+                                    ),
+                                    onClick = {
+                                        onClearLyricsAiApiKey(settings.lyricsAiProvider)
+                                        aiKeyInput = ""
+                                        aiSavedNote = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    isPrimary = false,
+                                    testTag = "btn_clear_lyrics_ai_key"
+                                )
+                            }
+                            if (settings.lyricsAiProvider != "gemini" &&
+                                aiBaseUrlInput.trim().startsWith("http://")
+                            ) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    com.example.ui.tr(
+                                        "Base URL http:// mengirim kunci tanpa enkripsi. Pakai hanya untuk server lokalmu sendiri.",
+                                        "An http:// base URL sends your key unencrypted. Use it only for your own local server."
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glass.textSecondary
+                                )
+                            }
+                            if (aiSavedNote) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    com.example.ui.tr("Pengaturan AI tersimpan.", "AI settings saved."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glass.accentCyan
+                                )
+                            }
+                            aiTestResult?.let { resultText ->
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    resultText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glass.textSecondary,
+                                    modifier = Modifier.testTag("lyrics_ai_test_result")
                                 )
                             }
                         }
