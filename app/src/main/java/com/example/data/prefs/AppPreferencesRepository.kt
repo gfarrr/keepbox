@@ -220,7 +220,9 @@ data class BackupSettingsState(
     val lyricsAiProvider: String = "gemini", // gemini | openai | custom
     val lyricsAiModel: String = "",
     val lyricsAiBaseUrl: String = "",
-    val lyricsAiTemperature: Float = 0.3f
+    val lyricsAiTemperature: Float = 0.3f,
+    // Menu atas Koleksi yang disembunyikan pengguna (tampilan saja).
+    val collectionHiddenMenus: Set<String> = emptySet()
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -323,6 +325,7 @@ class AppPreferencesRepository(private val context: Context) {
         val LYRICS_AI_MODEL = stringPreferencesKey("lyrics_ai_model_v1")
         val LYRICS_AI_BASE_URL = stringPreferencesKey("lyrics_ai_base_url_v1")
         val LYRICS_AI_TEMPERATURE = floatPreferencesKey("lyrics_ai_temperature_v1")
+        val COLLECTION_HIDDEN_MENUS = stringSetPreferencesKey("collection_hidden_menus_v1")
         val PERSISTED_PENDING_MEDIA_URIS = stringSetPreferencesKey("persisted_pending_media_uris_v3")
         val PERSISTED_DIRTY_MEDIA_EVENT = booleanPreferencesKey("persisted_dirty_media_event_v4")
         val PERSISTED_DIRTY_SAF_TREES = stringSetPreferencesKey("persisted_dirty_saf_trees_v4")
@@ -402,7 +405,8 @@ class AppPreferencesRepository(private val context: Context) {
             lyricsAiProvider = prefs[Keys.LYRICS_AI_PROVIDER] ?: "gemini",
             lyricsAiModel = prefs[Keys.LYRICS_AI_MODEL] ?: "",
             lyricsAiBaseUrl = prefs[Keys.LYRICS_AI_BASE_URL] ?: "",
-            lyricsAiTemperature = (prefs[Keys.LYRICS_AI_TEMPERATURE] ?: 0.3f).coerceIn(0f, 2f)
+            lyricsAiTemperature = (prefs[Keys.LYRICS_AI_TEMPERATURE] ?: 0.3f).coerceIn(0f, 2f),
+            collectionHiddenMenus = prefs[Keys.COLLECTION_HIDDEN_MENUS] ?: emptySet()
         )
     }
 
@@ -602,6 +606,14 @@ class AppPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.EQ_ENABLED] = true
             prefs[Keys.EQ_TREBLE_BOOST] = clamped
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setCollectionHiddenMenus(hidden: Set<String>) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(collectionHiddenMenus = hidden)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.COLLECTION_HIDDEN_MENUS] = hidden
             latestCachedSnapshot = mapPreferences(prefs)
         }
     }
