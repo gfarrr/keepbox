@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.7.3 (Build 200)
+
+- **Terjemahan Lirik Pakai AI (Opsional):** Di Pengaturan bagian Bahasa/Lirik kini ada pilihan sumber terjemahan. MyMemory tetap bawaan gratis tanpa kunci. Bila memilih AI, pengguna dapat memakai kunci API miliknya sendiri dari Gemini, layanan OpenAI-compatible, atau endpoint custom, dengan model dan temperatur yang bebas diatur (bawaan 0,3). Seluruh lirik diterjemahkan sekali jalan agar AI memahami konteks lagu, dengan jumlah baris yang divalidasi persis sama sehingga sapuan karaoke tetap sinkron.
+- **Kunci API Aman:** Kunci disimpan terenkripsi per provider di vault yang sama dengan token bot, hanya dikirim lewat header ke provider pilihan pengguna, dan tidak pernah muncul di log. Ada tombol Tes Koneksi dan Hapus Kunci.
+- **Jatuh Balik Otomatis:** Bila AI gagal, kuota habis, atau hasil tidak valid, terjemahan otomatis memakai MyMemory seperti sebelumnya. Hasil terjemahan tetap disimpan di cache.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.3-beta.1 (Build 199)
 
 - **Terjemahan Lirik Pakai AI (Opsional):** Di Pengaturan, halaman Bahasa/Lirik, sumber terjemahan kini bisa dipilih antara MyMemory (gratis tanpa kunci, tetap bawaan) dan AI dengan kunci API milik sendiri: Gemini, OpenAI-compatible, atau Custom. Temperatur bebas diatur, ada tombol Tes Koneksi, dan kunci API disimpan terenkripsi di perangkat. Hasil AI lebih natural mengikuti rasa lirik; bila AI gagal atau kuota habis, otomatis memakai MyMemory. Lirik dikirim ke provider pilihan saat terjemahan dimuat.
