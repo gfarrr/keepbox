@@ -1022,15 +1022,8 @@ fun LiquidGlassBottomBar(
                         .clip(pillMorphShape)
                         .background(
                             glass.accentCyan.copy(
-                                alpha = if (glass.isDark) 0.22f else 0.16f
+                                alpha = if (glass.isDark) 0.30f else 0.20f
                             )
-                        )
-                        .border(
-                            1.dp,
-                            glass.accentCyan.copy(
-                                alpha = (if (glass.isDark) 0.28f else 0.22f) * (1f - lag * 0.85f)
-                            ),
-                            pillMorphShape
                         )
                 )
             }
