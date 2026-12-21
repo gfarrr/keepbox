@@ -976,6 +976,7 @@ private fun SettingsRoute(
     val notificationBot by viewModel.notificationBotStatus.collectAsStateWithLifecycle()
     val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
     val notificationAccessGranted by viewModel.notificationListenerAccessGranted.collectAsStateWithLifecycle()
+    val lyricsAiProvidersWithKey by viewModel.lyricsAiProvidersWithKey.collectAsStateWithLifecycle()
     // Beta.15: sub-layar berat tidak dipulihkan otomatis setelah ANR.
     var showNotificationForwarding by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -1059,6 +1060,14 @@ private fun SettingsRoute(
         onChangeEqTrebleBoost = viewModel::setEqTrebleBoost,
         onChangeAppLanguage = viewModel::setAppLanguage,
         onChangeLyricsTargetLanguage = viewModel::setLyricsTargetLanguage,
+        lyricsAiProvidersWithKey = lyricsAiProvidersWithKey,
+        onChangeLyricsTranslationSource = viewModel::setLyricsTranslationSource,
+        onChangeLyricsAiProvider = viewModel::setLyricsAiProvider,
+        onChangeLyricsAiModel = viewModel::setLyricsAiModel,
+        onChangeLyricsAiBaseUrl = viewModel::setLyricsAiBaseUrl,
+        onChangeLyricsAiTemperature = viewModel::setLyricsAiTemperature,
+        onSaveLyricsAiApiKey = viewModel::saveLyricsAiApiKey,
+        onClearLyricsAiApiKey = viewModel::clearLyricsAiApiKey,
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
