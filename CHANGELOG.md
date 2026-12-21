@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.3-beta.1 (Build 199)
+
+- **Terjemahan Lirik Pakai AI (Opsional):** Di Pengaturan, halaman Bahasa/Lirik, sumber terjemahan kini bisa dipilih antara MyMemory (gratis tanpa kunci, tetap bawaan) dan AI dengan kunci API milik sendiri: Gemini, OpenAI-compatible, atau Custom. Temperatur bebas diatur, ada tombol Tes Koneksi, dan kunci API disimpan terenkripsi di perangkat. Hasil AI lebih natural mengikuti rasa lirik; bila AI gagal atau kuota habis, otomatis memakai MyMemory. Lirik dikirim ke provider pilihan saat terjemahan dimuat.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.2 (Build 198)
 
 - **Pratinjau Foto dan Vidio Stabil:** Membuka foto dan vidio kini memakai lapisan penuh di dalam aplikasi. Layar tidak lagi mantul atau bergeser saat vidio cloud dimuat, halaman di belakang tidak tembus di tepi bawah, dan bar aksi selalu utuh di atas area sistem, baik di perangkat dengan tombol navigasi maupun gestur navigasi.
