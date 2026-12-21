@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.4 (Build 204)
+
+- **Animasi Navigasi Cair:** Kapsul indikator navigasi bawah kini meluncur mengejar tujuan dengan pegas halus, memanjang cair di tengah perjalanan, dan tidak lagi mental saat digeser cepat atau ditekan berulang. Ikon tab aktif membesar halus dan warnanya berubah bertahap.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.3 (Build 203)
 
 - **Polesan Animasi Navigasi:** Warna ikon dan label navigasi bawah kini berubah bertahap mengikuti kapsul indikator, kapsul sedikit memanjang lentur saat digeser, dan menempel ke tab tujuan dengan pegas halus.
