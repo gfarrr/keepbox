@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.1 (Build 201)
+
+- **Navigasi Bawah Bisa Digeser:** Kapsul navigasi bawah kini dapat ditekan lalu digeser mengikuti jari, dengan ikon tab yang dilewati menyala dan getaran halus. Halaman tidak berpindah selama jari masih menempel agar tetap ringan; halaman berpindah sekali saat jari dilepas dan kapsul menempel ke tab tujuan. Ketukan biasa tetap bekerja seperti sebelumnya.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.3 (Build 200)
 
 - **Terjemahan Lirik Pakai AI (Opsional):** Di Pengaturan bagian Bahasa/Lirik kini ada pilihan sumber terjemahan. MyMemory tetap bawaan gratis tanpa kunci. Bila memilih AI, pengguna dapat memakai kunci API miliknya sendiri dari Gemini, layanan OpenAI-compatible, atau endpoint custom, dengan model dan temperatur yang bebas diatur (bawaan 0,3). Seluruh lirik diterjemahkan sekali jalan agar AI memahami konteks lagu, dengan jumlah baris yang divalidasi persis sama sehingga sapuan karaoke tetap sinkron.
