@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.8 (Build 208)
+
+- **Kapsul Navigasi Bersih:** Garis tepi kapsul indikator dihapus total dan isian cyan-nya diperdalam, sehingga tidak ada lagi putih-putih di sekeliling kapsul saat ditekan atau digeser.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.7 (Build 207)
 
 - **Perbaikan Morph Navigasi:** Kilau putih kapsul indikator dihapus dan garis tepinya dilembutkan serta memudar saat kapsul memanjang, sehingga tidak ada bayangan putih besar atau segi empat tajam saat navigasi ditekan dan digeser.
