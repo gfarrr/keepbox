@@ -175,6 +175,7 @@ fun SettingsScreen(
     onChangeEqBassBoost: (Int) -> Unit = {},
     onChangeEqTrebleBoost: (Int) -> Unit = {},
     onChangeAppLanguage: (String) -> Unit = {},
+    onChangeCollectionHiddenMenus: (Set<String>) -> Unit = {},
     onChangeLyricsTargetLanguage: (String) -> Unit = {},
     lyricsAiProvidersWithKey: Set<String> = emptySet(),
     onChangeLyricsTranslationSource: (String) -> Unit = {},
@@ -241,12 +242,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = glass.textPrimary
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = com.example.ui.tr("Kelola Backup Bot, Logging Bot, jaringan, performa upload, cache, dan tampilan Liquid Glass.", "Manage the Backup Bot, Logging Bot, network, upload performance, cache, and Liquid Glass appearance."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = glass.textSecondary
-                )
             }
 
             item {
@@ -254,7 +249,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.SmartToy,
                         title = "A. Backup Bot",
-                        subtitle = com.example.ui.tr("Tujuan utama file & manifest backup", "Main destination for backup files & manifests"),
+                        subtitle = "",
                         iconTint = glass.accentCyan,
                         statusText = botStatusLabel(backupBot.status),
                         statusColor = statusToColor(backupBot.status),
@@ -265,7 +260,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Groups,
                         title = "B. Logging Bot",
-                        subtitle = com.example.ui.tr("Bot terpisah khusus laporan grup log", "Separate bot dedicated to log group reports"),
+                        subtitle = "",
                         iconTint = glass.accentViolet,
                         statusText = botStatusLabel(loggingBot.status),
                         statusColor = statusToColor(loggingBot.status),
@@ -277,7 +272,7 @@ fun SettingsScreen(
                         SettingsMenuRow(
                             icon = Icons.Default.Notifications,
                             title = com.example.ui.tr("C. Bot Notifikasi", "C. Notification Bot"),
-                            subtitle = com.example.ui.tr("Bot terpisah khusus teruskan notifikasi", "Separate bot dedicated to forwarding notifications"),
+                            subtitle = "",
                             iconTint = glass.accentCyan,
                             statusText = botStatusLabel(notificationBot.status),
                             statusColor = statusToColor(notificationBot.status),
@@ -337,7 +332,7 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Default.Storage,
                         title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
-                        subtitle = com.example.ui.tr("Cadangkan indeks file_id untuk ganti perangkat", "Back up the file_id index for switching devices"),
+                        subtitle = "",
                         iconTint = glass.accentViolet,
                         testTag = "settings_menu_catalog",
                         onClick = { selectedCategory = SettingsCategory.CATALOG }
@@ -2030,6 +2025,63 @@ fun SettingsScreen(
                         }
                     }
                 }
+                item {
+                    LiquidGlassCard {
+                        LiquidSectionHeader(
+                            icon = Icons.Default.FolderOpen,
+                            title = com.example.ui.tr("Menu Atas Koleksi", "Collection Top Menu"),
+                            subtitle = com.example.ui.tr("Pilih menu yang tampil di halaman Koleksi", "Choose which menus show on the Collection page"),
+                            iconTint = glass.accentCyan
+                        )
+                        val hidden = settings.collectionHiddenMenus
+                        fun toggle(key: String, show: Boolean) {
+                            onChangeCollectionHiddenMenus(
+                                if (show) hidden - key else hidden + key
+                            )
+                        }
+                        @Composable
+                        fun MenuToggle(key: String, label: String, alwaysOn: Boolean = false) {
+                            SettingToggleRow(
+                                title = label,
+                                subtitle = if (alwaysOn) com.example.ui.tr("Selalu tampil", "Always shown") else "",
+                                checked = alwaysOn || key !in hidden,
+                                onCheckedChange = { show -> if (!alwaysOn) toggle(key, show) },
+                                toggleModifier = Modifier.testTag("toggle_collection_menu_$key")
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(com.example.ui.tr("Kategori", "Categories"), style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                        MenuToggle("cat_all", com.example.ui.tr("Semua", "All"), alwaysOn = true)
+                        MenuToggle("cat_photo", com.example.ui.tr("Foto", "Photos"))
+                        MenuToggle("cat_video", com.example.ui.tr("Video", "Videos"))
+                        MenuToggle("cat_file", com.example.ui.tr("File", "Files"))
+                        MenuToggle("cat_music", com.example.ui.tr("Musik", "Music"))
+                        MenuToggle("cat_love", "Love")
+                        MenuToggle("cat_folder", "Folder")
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = glass.divider)
+                        Text(com.example.ui.tr("Status Backup", "Backup Status"), style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                        MenuToggle("status_all", com.example.ui.tr("Semua", "All"), alwaysOn = true)
+                        MenuToggle("status_backed_up", com.example.ui.tr("Sudah Backup", "Backed Up"))
+                        MenuToggle("status_cloud_only", com.example.ui.tr("Hanya Cloud", "Cloud Only"))
+                        MenuToggle("status_in_progress", com.example.ui.tr("Proses", "In Progress"))
+                        MenuToggle("status_not_backed_up", com.example.ui.tr("Belum Backup", "Not Backed Up"))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = glass.divider)
+                        Text(com.example.ui.tr("Lainnya", "Other"), style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                        MenuToggle("other_search", com.example.ui.tr("Ikon pencarian", "Search icon"))
+                        MenuToggle("other_sort", com.example.ui.tr("Urutkan", "Sort"))
+                        MenuToggle("other_layout", com.example.ui.tr("Tampilan grid/daftar", "Grid/list view"))
+                        MenuToggle("other_count", com.example.ui.tr("Jumlah item", "Item count"))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LiquidGlassButton(
+                            text = com.example.ui.tr("Tampilkan Semua", "Show All"),
+                            icon = Icons.Default.CheckCircle,
+                            onClick = { onChangeCollectionHiddenMenus(emptySet()) },
+                            modifier = Modifier.fillMaxWidth(),
+                            isPrimary = false,
+                            testTag = "btn_collection_menu_show_all"
+                        )
+                    }
+                }
             }
         }
     }
@@ -2118,7 +2170,7 @@ private fun autoClearIntervalLabel(interval: AutoClearCacheInterval): String = w
 private fun botStatusLabel(status: BotConfigStatus): String = when (status) {
     BotConfigStatus.BELUM_DIKONFIGURASI -> com.example.ui.tr("BELUM DIKONFIGURASI", "NOT CONFIGURED")
     BotConfigStatus.BELUM_DIVERIFIKASI -> com.example.ui.tr("BELUM DIVERIFIKASI", "NOT VERIFIED")
-    BotConfigStatus.BERHASIL -> com.example.ui.tr("BERHASIL", "CONNECTED")
+    BotConfigStatus.BERHASIL -> com.example.ui.tr("Terhubung", "Connected")
     BotConfigStatus.GAGAL -> com.example.ui.tr("GAGAL", "FAILED")
 }
 
@@ -2222,14 +2274,16 @@ private fun SettingsMenuRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = glass.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = glass.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (subtitle.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -2240,7 +2294,19 @@ private fun SettingsMenuRow(
         }
         if (statusText != null && statusColor != null) {
             Spacer(modifier = Modifier.width(8.dp))
-            LiquidStatusPill(text = statusText, color = statusColor, compact = true)
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = glass.textSecondary,
+                maxLines = 1
+            )
         }
         Spacer(modifier = Modifier.width(4.dp))
         Icon(
