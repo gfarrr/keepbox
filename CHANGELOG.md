@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.9 (Build 209)
+
+- **Navigasi Kembali ke Beta.4:** Tampilan kapsul navigasi bawah dikembalikan persis seperti beta.4 yang sudah disukai, tanpa morph bentuk dan crossfade ikon.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.8 (Build 208)
 
 - **Kapsul Navigasi Bersih:** Garis tepi kapsul indikator dihapus total dan isian cyan-nya diperdalam, sehingga tidak ada lagi putih-putih di sekeliling kapsul saat ditekan atau digeser.
