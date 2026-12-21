@@ -8,11 +8,19 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini:
+ambil versi resmi terbaru di sini (sekarang **v1.8.0** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v1.8.0
+
+- Beranda didesain ulang, sekarang ada orb Siaga-nya. status backup jadi lebih gampang dilihat sekilas.
+- Koleksi, Aktivitas, sama Pengaturan juga ikut didesain ulang, lebih rapi dan enak dipakai.
+- menu atas di Koleksi sekarang ada toggle-toggle-nya, tinggal nyalain atau matiin yang lagi kepake aja.
+- navigasi bawah liquid glass-nya sekarang bisa di-drag, digeser-geser pakai jempol gitu. cobain deh, seru wkwk.
+- terjemahan lirik pakai AI juga ada, pakai API key kamu sendiri ya, jadi nggak numpang punyaku.
 
 ## screenshot
 
