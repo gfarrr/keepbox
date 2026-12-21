@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.0-beta.1 (Build 211)
+
+- **Beranda Baru:** Tampilan Beranda dirombak lebih minimalis dengan bola kaca Siaga bergerak di tengah, aura dan ring cahaya lembut yang mengikuti warna tema, angka total backup besar, status dua bot dalam satu kapsul, tombol Backup Sekarang, dan dua aksi cepat Foto/Video serta Pilih File. Username dan ID bot tidak lagi ditampilkan di Beranda.
+- Peringatan izin, progres transfer, saklar Auto Backup, Pindai Lama, dan pintasan tetap tersedia. Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4 (Build 210)
 
 - **Navigasi Bawah Cair:** Bilah navigasi bawah kini bisa ditekan dan digeser. Kapsul indikator meluncur mengikuti jari dengan gerakan pegas yang halus, memanjang saat berpindah, dan menempel manis di tujuan tanpa memantul. Halaman berpindah hanya saat jari dilepas, sehingga geseran tidak membuat aplikasi terasa berat.
