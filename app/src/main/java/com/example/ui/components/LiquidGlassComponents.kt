@@ -1025,18 +1025,10 @@ fun LiquidGlassBottomBar(
                                 alpha = if (glass.isDark) 0.22f else 0.16f
                             )
                         )
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.White.copy(
-                                    alpha = if (glass.isDark) 0.14f else 0.30f
-                                ),
-                                0.5f to Color.White.copy(alpha = 0f)
-                            )
-                        )
                         .border(
                             1.dp,
                             glass.accentCyan.copy(
-                                alpha = if (glass.isDark) 0.45f else 0.36f
+                                alpha = (if (glass.isDark) 0.28f else 0.22f) * (1f - lag * 0.85f)
                             ),
                             pillMorphShape
                         )
