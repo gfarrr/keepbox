@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.7.4 (Build 210)
+
+- **Navigasi Bawah Cair:** Bilah navigasi bawah kini bisa ditekan dan digeser. Kapsul indikator meluncur mengikuti jari dengan gerakan pegas yang halus, memanjang saat berpindah, dan menempel manis di tujuan tanpa memantul. Halaman berpindah hanya saat jari dilepas, sehingga geseran tidak membuat aplikasi terasa berat.
+- **Ketukan Cepat Tetap Halus:** Menekan tab bergantian dengan cepat membuat kapsul meluncur dari posisi terakhirnya tanpa menghilang atau bergetar, dan geseran cepat tidak lagi memantul.
+- **Ikon dan Warna Bertahap:** Ikon serta label tab berubah warna secara bertahap mengikuti kapsul, dengan getaran halus saat melewati tab lain.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.9 (Build 209)
 
 - **Navigasi Kembali ke Beta.4:** Tampilan kapsul navigasi bawah dikembalikan persis seperti beta.4 yang sudah disukai, tanpa morph bentuk dan crossfade ikon.
