@@ -3,7 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.onSizeChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -952,6 +952,7 @@ fun LiquidGlassBottomBar(
     val latestItems by rememberUpdatedState(items)
     val latestSelectedIndex by rememberUpdatedState(selectedIndex)
     val latestItemWidthPx by rememberUpdatedState(itemWidthPx)
+    val latestRowSize by rememberUpdatedState(rowSize)
     fun targetX(index: Int) = index * (itemWidthPx + spacingPx)
     fun indexAt(x: Float): Int {
         if (itemWidthPx <= 0f) return selectedIndex
@@ -1028,7 +1029,11 @@ fun LiquidGlassBottomBar(
                                 val change = event.changes.firstOrNull { it.id == down.id }
                                     ?: break
                                 if (change.changedToUpOrCanceled()) {
-                                    cancelled = change.isCanceled
+                                    // Lepas di luar kapsul = batal, pill balik.
+                                    cancelled = change.position.x < 0f ||
+                                        change.position.x > latestRowSize.width ||
+                                        change.position.y < 0f ||
+                                        change.position.y > latestRowSize.height
                                     break
                                 }
                                 val idx = indexAtLatest(change.position.x)
