@@ -648,6 +648,7 @@ fun CollectionScreen(
     onCreateFolderAndAddItem: (BackupItemEntity, String) -> Unit = { _, _ -> },
     onRemoveItemFromFolder: (BackupItemEntity) -> Unit = {},
     onToggleFavorite: (BackupItemEntity) -> Unit = {},
+    hiddenMenus: Set<String> = emptySet(),
     bottomContentPadding: Dp = 115.dp
 ) {
     val context = LocalContext.current
@@ -682,6 +683,28 @@ fun CollectionScreen(
     var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     var isGridView by remember { mutableStateOf(true) }
     var selectedStatusFilter by remember { mutableStateOf(CollectionStatusFilter.ALL) }
+    // Menu atas yang disembunyikan dari Pengaturan: filter aktif yang
+    // disembunyikan jatuh kembali ke Semua agar tidak terjebak.
+    LaunchedEffect(hiddenMenus, selectedTab) {
+        if (selectedTab != CollectionTab.ALL &&
+            "cat_${selectedTab.name.lowercase()}" in hiddenMenus
+        ) {
+            onSelectTab(CollectionTab.ALL)
+            onOpenFolder(null)
+        }
+    }
+    LaunchedEffect(hiddenMenus, selectedStatusFilter) {
+        val key = when (selectedStatusFilter) {
+            CollectionStatusFilter.ALL -> null
+            CollectionStatusFilter.BACKED_UP -> "status_backed_up"
+            CollectionStatusFilter.CLOUD_ONLY -> "status_cloud_only"
+            CollectionStatusFilter.IN_PROGRESS -> "status_in_progress"
+            CollectionStatusFilter.NOT_BACKED_UP -> "status_not_backed_up"
+        }
+        if (key != null && key in hiddenMenus) {
+            selectedStatusFilter = CollectionStatusFilter.ALL
+        }
+    }
 
     val languageCode = com.example.ui.AppLanguageState.code
     var builtSnapshot by remember {
@@ -901,6 +924,7 @@ fun CollectionScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if ("other_count" !in hiddenMenus) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = when {
@@ -914,8 +938,10 @@ fun CollectionScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    }
                 }
 
+                if ("other_search" !in hiddenMenus) {
                 Spacer(modifier = Modifier.width(8.dp))
 
                 IconButton(
@@ -930,13 +956,14 @@ fun CollectionScreen(
                         tint = if (searchExpanded || searchQuery.isNotBlank()) glass.accentCyan else glass.textPrimary
                     )
                 }
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
         // Search Bar: hanya tampil saat ikon cari diketuk / ada query
-        AnimatedVisibility(visible = searchExpanded || searchQuery.isNotBlank()) {
+        AnimatedVisibility(visible = "other_search" !in hiddenMenus && (searchExpanded || searchQuery.isNotBlank())) {
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
@@ -987,7 +1014,7 @@ fun CollectionScreen(
             modifier = Modifier.fillMaxWidth(),
             rowModifier = Modifier.testTag("collection_category_tabs")
         ) {
-            CollectionTab.entries.forEach { tab ->
+            CollectionTab.entries.filter { it == CollectionTab.ALL || "cat_${it.name.lowercase()}" !in hiddenMenus }.forEach { tab ->
                 val selected = tab == selectedTab
                 Column(
                     modifier = Modifier
@@ -1095,7 +1122,7 @@ fun CollectionScreen(
                 onClick = { selectedStatusFilter = CollectionStatusFilter.ALL },
                 testTag = "filter_status_all"
             )
-            StatusFilterChip(
+            if ("status_backed_up" !in hiddenMenus) StatusFilterChip(
                 label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Sudah Backup (…)", "Backed Up (…)") else tr("Sudah Backup ($backedUpCount)", "Backed Up ($backedUpCount)"),
                 icon = Icons.Default.CheckCircle,
                 accentColor = glass.statusSuccess,
@@ -1109,7 +1136,7 @@ fun CollectionScreen(
                 },
                 testTag = "filter_status_backed_up"
             )
-            StatusFilterChip(
+            if ("status_cloud_only" !in hiddenMenus) StatusFilterChip(
                 label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Hanya Cloud (…)", "Cloud Only (…)") else tr("Hanya Cloud ($cloudOnlyCount)", "Cloud Only ($cloudOnlyCount)"),
                 icon = Icons.Default.CloudDone,
                 accentColor = glass.badgeCloudOnly,
@@ -1123,7 +1150,7 @@ fun CollectionScreen(
                 },
                 testTag = "filter_status_cloud_only"
             )
-            StatusFilterChip(
+            if ("status_in_progress" !in hiddenMenus) StatusFilterChip(
                 label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Proses (…)", "In Progress (…)") else tr("Proses ($inProgressCount)", "In Progress ($inProgressCount)"),
                 icon = Icons.Default.Schedule,
                 accentColor = glass.statusWarning,
@@ -1137,7 +1164,7 @@ fun CollectionScreen(
                 },
                 testTag = "filter_status_in_progress"
             )
-            StatusFilterChip(
+            if ("status_not_backed_up" !in hiddenMenus) StatusFilterChip(
                 label = if ((isSnapshotStale || !isCatalogLoaded) && flattenedRows.isEmpty()) tr("Belum Backup (…)", "Not Backed Up (…)") else tr("Belum Backup ($notBackedUpCount)", "Not Backed Up ($notBackedUpCount)"),
                 icon = Icons.Default.CloudUpload,
                 accentColor = glass.badgeInfo,
@@ -1159,14 +1186,14 @@ fun CollectionScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
+            if ("other_count" !in hiddenMenus) Text(
                 text = if (isFolderListVisible) tr("${folders.size} folder", "${folders.size} folders")
                     else tr("${headerDisplayedCount} item", "${headerDisplayedCount} items"),
                 style = MaterialTheme.typography.labelMedium,
                 color = glass.textSecondary
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
+                if ("other_sort" !in hiddenMenus) Box {
                     IconButton(
                         onClick = { sortMenuExpanded = true },
                         modifier = Modifier.size(38.dp).testTag("btn_sort_collection")
@@ -1197,7 +1224,7 @@ fun CollectionScreen(
                         }
                     }
                 }
-                IconButton(
+                if ("other_layout" !in hiddenMenus) IconButton(
                     onClick = { isGridView = !isGridView },
                     modifier = Modifier.size(38.dp).testTag("btn_toggle_gallery_layout")
                 ) {
