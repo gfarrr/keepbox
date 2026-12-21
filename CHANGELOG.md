@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.0-beta.2 (Build 212)
+
+- **Koleksi Lebih Lega:** Bagian atas Koleksi dirombak ringkas. Header hanya judul, jumlah item, dan ikon pencarian. Kategori menjadi tab teks dengan garis bawah, menu status backup tetap lengkap sebagai teks kecil bertitik warna, dan grid bersih tanpa nama file serta ukuran di tiap thumbnail.
+- Semua fungsi tetap sama: pencarian, sortir, tampilan grid/daftar, Love, Folder, pilih banyak, restore, download, dan hapus. Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.8.0-beta.1 (Build 211)
 
 - **Beranda Baru:** Tampilan Beranda dirombak lebih minimalis dengan bola kaca Siaga bergerak di tengah, aura dan ring cahaya lembut yang mengikuti warna tema, angka total backup besar, status dua bot dalam satu kapsul, tombol Backup Sekarang, dan dua aksi cepat Foto/Video serta Pilih File. Username dan ID bot tidak lagi ditampilkan di Beranda.
