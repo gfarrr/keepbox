@@ -876,6 +876,7 @@ private fun CollectionRoute(
     val collectionFolderMemberships by viewModel.collectionFolderMemberships.collectAsStateWithLifecycle()
     val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
     val openCollectionFolderId by viewModel.openCollectionFolderId.collectAsStateWithLifecycle()
+    val settings by viewModel.settingsState.collectAsStateWithLifecycle()
 
     CollectionScreen(
         items = catalogItems,
@@ -885,6 +886,7 @@ private fun CollectionRoute(
         searchQuery = searchQuery,
         sortOption = sortOption,
         onSelectTab = viewModel::setCollectionTab,
+        hiddenMenus = settings.collectionHiddenMenus,
         onSearchQueryChange = viewModel::setSearchQuery,
         onSortOptionChange = viewModel::setSortOption,
         onItemClick = viewModel::onCollectionItemPrimaryClick,
@@ -1059,6 +1061,7 @@ private fun SettingsRoute(
         onChangeEqBassBoost = viewModel::setEqBassBoost,
         onChangeEqTrebleBoost = viewModel::setEqTrebleBoost,
         onChangeAppLanguage = viewModel::setAppLanguage,
+        onChangeCollectionHiddenMenus = viewModel::setCollectionHiddenMenus,
         onChangeLyricsTargetLanguage = viewModel::setLyricsTargetLanguage,
         lyricsAiProvidersWithKey = lyricsAiProvidersWithKey,
         onChangeLyricsTranslationSource = viewModel::setLyricsTranslationSource,
