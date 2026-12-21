@@ -1,5 +1,17 @@
 ## Catatan Rilis
 
+### v1.8.0 (Build 215)
+
+Update besar tampilan Keepbox. Empat halaman utama dirombak lebih minimalis dengan material Liquid Glass yang tetap hidup, dan semua warna mengikuti tema yang dipilih.
+
+- **Beranda Baru:** Bola kaca Siaga bergerak di tengah dengan aura, ring cahaya, dan partikel lembut. Angka total backup tampil besar, status dua bot dalam satu kapsul, tombol Backup Sekarang, dan dua aksi cepat Foto/Video serta Pilih File. Username dan ID bot tidak lagi ditampilkan di Beranda.
+- **Koleksi Lebih Lega:** Header hanya judul, jumlah item, dan ikon pencarian. Kategori menjadi tab teks dengan garis bawah, menu status backup tetap lengkap sebagai teks kecil bertitik warna, dan grid bersih tanpa nama file serta ukuran di tiap thumbnail.
+- **Aktivitas Lebih Ringkas:** Tab Aktivitas, Log, dan Diagnostik menjadi tab teks ringan, filter transfer tetap lengkap, dan Diagnostik memakai bahasa yang lebih mudah dipahami dengan detail teknis tersembunyi di balik tombol. Pemeriksaan ulang kosong yang dibatalkan tidak lagi ditampilkan sebagai kegagalan merah.
+- **Pengaturan Lebih Bersih:** Daftar Pengaturan ramping satu baris per menu dengan nilai penting di sisi kanan, tanpa teks penjelasan panjang. Status bot ditampilkan sebagai titik hijau dan tulisan Terhubung.
+- **Atur Menu Atas Koleksi:** Di Pengaturan bagian Tampilan ada saklar untuk menampilkan atau menyembunyikan menu atas Koleksi, terpisah dalam grup Kategori, Status Backup, dan Lainnya, dengan tombol Tampilkan Semua untuk mengembalikan semuanya.
+- Cara kerja backup otomatis, latar belakang, dan semua data tidak berubah.
+
+
 ### v1.8.0-beta.4 (Build 214)
 
 - **Pengaturan Lebih Bersih:** Daftar Pengaturan kini ramping satu baris per menu dengan nilai penting di sisi kanan, tanpa teks penjelasan panjang. Status bot ditampilkan sebagai titik hijau dan tulisan Terhubung.
