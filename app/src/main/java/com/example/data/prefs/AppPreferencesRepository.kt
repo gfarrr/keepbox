@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -213,7 +214,13 @@ data class BackupSettingsState(
     val eqBassBoostMb: Int = 0,
     val eqTrebleBoostMb: Int = 0,
     val appLanguage: String = "id",
-    val lyricsTargetLanguage: String = "id"
+    val lyricsTargetLanguage: String = "id",
+    // Terjemahan lirik AI (opsional, kunci milik pengguna di vault terenkripsi).
+    val lyricsTranslationSource: String = "mymemory", // mymemory | ai
+    val lyricsAiProvider: String = "gemini", // gemini | openai | custom
+    val lyricsAiModel: String = "",
+    val lyricsAiBaseUrl: String = "",
+    val lyricsAiTemperature: Float = 0.3f
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -311,6 +318,11 @@ class AppPreferencesRepository(private val context: Context) {
         val EQ_TREBLE_BOOST = intPreferencesKey("eq_treble_boost_mb_v1")
         val APP_LANGUAGE = stringPreferencesKey("app_language_v1")
         val LYRICS_TARGET_LANGUAGE = stringPreferencesKey("lyrics_target_language_v1")
+        val LYRICS_TRANSLATION_SOURCE = stringPreferencesKey("lyrics_translation_source_v1")
+        val LYRICS_AI_PROVIDER = stringPreferencesKey("lyrics_ai_provider_v1")
+        val LYRICS_AI_MODEL = stringPreferencesKey("lyrics_ai_model_v1")
+        val LYRICS_AI_BASE_URL = stringPreferencesKey("lyrics_ai_base_url_v1")
+        val LYRICS_AI_TEMPERATURE = floatPreferencesKey("lyrics_ai_temperature_v1")
         val PERSISTED_PENDING_MEDIA_URIS = stringSetPreferencesKey("persisted_pending_media_uris_v3")
         val PERSISTED_DIRTY_MEDIA_EVENT = booleanPreferencesKey("persisted_dirty_media_event_v4")
         val PERSISTED_DIRTY_SAF_TREES = stringSetPreferencesKey("persisted_dirty_saf_trees_v4")
@@ -385,7 +397,12 @@ class AppPreferencesRepository(private val context: Context) {
             eqBassBoostMb = (prefs[Keys.EQ_BASS_BOOST] ?: 0).coerceIn(0, 1200),
             eqTrebleBoostMb = (prefs[Keys.EQ_TREBLE_BOOST] ?: 0).coerceIn(0, 1200),
             appLanguage = prefs[Keys.APP_LANGUAGE] ?: "id",
-            lyricsTargetLanguage = prefs[Keys.LYRICS_TARGET_LANGUAGE] ?: "id"
+            lyricsTargetLanguage = prefs[Keys.LYRICS_TARGET_LANGUAGE] ?: "id",
+            lyricsTranslationSource = prefs[Keys.LYRICS_TRANSLATION_SOURCE] ?: "mymemory",
+            lyricsAiProvider = prefs[Keys.LYRICS_AI_PROVIDER] ?: "gemini",
+            lyricsAiModel = prefs[Keys.LYRICS_AI_MODEL] ?: "",
+            lyricsAiBaseUrl = prefs[Keys.LYRICS_AI_BASE_URL] ?: "",
+            lyricsAiTemperature = (prefs[Keys.LYRICS_AI_TEMPERATURE] ?: 0.3f).coerceIn(0f, 2f)
         )
     }
 
@@ -601,6 +618,50 @@ class AppPreferencesRepository(private val context: Context) {
         latestCachedSnapshot = latestCachedSnapshot.copy(lyricsTargetLanguage = code)
         context.dataStore.edit { prefs ->
             prefs[Keys.LYRICS_TARGET_LANGUAGE] = code
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsTranslationSource(source: String) {
+        val clean = if (source == "ai") "ai" else "mymemory"
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsTranslationSource = clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_TRANSLATION_SOURCE] = clean
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsAiProvider(provider: String) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsAiProvider = provider)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_AI_PROVIDER] = provider
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsAiModel(model: String) {
+        val clean = model.trim()
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsAiModel = clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_AI_MODEL] = clean
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsAiBaseUrl(baseUrl: String) {
+        val clean = baseUrl.trim()
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsAiBaseUrl = clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_AI_BASE_URL] = clean
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    suspend fun setLyricsAiTemperature(temperature: Float) {
+        val clean = temperature.coerceIn(0f, 2f)
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsAiTemperature = clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_AI_TEMPERATURE] = clean
             latestCachedSnapshot = mapPreferences(prefs)
         }
     }
