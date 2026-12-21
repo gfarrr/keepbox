@@ -306,66 +306,70 @@ fun ActivityAndQueueScreen(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = com.example.ui.tr("Aktivitas Transfer", "Transfer Activity"),
+            text = com.example.ui.tr("Aktivitas", "Activity"),
             style = MaterialTheme.typography.headlineMedium,
             color = glass.textPrimary
         )
         Spacer(modifier = Modifier.height(2.dp))
+        val activeTotalHeader = activeUploadItems.size + activeDownloadRestoreItems.size
         Text(
-            text = tr("Pantau upload, download, restore, antrean, log Telegram, dan diagnostik 24/7.", "Monitor uploads, downloads, restores, the queue, Telegram logs, and 24/7 diagnostics."),
+            text = if (activeTotalHeader > 0) {
+                tr("Pemantauan aktif • $activeTotalHeader transfer berjalan • ${waitingQueueItems.size} antre", "Monitoring active • $activeTotalHeader transfers running • ${waitingQueueItems.size} queued")
+            } else {
+                tr("Pemantauan aktif • ${waitingQueueItems.size} antre", "Monitoring active • ${waitingQueueItems.size} queued")
+            },
             style = MaterialTheme.typography.bodySmall,
-            color = glass.textSecondary
+            color = glass.textSecondary,
+            modifier = Modifier.testTag("queue_pill_status")
+        )
+        Text(
+            text = tr("${maxConcurrentUploads.coerceIn(1, 5)} file bersamaan • kecepatan ${uploadSpeedMode.label.lowercase()}", "${maxConcurrentUploads.coerceIn(1, 5)} files at once • ${uploadSpeedMode.label.lowercase()} speed") +
+                (BackupAndRestoreOrchestrator.formatSpeedBytesPerSec(totalMeasuredSpeedBps)?.let { " • $it" } ?: ""),
+            style = MaterialTheme.typography.labelSmall,
+            color = glass.textSecondary,
+            modifier = Modifier.testTag("queue_pill_concurrency")
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LiquidHorizontalChipRow(modifier = Modifier.fillMaxWidth()) {
-            LiquidStatusPill(
-                text = tr("Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} File", "Concurrency: ${maxConcurrentUploads.coerceIn(1, 5)} Files"),
-                color = glass.accentCyan,
-                modifier = Modifier.testTag("queue_pill_concurrency")
-            )
-            LiquidStatusPill(
-                text = tr("Kecepatan: ${uploadSpeedMode.label}", "Speed: ${uploadSpeedMode.label}"),
-                color = glass.accentViolet,
-                modifier = Modifier.testTag("queue_pill_upload_speed")
-            )
-            val activeTotal = activeUploadItems.size + activeDownloadRestoreItems.size
-            LiquidStatusPill(
-                text = if (activeTotal > 0) {
-                    tr("Aktif: ${activeUploadItems.size} Upload • ${activeDownloadRestoreItems.size} Unduh/Restore", "Active: ${activeUploadItems.size} Uploads • ${activeDownloadRestoreItems.size} Downloads/Restores")
-                } else {
-                    tr("Antrean Tunggu: ${waitingQueueItems.size}", "Waiting Queue: ${waitingQueueItems.size}")
-                },
-                color = if (activeTotal > 0) glass.statusSuccess else glass.statusWarning,
-                modifier = Modifier.testTag("queue_pill_status")
-            )
-            val formattedTotalSpeed = BackupAndRestoreOrchestrator.formatSpeedBytesPerSec(totalMeasuredSpeedBps)
-            if (formattedTotalSpeed != null) {
-                LiquidStatusPill(
-                    text = formattedTotalSpeed,
-                    color = glass.statusSuccess,
-                    icon = Icons.Default.Speed,
-                    modifier = Modifier.testTag("queue_pill_measured_speed")
-                )
-            }
-        }
-
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Segmented Sub-Tab (rapi tanpa teks meluber)
-        val subTabOptions = remember(displayItems.size, logs.size, systemDiagnostics.size, AppLanguageState.code) {
-            listOf(
-                LiquidSegmentOption(tr("Aktivitas (${displayItems.size})", "Activity (${displayItems.size})"), "activity_subtab_0"),
-                LiquidSegmentOption(tr("Log (${logs.size})", "Log (${logs.size})"), "activity_subtab_1"),
-                LiquidSegmentOption(tr("Diagnostik (${systemDiagnostics.size})", "Diagnostics (${systemDiagnostics.size})"), "activity_subtab_2")
-            )
-        }
-        LiquidSegmentedBar(
-            options = subTabOptions,
-            selectedIndex = selectedSubTab,
-            onSelect = { selectedSubTab = it }
+        // Tab teks ringan dengan garis bawah
+        val subTabLabels = listOf(
+            tr("Aktivitas (${displayItems.size})", "Activity (${displayItems.size})"),
+            tr("Log (${logs.size})", "Log (${logs.size})"),
+            tr("Diagnostik (${systemDiagnostics.size})", "Diagnostics (${systemDiagnostics.size})")
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            subTabLabels.forEachIndexed { index, label ->
+                val selected = selectedSubTab == index
+                Column(
+                    modifier = Modifier
+                        .clickable { selectedSubTab = index }
+                        .padding(vertical = 6.dp)
+                        .testTag("activity_subtab_$index"),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) glass.textPrimary else glass.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(22.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (selected) glass.accentCyan else Color.Transparent)
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -402,13 +406,37 @@ fun ActivityAndQueueScreen(
                         TransferActivitySectionFilter.WAITING_QUEUE -> glass.statusWarning
                         else -> glass.accentCyan
                     }
-                    LiquidOptionChip(
-                        label = "${sectionFilter.label} ($count)",
-                        selected = isSelected,
-                        accentColor = filterAccent,
-                        onClick = { selectedSectionFilter = sectionFilter },
-                        testTag = "transfer_filter_${sectionFilter.tagSuffix}"
-                    )
+                    Column(
+                        modifier = Modifier
+                            .clickable { selectedSectionFilter = sectionFilter }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("transfer_filter_${sectionFilter.tagSuffix}"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(filterAccent)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "${sectionFilter.label} ($count)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) glass.textPrimary else glass.textSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(if (isSelected) filterAccent else Color.Transparent)
+                        )
+                    }
                 }
             }
 
@@ -586,6 +614,8 @@ private fun SystemDiagnosticsTabContent(
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlassColors.current
+    var showTechnicalDetail by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
 
     val statusColor = when (systemStatus) {
         SystemMonitoringStatus.MONITORING_ACTIVE -> glass.statusSuccess
@@ -846,13 +876,19 @@ private fun SystemDiagnosticsTabContent(
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.textSecondary
                     )
+                    val benignRecheck = lastFailure != null && (
+                        lastFailure.contains("CONTENT_TRIGGER_EMPTY_RECHECK") ||
+                            lastFailure.contains("CANCELLED") ||
+                            lastFailure.contains("Job was cancelled")
+                        )
                     Text(
-                        text = tr(
-                            "• Kegagalan Terakhir: ${lastFailure ?: "Nihil (Sistem Normal)"}",
-                            "• Last Failure: ${lastFailure ?: "None (System Normal)"}"
-                        ),
+                        text = when {
+                            lastFailure == null -> tr("• Sistem normal, tidak ada kegagalan", "• System normal, no failures")
+                            benignRecheck -> tr("• Pemeriksaan ulang kosong dibatalkan, itu normal", "• Empty recheck cancelled, that is normal")
+                            else -> tr("• Kegagalan Terakhir: $lastFailure", "• Last Failure: $lastFailure")
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (lastFailure != null) glass.statusError else glass.statusSuccess
+                        color = if (lastFailure != null && !benignRecheck) glass.statusError else glass.textSecondary
                     )
                 }
             }
@@ -866,6 +902,17 @@ private fun SystemDiagnosticsTabContent(
                     title = tr("Panduan 24/7 (Optimasi Daya)", "24/7 Guide (Power Optimization)"),
                     iconTint = glass.accentCyan
                 )
+                Text(
+                    text = if (showGuide) tr("Sembunyikan panduan", "Hide guide") else tr("Lihat panduan", "Show guide"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.accentCyan,
+                    modifier = Modifier
+                        .clickable { showGuide = !showGuide }
+                        .padding(vertical = 6.dp)
+                        .testTag("btn_toggle_guide_24_7")
+                )
+                if (showGuide) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = tr("Agar Auto Backup tetap berjalan nonstop saat layar mati di Vivo Y20 / Android 11, terapkan 4 langkah optimasi daya ini:", "To keep Auto Backup running nonstop while the screen is off on the Vivo Y20 / Android 11, apply these 4 power-optimization steps:"),
@@ -920,10 +967,25 @@ private fun SystemDiagnosticsTabContent(
                     isPrimary = false,
                     testTag = "btn_open_battery_settings"
                 )
+                }
             }
         }
 
+        item {
+            Text(
+                text = if (showTechnicalDetail) tr("Sembunyikan detail teknis", "Hide technical detail") else tr("Lihat detail teknis", "Show technical detail"),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = glass.accentCyan,
+                modifier = Modifier
+                    .clickable { showTechnicalDetail = !showTechnicalDetail }
+                    .padding(vertical = 6.dp)
+                    .testTag("btn_toggle_technical_detail")
+            )
+        }
+
         // 3. Header Riwayat Event
+        if (showTechnicalDetail) {
         item {
             Text(
                 text = tr("Riwayat Diagnostik Latar Belakang (${systemDiagnostics.size})", "Background Diagnostics History (${systemDiagnostics.size})"),
@@ -959,6 +1021,7 @@ private fun SystemDiagnosticsTabContent(
                     formattedTime = formattedTime
                 )
             }
+        }
         }
     }
 }
