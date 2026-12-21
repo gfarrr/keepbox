@@ -3892,6 +3892,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setCollectionHiddenMenus(hidden: Set<String>) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setCollectionHiddenMenus(hidden)
+        }
+    }
+
     fun setAppLanguage(code: String) {
         com.example.ui.AppLanguageState.code = code
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
