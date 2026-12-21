@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.0-beta.3 (Build 213)
+
+- **Aktivitas Lebih Ringkas:** Header Aktivitas kini hanya judul dan satu baris status. Tab Aktivitas, Log, dan Diagnostik menjadi tab teks ringan, filter transfer tetap lengkap sebagai teks kecil bertitik warna, dan Diagnostik memakai bahasa yang lebih mudah dipahami dengan detail teknis tersembunyi di balik tombol.
+- Pemeriksaan ulang kosong yang dibatalkan tidak lagi ditampilkan sebagai kegagalan merah. Semua fungsi transfer, log, dan diagnostik tetap sama, dan cara kerja backup otomatis tidak berubah.
+
+
 ### v1.8.0-beta.2 (Build 212)
 
 - **Koleksi Lebih Lega:** Bagian atas Koleksi dirombak ringkas. Header hanya judul, jumlah item, dan ikon pencarian. Kategori menjadi tab teks dengan garis bawah, menu status backup tetap lengkap sebagai teks kecil bertitik warna, dan grid bersih tanpa nama file serta ukuran di tiap thumbnail.
