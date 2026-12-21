@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.2 (Build 202)
+
+- **Perbaikan Navigasi Geser:** Kapsul indikator navigasi bawah kini setinggi bar navigasi, tidak lagi memanjang memenuhi layar.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.1 (Build 201)
 
 - **Navigasi Bawah Bisa Digeser:** Kapsul navigasi bawah kini dapat ditekan lalu digeser mengikuti jari, dengan ikon tab yang dilewati menyala dan getaran halus. Halaman tidak berpindah selama jari masih menempel agar tetap ringan; halaman berpindah sekali saat jari dilepas dan kapsul menempel ke tab tujuan. Ketukan biasa tetap bekerja seperti sebelumnya.
