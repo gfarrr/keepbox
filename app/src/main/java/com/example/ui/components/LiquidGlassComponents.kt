@@ -1083,7 +1083,7 @@ fun LiquidGlassBottomBar(
                     modifier = Modifier
                         .offset { IntOffset(pillX.value.roundToInt(), 0) }
                         .width(with(density) { itemWidthPx.toDp() })
-                        .fillMaxHeight()
+                        .height(with(density) { rowSize.height.toDp() })
                         .clip(BottomPillShape24)
                         .background(
                             glass.accentCyan.copy(
