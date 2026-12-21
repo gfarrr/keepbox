@@ -3,7 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -1027,8 +1027,11 @@ fun LiquidGlassBottomBar(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                    ?: break
-                                if (change.changedToUpOrCanceled()) {
+                                if (change == null) {
+                                    cancelled = true
+                                    break
+                                }
+                                if (change.changedToUpIgnoreConsumed()) {
                                     // Lepas di luar kapsul = batal, pill balik.
                                     cancelled = change.position.x < 0f ||
                                         change.position.x > latestRowSize.width ||
