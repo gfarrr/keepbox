@@ -5,7 +5,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -936,53 +940,46 @@ fun LiquidGlassBottomBar(
     val glass = LocalLiquidGlassColors.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val selectedIndex = items.indexOfFirst { it.route == selectedRoute }.coerceAtLeast(0)
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
-    // Indeks pratinjau selama jari menempel. Halaman TIDAK pindah sampai
-    // jari dilepas (keputusan Far, biar ringan); yang bergerak hanya pill.
+    // Pola BitChord (source dari Far): pill tidak pernah nempel ke jari.
+    // Jari hanya menggeser target, pill mengejar target dengan pegas,
+    // jadi tap berulang meluncur dan geser cepat tidak mental.
+    var dragOffset by remember { mutableFloatStateOf(0f) }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
-    val pillX = remember { Animatable(0f) }
-    val pillScale = remember { Animatable(1f) }
-    var pillInitialized by remember { mutableStateOf(false) }
+    var lastHapticTab by remember { mutableIntStateOf(selectedIndex) }
     val spacingPx = with(density) { 4.dp.toPx() }
     val itemWidthPx = if (rowSize.width > 0 && items.isNotEmpty()) {
         (rowSize.width - spacingPx * (items.size - 1)) / items.size
     } else 0f
-    // Nilai terbaru untuk gesture: kunci pointerInput dibuat stabil agar
-    // perubahan hitungan antrean (identitas items baru) tidak membatalkan
-    // drag yang sedang berjalan dan menyangkutkan previewIndex.
+    val stepPx = itemWidthPx + spacingPx
     val latestItems by rememberUpdatedState(items)
     val latestSelectedIndex by rememberUpdatedState(selectedIndex)
-    val latestItemWidthPx by rememberUpdatedState(itemWidthPx)
-    val latestRowSize by rememberUpdatedState(rowSize)
-    fun targetX(index: Int) = index * (itemWidthPx + spacingPx)
-    fun indexAt(x: Float): Int {
-        if (itemWidthPx <= 0f) return selectedIndex
-        return ((x + spacingPx / 2f) / (itemWidthPx + spacingPx)).toInt()
-            .coerceIn(0, items.lastIndex)
-    }
+    val latestStepPx by rememberUpdatedState(stepPx)
+    val latestOnSelect by rememberUpdatedState(onSelect)
 
-    LaunchedEffect(selectedIndex, rowSize.width) {
-        if (itemWidthPx > 0f && previewIndex == null) {
-            if (!pillInitialized) {
-                pillX.snapTo(targetX(selectedIndex))
-                pillInitialized = true
-            } else {
-                pillX.animateTo(
-                    targetX(selectedIndex),
-                    tween(durationMillis = 260, easing = FastOutSlowInEasing)
-                )
-            }
-        }
+    val pillTargetPx = if (stepPx > 0f) selectedIndex * stepPx + dragOffset else 0f
+    val animatedPillOffset by animateFloatAsState(
+        targetValue = pillTargetPx,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "pillOffset"
+    )
+    // Ketertinggalan pill dari targetnya menggerakkan stretch cair:
+    // terlebar di tengah perjalanan, normal lagi saat tiba.
+    val lag = if (stepPx > 0f) {
+        (kotlin.math.abs(pillTargetPx - animatedPillOffset) / stepPx).coerceIn(0f, 1f)
+    } else 0f
+
+    LaunchedEffect(selectedIndex) {
+        dragOffset = 0f
+        previewIndex = null
+        lastHapticTab = selectedIndex
     }
 
     val barSurfaceModifier = Modifier
         .fillMaxWidth()
         .frostedGlassSurface(
             shape = BottomBarShape32,
-            // Kepekatan navigasi bawah 85% (pilihan Far), sama dengan
-            // mini player; permukaan glass lain tidak berubah.
             tint = glass.dockSurface.copy(alpha = 0.85f),
             shadowElevation = 16.dp,
             bottomAlphaFactor = 1f,
@@ -1000,101 +997,17 @@ fun LiquidGlassBottomBar(
             )
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        Box(
-            modifier = barSurfaceModifier
-                .onSizeChanged { rowSize = it }
-                .pointerInput(Unit) {
-                    fun indexAtLatest(x: Float): Int {
-                        val w = latestItemWidthPx
-                        if (w <= 0f) return latestSelectedIndex
-                        return ((x + spacingPx / 2f) / (w + spacingPx)).toInt()
-                            .coerceIn(0, latestItems.lastIndex)
-                    }
-                    fun targetXLatest(index: Int) =
-                        index * (latestItemWidthPx + spacingPx)
-                    awaitPointerEventScope {
-                        while (true) {
-                            val downEvent = awaitPointerEvent()
-                            val down = downEvent.changes.firstOrNull { it.pressed }
-                                ?: continue
-                            var cancelled = false
-                            var current = indexAtLatest(down.position.x)
-                            previewIndex = current
-                            scope.launch { pillScale.animateTo(1.07f, tween(160)) }
-                            scope.launch {
-                                pillX.snapTo(
-                                    (down.position.x - latestItemWidthPx / 2f)
-                                        .coerceIn(0f, targetXLatest(latestItems.lastIndex))
-                                )
-                            }
-                            down.consume()
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null) {
-                                    cancelled = true
-                                    break
-                                }
-                                if (change.changedToUpIgnoreConsumed()) {
-                                    // Lepas di luar kapsul = batal, pill balik.
-                                    cancelled = change.position.x < 0f ||
-                                        change.position.x > latestRowSize.width ||
-                                        change.position.y < 0f ||
-                                        change.position.y > latestRowSize.height
-                                    break
-                                }
-                                val idx = indexAtLatest(change.position.x)
-                                if (idx != current) {
-                                    current = idx
-                                    previewIndex = idx
-                                    haptic.performHapticFeedback(
-                                        HapticFeedbackType.TextHandleMove
-                                    )
-                                }
-                                scope.launch {
-                                    pillX.snapTo(
-                                        (change.position.x - latestItemWidthPx / 2f)
-                                            .coerceIn(0f, targetXLatest(latestItems.lastIndex))
-                                    )
-                                }
-                                change.consume()
-                            }
-                            previewIndex = null
-                            scope.launch {
-                                pillScale.animateTo(
-                                    1f,
-                                    spring(dampingRatio = 0.6f, stiffness = 420f)
-                                )
-                            }
-                            if (!cancelled) {
-                                // Satu-satunya titik pindah halaman: jari lepas.
-                                onSelect(latestItems[current].route)
-                                scope.launch {
-                                    pillX.animateTo(
-                                        targetXLatest(current),
-                                        spring(dampingRatio = 0.72f, stiffness = 380f)
-                                    )
-                                }
-                            } else {
-                                scope.launch {
-                                    pillX.animateTo(
-                                        targetXLatest(latestSelectedIndex),
-                                        spring(dampingRatio = 0.72f, stiffness = 380f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-        ) {
-            // Pill kapsul yang meluncur mengikuti jari / snap ke tab tujuan.
+        Box(modifier = barSurfaceModifier.onSizeChanged { rowSize = it }) {
             if (itemWidthPx > 0f) {
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(pillX.value.roundToInt(), 0) }
-                        .graphicsLayer { scaleX = pillScale.value }
                         .width(with(density) { itemWidthPx.toDp() })
                         .height(with(density) { rowSize.height.toDp() })
+                        .graphicsLayer {
+                            translationX = animatedPillOffset
+                            scaleX = 1f + lag * 0.16f
+                            scaleY = 1f - lag * 0.16f * 0.5f
+                        }
                         .clip(BottomPillShape24)
                         .background(
                             glass.accentCyan.copy(
@@ -1119,7 +1032,53 @@ fun LiquidGlassBottomBar(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var totalDrag = 0f
+                        var dragStartIndex = latestSelectedIndex
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                totalDrag = 0f
+                                dragStartIndex = latestSelectedIndex
+                            },
+                            onDragCancel = {
+                                dragOffset = 0f
+                                previewIndex = null
+                            },
+                            onDragEnd = {
+                                val step = latestStepPx
+                                if (step > 0f) {
+                                    val newIndex = (dragStartIndex + totalDrag / step)
+                                        .coerceIn(0f, latestItems.lastIndex.toFloat())
+                                        .roundToInt()
+                                    if (newIndex != latestSelectedIndex) {
+                                        latestOnSelect(latestItems[newIndex].route)
+                                    }
+                                }
+                                // Halaman pindah hanya di sini, saat jari lepas.
+                                dragOffset = 0f
+                                previewIndex = null
+                            },
+                            onHorizontalDrag = { _, delta ->
+                                val step = latestStepPx
+                                if (step <= 0f) return@detectHorizontalDragGestures
+                                totalDrag += delta
+                                val absolute = (dragStartIndex + totalDrag / step)
+                                    .coerceIn(0f, latestItems.lastIndex.toFloat())
+                                dragOffset = absolute * step -
+                                    latestSelectedIndex * step
+                                val approx = absolute.roundToInt()
+                                previewIndex = approx
+                                if (approx != lastHapticTab) {
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove
+                                    )
+                                    lastHapticTab = approx
+                                }
+                            }
+                        )
+                    },
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1127,7 +1086,7 @@ fun LiquidGlassBottomBar(
                     val isSelected = index == (previewIndex ?: selectedIndex)
                     val itemTint by animateColorAsState(
                         targetValue = if (isSelected) glass.accentCyan else glass.textSecondary,
-                        animationSpec = tween(durationMillis = 220),
+                        animationSpec = tween(durationMillis = 200),
                         label = "navIconTint"
                     )
                     val labelColor by animateColorAsState(
@@ -1136,22 +1095,23 @@ fun LiquidGlassBottomBar(
                         } else {
                             glass.textSecondary
                         },
-                        animationSpec = tween(durationMillis = 220),
+                        animationSpec = tween(durationMillis = 200),
                         label = "navLabelColor"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.08f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                        label = "navIconScale"
                     )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
                             .clip(BottomPillShape24)
-                            .semantics {
-                                role = Role.Tab
-                                selected = item.route == selectedRoute
-                                onClick {
-                                    onSelect(item.route)
-                                    true
-                                }
-                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelect(item.route) }
                             .testTag("nav_${item.route}")
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         contentAlignment = Alignment.Center
@@ -1162,7 +1122,12 @@ fun LiquidGlassBottomBar(
                                     imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                     contentDescription = item.label,
                                     tint = itemTint,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
                                 )
                                 if (item.badgeCount > 0) {
                                     Box(
