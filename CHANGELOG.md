@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.5 (Build 205)
+
+- **Morph Kapsul Navigasi:** Sudut kapsul indikator navigasi bawah kini berubah bentuk cair mengikuti arah dan kecepatan perjalanan, lalu rapi kembali saat tiba. Ikon tab berganti antara outline dan filled secara bertahap.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.4 (Build 204)
 
 - **Animasi Navigasi Cair:** Kapsul indikator navigasi bawah kini meluncur mengejar tujuan dengan pegas halus, memanjang cair di tengah perjalanan, dan tidak lagi mental saat digeser cepat atau ditekan berulang. Ikon tab aktif membesar halus dan warnanya berubah bertahap.
