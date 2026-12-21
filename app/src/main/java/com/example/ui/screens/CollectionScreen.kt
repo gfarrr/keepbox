@@ -155,7 +155,6 @@ import com.example.ui.tr
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidHorizontalChipRow
-import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -680,6 +679,7 @@ fun CollectionScreen(
     var folderPendingDelete by remember { mutableStateOf<CollectionFolderEntity?>(null) }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     var isGridView by remember { mutableStateOf(true) }
     var selectedStatusFilter by remember { mutableStateOf(CollectionStatusFilter.ALL) }
 
@@ -904,12 +904,10 @@ fun CollectionScreen(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = when {
-                            isFolderListVisible -> tr("${folders.size} folder • Album & playlist buatanmu", "${folders.size} folders • Your albums & playlists")
+                            isFolderListVisible -> tr("${folders.size} folder", "${folders.size} folders")
                             selectedTab == CollectionTab.FOLDER && openFolder != null ->
-                                tr("${headerDisplayedCount} item di folder ${openFolder.name}", "${headerDisplayedCount} items in folder ${openFolder.name}")
-                            selectedTab == CollectionTab.LOVE ->
-                                tr("${headerDisplayedCount} item bertanda Love", "${headerDisplayedCount} Love-marked items")
-                            else -> tr("${headerDisplayedCount} item • Ketuk untuk lihat langsung", "${headerDisplayedCount} items • Tap to view instantly")
+                                tr("${headerDisplayedCount} item • ${openFolder.name}", "${headerDisplayedCount} items • ${openFolder.name}")
+                            else -> tr("${headerDisplayedCount} item", "${headerDisplayedCount} items")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = glass.textSecondary,
@@ -920,60 +918,25 @@ fun CollectionScreen(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = { searchExpanded = !searchExpanded },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("btn_search_collection")
                 ) {
-                    IconButton(
-                        onClick = { isGridView = !isGridView },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(glass.fieldSurface)
-                            .border(1.dp, glass.fieldBorder, RoundedCornerShape(14.dp))
-                            .testTag("btn_toggle_gallery_layout")
-                    ) {
-                        Icon(
-                            imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                            contentDescription = if (isGridView) tr("Tampilan Daftar", "List View") else tr("Tampilan Grid Galeri", "Gallery Grid View"),
-                            tint = glass.accentCyan
-                        )
-                    }
-
-                    Box {
-                        LiquidGlassButton(
-                            text = sortOption.label,
-                            icon = Icons.AutoMirrored.Filled.Sort,
-                            onClick = { sortMenuExpanded = true },
-                            isPrimary = false,
-                            testTag = "btn_sort_collection"
-                        )
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false },
-                            shape = RoundedCornerShape(28.dp),
-                            containerColor = glass.dialogSurface,
-                            shadowElevation = 16.dp,
-                            border = BorderStroke(1.dp, glass.glassBorderTop)
-                        ) {
-                            SortOption.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.label) },
-                                    onClick = {
-                                        onSortOptionChange(option)
-                                        sortMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = tr("Cari", "Search"),
+                        tint = if (searchExpanded || searchQuery.isNotBlank()) glass.accentCyan else glass.textPrimary
+                    )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Search Bar
+        // Search Bar: hanya tampil saat ikon cari diketuk / ada query
+        AnimatedVisibility(visible = searchExpanded || searchQuery.isNotBlank()) {
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
@@ -1014,6 +977,7 @@ fun CollectionScreen(
                 cursorColor = glass.accentCyan
             )
         )
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -1025,20 +989,37 @@ fun CollectionScreen(
         ) {
             CollectionTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
-                LiquidOptionChip(
-                    label = when (tab.name) {
-                        "ALL" -> com.example.ui.tr("Semua", "All")
-                        "PHOTO" -> com.example.ui.tr("Foto", "Photos")
-                        "VIDEO" -> com.example.ui.tr("Vidio", "Videos")
-                        "FILE" -> com.example.ui.tr("File", "Files")
-                        "MUSIC" -> com.example.ui.tr("Musik", "Music")
-                        else -> tab.label
-                    },
-                    selected = selected,
-                    accentColor = glass.accentCyan,
-                    onClick = { onSelectTab(tab) },
-                    testTag = "tab_${tab.name.lowercase()}"
-                )
+                Column(
+                    modifier = Modifier
+                        .clickable(onClick = { onSelectTab(tab) })
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("tab_${tab.name.lowercase()}"),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = when (tab.name) {
+                            "ALL" -> com.example.ui.tr("Semua", "All")
+                            "PHOTO" -> com.example.ui.tr("Foto", "Photos")
+                            "VIDEO" -> com.example.ui.tr("Video", "Videos")
+                            "FILE" -> com.example.ui.tr("File", "Files")
+                            "MUSIC" -> com.example.ui.tr("Musik", "Music")
+                            else -> tab.label
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) glass.textPrimary else glass.textSecondary,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(22.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (selected) glass.accentCyan else Color.Transparent)
+                    )
+                }
             }
         }
 
@@ -1104,7 +1085,7 @@ fun CollectionScreen(
         if (!isFolderListVisible) LiquidHorizontalChipRow(
             modifier = Modifier.fillMaxWidth(),
             rowModifier = Modifier.testTag("collection_status_filter_row"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             StatusFilterChip(
                 label = tr("Semua (${items.size})", "All (${items.size})"),
@@ -1172,7 +1153,65 @@ fun CollectionScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        // Baris ramping: jumlah item + sortir + grid/daftar ikon kecil
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isFolderListVisible) tr("${folders.size} folder", "${folders.size} folders")
+                    else tr("${headerDisplayedCount} item", "${headerDisplayedCount} items"),
+                style = MaterialTheme.typography.labelMedium,
+                color = glass.textSecondary
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    IconButton(
+                        onClick = { sortMenuExpanded = true },
+                        modifier = Modifier.size(38.dp).testTag("btn_sort_collection")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = tr("Urutkan: ${sortOption.label}", "Sort: ${sortOption.label}"),
+                            tint = glass.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        shape = RoundedCornerShape(28.dp),
+                        containerColor = glass.dialogSurface,
+                        shadowElevation = 16.dp,
+                        border = BorderStroke(1.dp, glass.glassBorderTop)
+                    ) {
+                        SortOption.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    onSortOptionChange(option)
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { isGridView = !isGridView },
+                    modifier = Modifier.size(38.dp).testTag("btn_toggle_gallery_layout")
+                ) {
+                    Icon(
+                        imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                        contentDescription = if (isGridView) tr("Tampilan Daftar", "List View") else tr("Tampilan Grid Galeri", "Gallery Grid View"),
+                        tint = glass.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         if (isFolderListVisible && isCatalogLoaded) {
             CollectionFolderList(
@@ -1718,43 +1757,40 @@ private fun StatusFilterChip(
     testTag: String
 ) {
     val glass = LocalLiquidGlassColors.current
-    Row(
+    Column(
         modifier = Modifier
-            .clip(PillShape50)
-            .background(
-                if (selected) {
-                    accentColor.copy(alpha = if (glass.isDark) 0.20f else 0.13f)
-                } else {
-                    glass.fieldSurface
-                }
-            )
-            .border(
-                width = 1.dp,
-                color = if (selected) accentColor.copy(alpha = 0.55f) else glass.fieldBorder,
-                shape = PillShape50
-            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 2.dp, vertical = 6.dp)
             .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = accentColor,
-                modifier = Modifier.size(15.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) glass.textPrimary else glass.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = if (selected) accentColor else glass.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .width(22.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (selected) accentColor else Color.Transparent)
         )
     }
 }
@@ -2230,69 +2266,43 @@ private fun GalleryGridTile(
             }
         }
 
-        // Gradien bawah untuk nama file & ukuran + tombol titik 3
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(TileBottomScrimBrush)
-                .padding(start = 7.dp, end = 2.dp, top = 12.dp, bottom = 4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        // Grid bersih: tanpa nama file/ukuran. Menu tetap bisa dibuka
+        // lewat tekan lama (combinedClickable) atau tombol titik tiga kecil.
+        if (!isMultiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                GlassMoreButton(
+                    sizeDp = 26,
+                    iconSizeDp = 14,
+                    contentDescription = tr("Opsi File", "File Options"),
+                    testTag = "btn_more_${item.id}",
+                    onClick = { optionsMenuExpanded = true }
+                )
+                if (optionsMenuExpanded) {
+                    CollectionItemDropdownMenu(
+                        expanded = true,
+                        onDismiss = { optionsMenuExpanded = false },
+                        item = item,
+                        isPhoto = cell.isPhoto,
+                        isVideo = cell.isVideo,
+                        isMusic = cell.isMusic,
+                        badgeState = badgeState,
+                        onOpenPrimary = { onClick(item) },
+                        onEnterMultiSelectClick = { onEnterMultiSelect(item) },
+                        onRestoreClick = { onRestoreClick(item) },
+                        onBackupNowClick = { onBackupNowClick(item) },
+                        onOpenExternalClick = { onOpenExternalClick(item) },
+                        onViewDetailClick = { onViewDetailClick(item) },
+                        onDeleteClick = { onDeleteClick(item) },
+                        isFavorite = isFavorite,
+                        isInOpenFolder = isInOpenFolder,
+                        onToggleFavoriteClick = { onToggleFavorite(item) },
+                        onAddToFolderClick = { onAddToFolderClick(item) },
+                        onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
                     )
-                    Text(
-                        text = cell.formattedSize,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = glass.textSecondary,
-                        maxLines = 1
-                    )
-                }
-
-                if (!isMultiSelectMode) {
-                    Box(modifier = Modifier.padding(start = 2.dp, end = 2.dp)) {
-                        GlassMoreButton(
-                            sizeDp = 36,
-                        iconSizeDp = 18,
-                        contentDescription = tr("Opsi File", "File Options"),
-                        testTag = "btn_more_${item.id}",
-                        onClick = { optionsMenuExpanded = true }
-                    )
-
-                        if (optionsMenuExpanded) {
-                            CollectionItemDropdownMenu(
-                                expanded = true,
-                                onDismiss = { optionsMenuExpanded = false },
-                                item = item,
-                                isPhoto = cell.isPhoto,
-                                isVideo = cell.isVideo,
-                                isMusic = cell.isMusic,
-                                badgeState = badgeState,
-                                onOpenPrimary = { onClick(item) },
-                                onEnterMultiSelectClick = { onEnterMultiSelect(item) },
-                                onRestoreClick = { onRestoreClick(item) },
-                                onBackupNowClick = { onBackupNowClick(item) },
-                                onOpenExternalClick = { onOpenExternalClick(item) },
-                                onViewDetailClick = { onViewDetailClick(item) },
-                                onDeleteClick = { onDeleteClick(item) },
-                                isFavorite = isFavorite,
-                                isInOpenFolder = isInOpenFolder,
-                                onToggleFavoriteClick = { onToggleFavorite(item) },
-                                onAddToFolderClick = { onAddToFolderClick(item) },
-                                onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
-                            )
-                        }
-                    }
                 }
             }
         }
