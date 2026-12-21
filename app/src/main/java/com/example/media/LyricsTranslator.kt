@@ -1,6 +1,11 @@
 package com.example.media
 
 import android.content.Context
+import com.example.data.prefs.AppPreferencesRepository
+import com.example.media.ai.LyricsAiConfig
+import com.example.media.ai.LyricsAiProvider
+import com.example.media.ai.LyricsAiTranslator
+import com.example.security.SecureTokenStore
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -11,9 +16,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * Terjemahan lirik dari internet (MyMemory, gratis tanpa kunci).
- * Hasil hanya disimpan di cacheDir (bisa dibersihkan sistem/pengguna),
- * dibatasi ukuran, tidak permanen di database.
+ * Fasad terjemahan lirik: cache -> AI (bila dipilih pengguna + kunci ada)
+ * -> MyMemory (gratis tanpa kunci, bawaan). Hasil hanya di cacheDir,
+ * dibatasi ukuran, tidak permanen di database. Kunci cache membedakan
+ * sumber/provider/model/bucket temperatur agar hasil tidak tertukar.
  */
 object LyricsTranslator {
     private const val MAX_CACHE_BYTES = 2L * 1024 * 1024
@@ -23,20 +29,62 @@ object LyricsTranslator {
             val clean = lines.map { it.trim() }
             if (clean.all { it.isBlank() }) return@withContext null
             val cacheDir = File(context.cacheDir, "lyrics_translation").apply { mkdirs() }
-            val key = MessageDigest.getInstance("SHA-256")
-                .digest((targetLanguage + "\n" + clean.joinToString("\n")).toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-            val cacheFile = File(cacheDir, "$key.txt")
-            if (cacheFile.exists()) {
-                val cached = runCatching {
-                    val raw = cacheFile.readText()
-                    val sep = raw.indexOf('\n')
-                    val count = raw.substring(0, sep).toIntOrNull()
-                    val bodyLines = raw.substring(sep + 1).split("\n")
-                    if (count == clean.size && bodyLines.size >= count) bodyLines.take(count) else null
-                }.getOrNull()
-                if (cached != null) return@withContext cached
+
+            val settings = try {
+                AppPreferencesRepository(context.applicationContext).getSnapshot()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
             }
+            if (settings?.lyricsTranslationSource == "ai") {
+                val apiKey = runCatching {
+                    SecureTokenStore(context.applicationContext)
+                        .getLyricsAiApiKey(settings.lyricsAiProvider)
+                }.getOrNull()
+                if (!apiKey.isNullOrBlank()) {
+                    val provider = LyricsAiProvider.fromId(settings.lyricsAiProvider)
+                    val config = LyricsAiConfig(
+                        provider = provider,
+                        model = settings.lyricsAiModel,
+                        baseUrl = settings.lyricsAiBaseUrl,
+                        temperature = settings.lyricsAiTemperature
+                    )
+                    val tempBucket = when {
+                        config.effectiveTemperature <= 0.5f -> "rendah"
+                        config.effectiveTemperature <= 1.0f -> "sedang"
+                        else -> "tinggi"
+                    }
+                    val aiCacheFile = File(
+                        cacheDir,
+                        cacheKey(
+                            "ai|${provider.id}|${config.effectiveBaseUrl}|" +
+                                "${config.effectiveModel}|$tempBucket|" +
+                                "$targetLanguage\n" + clean.joinToString("\n")
+                        ) + ".txt"
+                    )
+                    readCache(aiCacheFile, clean.size)?.let { return@withContext it }
+                    val aiResult = try {
+                        LyricsAiTranslator.translateLines(config, apiKey, clean, targetLanguage)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (aiResult != null && aiResult.size == clean.size) {
+                        writeCache(cacheDir, aiCacheFile, aiResult)
+                        return@withContext aiResult
+                    }
+                    // AI gagal: jatuh balik diam-diam ke MyMemory di bawah.
+                }
+            }
+
+            val cacheFile = File(
+                cacheDir,
+                // Kunci lama dipertahankan agar cache MyMemory lama tetap terbaca.
+                cacheKey("$targetLanguage\n" + clean.joinToString("\n")) + ".txt"
+            )
+            readCache(cacheFile, clean.size)?.let { return@withContext it }
             val result = ArrayList<String>(clean.size)
             var index = 0
             while (index < clean.size) {
@@ -53,12 +101,32 @@ object LyricsTranslator {
                 result.addAll(translated)
             }
             if (result.size != clean.size) return@withContext null
-            runCatching {
-                cacheFile.writeText(result.size.toString() + "\n" + result.joinToString("\n"))
-                pruneCache(cacheDir)
-            }
+            writeCache(cacheDir, cacheFile, result)
             result
         }
+
+    private fun cacheKey(raw: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun readCache(cacheFile: File, expectedCount: Int): List<String>? {
+        if (!cacheFile.exists()) return null
+        return runCatching {
+            val raw = cacheFile.readText()
+            val sep = raw.indexOf('\n')
+            val count = raw.substring(0, sep).toIntOrNull()
+            val bodyLines = raw.substring(sep + 1).split("\n")
+            if (count == expectedCount && bodyLines.size >= count) bodyLines.take(count) else null
+        }.getOrNull()
+    }
+
+    private fun writeCache(cacheDir: File, cacheFile: File, result: List<String>) {
+        runCatching {
+            cacheFile.writeText(result.size.toString() + "\n" + result.joinToString("\n"))
+            pruneCache(cacheDir)
+        }
+    }
 
     private fun translateChunk(chunk: List<String>, targetLanguage: String): List<String>? {
         val query = URLEncoder.encode(chunk.joinToString("\n"), "UTF-8")
