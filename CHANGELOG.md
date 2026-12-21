@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.7.4-beta.7 (Build 207)
+
+- **Perbaikan Morph Navigasi:** Kilau putih kapsul indikator dihapus dan garis tepinya dilembutkan serta memudar saat kapsul memanjang, sehingga tidak ada bayangan putih besar atau segi empat tajam saat navigasi ditekan dan digeser.
+- Cara kerja backup otomatis dan latar belakang tidak berubah.
+
+
 ### v1.7.4-beta.5 (Build 205)
 
 - **Morph Kapsul Navigasi:** Sudut kapsul indikator navigasi bawah kini berubah bentuk cair mengikuti arah dan kecepatan perjalanan, lalu rapi kembali saat tiba. Ikon tab berganti antara outline dan filled secara bertahap.
