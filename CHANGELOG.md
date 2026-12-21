@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v1.8.0-beta.4 (Build 214)
+
+- **Pengaturan Lebih Bersih:** Daftar Pengaturan kini ramping satu baris per menu dengan nilai penting di sisi kanan, tanpa teks penjelasan panjang. Status bot ditampilkan sebagai titik hijau dan tulisan Terhubung.
+- **Atur Menu Atas Koleksi:** Di Pengaturan bagian Tampilan kini ada saklar untuk menampilkan atau menyembunyikan menu atas Koleksi, terpisah dalam grup Kategori, Status Backup, dan Lainnya. Menu Semua selalu tampil sebagai pengaman, dan ada tombol Tampilkan Semua untuk mengembalikan semuanya.
+- Semua fungsi pengaturan dan backup tetap sama.
+
+
 ### v1.8.0-beta.3 (Build 213)
 
 - **Aktivitas Lebih Ringkas:** Header Aktivitas kini hanya judul dan satu baris status. Tab Aktivitas, Log, dan Diagnostik menjadi tab teks ringan, filter transfer tetap lengkap sebagai teks kecil bertitik warna, dan Diagnostik memakai bahasa yang lebih mudah dipahami dengan detail teknis tersembunyi di balik tombol.
