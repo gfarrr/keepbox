@@ -3905,6 +3905,66 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private val _lyricsAiProvidersWithKey = MutableStateFlow<Set<String>>(emptySet())
+    val lyricsAiProvidersWithKey: StateFlow<Set<String>> =
+        _lyricsAiProvidersWithKey.asStateFlow()
+
+    init {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _lyricsAiProvidersWithKey.value =
+                runCatching { locator.tokenStore.getLyricsAiProvidersWithKey() }
+                    .getOrDefault(emptySet())
+        }
+    }
+
+    fun setLyricsTranslationSource(source: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsTranslationSource(source)
+        }
+    }
+
+    fun setLyricsAiProvider(provider: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsAiProvider(provider)
+        }
+    }
+
+    fun setLyricsAiModel(model: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsAiModel(model)
+        }
+    }
+
+    fun setLyricsAiBaseUrl(baseUrl: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsAiBaseUrl(baseUrl)
+        }
+    }
+
+    fun setLyricsAiTemperature(temperature: Float) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsAiTemperature(temperature)
+        }
+    }
+
+    fun saveLyricsAiApiKey(providerId: String, apiKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { locator.tokenStore.saveLyricsAiApiKey(providerId, apiKey) }
+            _lyricsAiProvidersWithKey.value =
+                runCatching { locator.tokenStore.getLyricsAiProvidersWithKey() }
+                    .getOrDefault(emptySet())
+        }
+    }
+
+    fun clearLyricsAiApiKey(providerId: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { locator.tokenStore.clearLyricsAiApiKey(providerId) }
+            _lyricsAiProvidersWithKey.value =
+                runCatching { locator.tokenStore.getLyricsAiProvidersWithKey() }
+                    .getOrDefault(emptySet())
+        }
+    }
+
     fun setDarkThemeMode(mode: String) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             locator.preferences.setDarkThemeMode(mode)
