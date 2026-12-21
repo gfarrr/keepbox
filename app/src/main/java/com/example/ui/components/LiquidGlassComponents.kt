@@ -999,17 +999,6 @@ fun LiquidGlassBottomBar(
     ) {
         Box(modifier = barSurfaceModifier.onSizeChanged { rowSize = it }) {
             if (itemWidthPx > 0f) {
-                // Morph ala Mornye: sudut kapsul berubah bentuk mengikuti
-                // ketertinggalan dan arah perjalanan, rapi lagi saat tiba.
-                val dir = if (pillTargetPx >= animatedPillOffset) 1f else -1f
-                val lead = (24f + lag * 14f).dp
-                val trail = (24f - lag * 10f).dp
-                val pillMorphShape = RoundedCornerShape(
-                    topStart = if (dir > 0) trail else lead,
-                    topEnd = if (dir > 0) lead else trail,
-                    bottomEnd = if (dir > 0) lead else trail,
-                    bottomStart = if (dir > 0) trail else lead
-                )
                 Box(
                     modifier = Modifier
                         .width(with(density) { itemWidthPx.toDp() })
@@ -1019,11 +1008,28 @@ fun LiquidGlassBottomBar(
                             scaleX = 1f + lag * 0.16f
                             scaleY = 1f - lag * 0.16f * 0.5f
                         }
-                        .clip(pillMorphShape)
+                        .clip(BottomPillShape24)
                         .background(
                             glass.accentCyan.copy(
-                                alpha = if (glass.isDark) 0.30f else 0.20f
+                                alpha = if (glass.isDark) 0.22f else 0.16f
                             )
+                        )
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(
+                                        alpha = if (glass.isDark) 0.14f else 0.30f
+                                    ),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            glass.accentCyan.copy(
+                                alpha = if (glass.isDark) 0.45f else 0.36f
+                            ),
+                            BottomPillShape24
                         )
                 )
             }
@@ -1114,13 +1120,8 @@ fun LiquidGlassBottomBar(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(contentAlignment = Alignment.Center) {
-                                val filledAlpha by animateFloatAsState(
-                                    targetValue = if (isSelected) 1f else 0f,
-                                    animationSpec = tween(durationMillis = 200),
-                                    label = "navIconCrossfade"
-                                )
                                 Icon(
-                                    imageVector = item.unselectedIcon,
+                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                     contentDescription = item.label,
                                     tint = itemTint,
                                     modifier = Modifier
@@ -1128,19 +1129,6 @@ fun LiquidGlassBottomBar(
                                         .graphicsLayer {
                                             scaleX = iconScale
                                             scaleY = iconScale
-                                            alpha = 1f - filledAlpha
-                                        }
-                                )
-                                Icon(
-                                    imageVector = item.selectedIcon,
-                                    contentDescription = null,
-                                    tint = itemTint,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .graphicsLayer {
-                                            scaleX = iconScale
-                                            scaleY = iconScale
-                                            alpha = filledAlpha
                                         }
                                 )
                                 if (item.badgeCount > 0) {
