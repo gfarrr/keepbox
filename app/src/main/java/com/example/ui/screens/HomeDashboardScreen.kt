@@ -1,8 +1,17 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -33,7 +40,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.HorizontalDivider
@@ -48,25 +55,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.backup.ActiveTransferProgress
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.prefs.BackupSettingsState
 import com.example.network.ActiveNetworkSnapshot
+import com.example.security.BotConfigStatus
 import com.example.ui.AppLanguageState
 import com.example.ui.BotConnectionSummary
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
-import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -74,10 +82,11 @@ import com.example.ui.tr
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
-private val HeaderBadgeShape16 = RoundedCornerShape(16.dp)
-private val MetricIconShape11 = RoundedCornerShape(11.dp)
 private val ProgressBarShape8 = RoundedCornerShape(8.dp)
+private val CapsuleShape = RoundedCornerShape(999.dp)
 
 @Composable
 fun HomeDashboardScreen(
@@ -107,8 +116,16 @@ fun HomeDashboardScreen(
     bottomContentPadding: Dp = 114.dp
 ) {
     val glass = LocalLiquidGlassColors.current
+    val isActive = activeTransfer != null || activeCount > 0
     val dateFormatter = remember(AppLanguageState.code) {
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.forLanguageTag(tr("id-ID", "en-US")))
+    }
+    val formattedLastBackup = remember(lastBackupTimeMillis, AppLanguageState.code) {
+        if (lastBackupTimeMillis != null && lastBackupTimeMillis > 0L) {
+            dateFormatter.format(Date(lastBackupTimeMillis))
+        } else {
+            tr("Belum Ada", "None Yet")
+        }
     }
 
     LazyColumn(
@@ -118,89 +135,58 @@ fun HomeDashboardScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header Banner
+        // Judul ringkas + status jaringan/siaga satu baris
         item {
-            LiquidGlassCard(
-                elevated = true,
-                accentGlow = glass.accentCyan
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Keepbox",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = glass.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = tr("Cadangan file terverifikasi SHA-256 langsung ke Bot Telegram pribadi Anda.", "SHA-256-verified file backups straight to your personal Telegram Bot."),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = glass.textSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    val badgeBrush = remember(glass.accentCyan, glass.accentViolet) {
-                        Brush.linearGradient(listOf(glass.accentCyan, glass.accentViolet))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(HeaderBadgeShape16)
-                            .background(badgeBrush),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDone,
-                            contentDescription = tr("Ikon Cloud Backup", "Cloud Backup Icon"),
-                            tint = glass.onAccent,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Active Network, Policy, & Upload Speed Strip (scrollable agar selalu rapi)
-                LiquidHorizontalChipRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    fadeColor = glass.glassSurfaceElevated
-                ) {
-                    LiquidStatusPill(
+                Text(
+                    text = "Keepbox",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = glass.textPrimary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (networkSnapshot.isWifi) Icons.Default.Wifi else Icons.Default.SignalCellularAlt,
+                        contentDescription = null,
+                        tint = if (networkSnapshot.isConnected) glass.statusSuccess else glass.statusError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
                         text = networkSnapshot.transportLabel,
-                        color = if (networkSnapshot.isConnected) glass.statusSuccess else glass.statusError,
-                        icon = if (networkSnapshot.isWifi) Icons.Default.Wifi else Icons.Default.SignalCellularAlt
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary,
+                        maxLines = 1
                     )
                     if (settings.autoBackupEnabled && settings.standby24x7Enabled) {
-                        LiquidStatusPill(
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = glass.statusSuccess,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .testTag("home_pill_standby_24x7")
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
                             text = tr("Siaga 24/7", "Standby 24/7"),
-                            color = glass.statusSuccess,
-                            icon = Icons.Default.Bolt,
-                            modifier = Modifier.testTag("home_pill_standby_24x7")
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary,
+                            maxLines = 1
                         )
                     }
-                    LiquidStatusPill(
-                        text = tr("Mode: ${settings.networkPolicy.label}", "Mode: ${settings.networkPolicy.label}"),
-                        color = glass.accentCyan
-                    )
-                    LiquidStatusPill(
-                        text = tr("Upload: ${settings.uploadSpeedMode.label}", "Upload: ${settings.uploadSpeedMode.label}"),
-                        color = glass.accentViolet,
-                        modifier = Modifier.testTag("home_pill_upload_speed")
-                    )
                 }
             }
         }
 
-        // System Warnings (Permissions, Token, Battery Optimization)
+        // Peringatan hanya saat relevan (izin, bot, baterai)
         if (!hasMediaPermissions || !hasNotificationPermission || backupBot.config == null || !backupBot.isHealthy || isBatteryOptimized) {
             item {
-                LiquidGlassCard(
-                    accentGlow = glass.statusWarning
-                ) {
+                LiquidGlassCard(accentGlow = glass.statusWarning) {
                     LiquidSectionHeader(
                         icon = Icons.Default.WarningAmber,
                         title = tr("Perhatian Konfigurasi & Izin", "Configuration & Permission Notice"),
@@ -208,16 +194,15 @@ fun HomeDashboardScreen(
                         iconTint = glass.statusWarning
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-
                     val warnings = buildList<@Composable () -> Unit> {
                         if (backupBot.config == null || !backupBot.isHealthy) {
                             add {
                                 WarningRowItem(
                                     icon = Icons.Default.SmartToy,
                                     text = if (backupBot.config == null) {
-                                        tr("Backup Bot belum dikonfigurasi. Ketuk kartu Backup Bot di bawah untuk memasukkan Token & Pairing.", "Backup Bot isn't set up yet. Tap the Backup Bot card below to enter your Token & Pairing.")
+                                        tr("Backup Bot belum dikonfigurasi. Ketuk Backup Bot di bawah untuk memasukkan Token & Pairing.", "Backup Bot isn't set up yet. Tap Backup Bot below to enter your Token & Pairing.")
                                     } else {
-                                        tr("Backup Bot memerlukan perhatian: ${backupBot.detailNote}", "Backup Bot needs attention: ${backupBot.detailNote}")
+                                        tr("Backup Bot memerlukan perhatian. Ketuk Backup Bot di bawah untuk memeriksa.", "Backup Bot needs attention. Tap Backup Bot below to check.")
                                     },
                                     actionLabel = tr("Atur Bot", "Set Up Bot"),
                                     onAction = { onOpenBotConfig(true) }
@@ -248,14 +233,13 @@ fun HomeDashboardScreen(
                             add {
                                 WarningRowItem(
                                     icon = Icons.Default.BatteryAlert,
-                                    text = tr("Pembatasan baterai aktif. Atur Baterai ke \"Tidak Dibatasi\" agar Auto Backup tidak dimatikan Android setelah beberapa jam.", "Battery restrictions are active. Set Battery to \"Unrestricted\" so Android doesn\'t kill Auto Backup after a few hours."),
+                                    text = tr("Pembatasan baterai aktif. Atur Baterai ke \"Tidak Dibatasi\" agar Auto Backup tidak dimatikan Android setelah beberapa jam.", "Battery restrictions are active. Set Battery to \"Unrestricted\" so Android doesn't kill Auto Backup after a few hours."),
                                     actionLabel = tr("Atur Baterai", "Set Battery"),
                                     onAction = onRequestBatteryUnrestricted
                                 )
                             }
                         }
                     }
-
                     warnings.forEachIndexed { idx, rowContent ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -269,7 +253,42 @@ fun HomeDashboardScreen(
             }
         }
 
-        // Active File Transfer Progress Card (if uploading or restoring)
+        // Bola kaca Siaga + angka total + status bot satu kapsul
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                SiagaOrb(
+                    isActive = isActive,
+                    autoBackupEnabled = settings.autoBackupEnabled,
+                    activeCount = activeCount,
+                    queuedCount = queuedCount
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = BackupAndRestoreOrchestrator.formatBytes(totalBackedUpBytes),
+                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+                    color = glass.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tr("Total ukuran backup • $completedCount file", "Total backup size • $completedCount files"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = glass.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                BotStatusCapsule(
+                    backupBot = backupBot,
+                    loggingBot = loggingBot,
+                    onOpenBotConfig = onOpenBotConfig
+                )
+            }
+        }
+
+        // Progres transfer aktif, hanya saat berjalan
         item {
             AnimatedVisibility(visible = activeTransfer != null) {
                 activeTransfer?.let { progress ->
@@ -277,11 +296,7 @@ fun HomeDashboardScreen(
                         (progress.transferredBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
                     } else 0f
                     val transferAccent = if (progress.isRestore) glass.accentViolet else glass.accentCyan
-
-                    LiquidGlassCard(
-                        elevated = true,
-                        accentGlow = transferAccent
-                    ) {
+                    LiquidGlassCard(elevated = true, accentGlow = transferAccent) {
                         LiquidSectionHeader(
                             icon = if (progress.isRestore) Icons.Default.Restore else Icons.Default.CloudSync,
                             title = if (progress.isRestore) tr("Memulihkan File...", "Restoring File...") else tr("Sedang Mengunggah...", "Uploading..."),
@@ -293,7 +308,6 @@ fun HomeDashboardScreen(
                                 )
                             }
                         )
-
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = progress.displayName,
@@ -323,30 +337,40 @@ fun HomeDashboardScreen(
             }
         }
 
-        // Dual Bot Connection Cards (Backup Bot & Logging Bot) — symmetrical height
+        // Aksi utama + dua aksi bulat kecil
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                BotStatusMiniCard(
-                    modifier = Modifier.weight(1f),
-                    title = tr("Backup Bot", "Backup Bot"),
-                    summary = backupBot,
-                    testTag = "card_backup_bot",
-                    onClick = { onOpenBotConfig(true) }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                LiquidGlassButton(
+                    text = tr("Backup Sekarang", "Back Up Now"),
+                    icon = Icons.Default.CloudSync,
+                    onClick = onTriggerBackupNow,
+                    modifier = Modifier.fillMaxWidth(),
+                    isPrimary = true,
+                    testTag = "btn_backup_now"
                 )
-                BotStatusMiniCard(
-                    modifier = Modifier.weight(1f),
-                    title = tr("Logging Bot", "Logging Bot"),
-                    summary = loggingBot,
-                    testTag = "card_logging_bot",
-                    onClick = { onOpenBotConfig(false) }
-                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    RoundAction(
+                        icon = Icons.Default.PhotoLibrary,
+                        label = tr("Foto/Video", "Photo/Video"),
+                        testTag = "btn_pick_media",
+                        onClick = onPickPhotosVideosForBackup
+                    )
+                    Spacer(modifier = Modifier.width(44.dp))
+                    RoundAction(
+                        icon = Icons.Default.CloudUpload,
+                        label = tr("Pilih File", "Choose File"),
+                        testTag = "btn_pick_files",
+                        onClick = onPickFilesForBackup
+                    )
+                }
             }
         }
 
-        // Auto Backup Master Switch + Primary Actions
+        // Ringkas: toggle, antrean/terakhir, mode, pindai lama, pintasan
         item {
             LiquidGlassCard {
                 Row(
@@ -357,10 +381,10 @@ fun HomeDashboardScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = tr("Auto Backup Otomatis", "Automatic Auto Backup"),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             color = glass.textPrimary
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (settings.autoBackupEnabled) {
                                 tr("Aktif memantau media baru (${settings.networkPolicy.label})", "Actively monitoring new media (${settings.networkPolicy.label})")
@@ -385,121 +409,34 @@ fun HomeDashboardScreen(
                         )
                     )
                 }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    color = glass.divider
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = glass.divider)
+                SlimInfoRow(
+                    label = tr("Antrean / Diproses", "Queued / Processing"),
+                    value = tr("$queuedCount Antre • $activeCount Aktif", "$queuedCount Queued • $activeCount Active")
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LiquidGlassButton(
-                        text = com.example.ui.tr("Pilih File", "Choose File"),
-                        icon = Icons.Default.CloudUpload,
-                        onClick = onPickFilesForBackup,
-                        modifier = Modifier.weight(1f),
-                        isPrimary = true,
-                        testTag = "btn_pick_files"
-                    )
-                    LiquidGlassButton(
-                        text = tr("Foto / Video", "Photo / Video"),
-                        icon = Icons.Default.PhotoLibrary,
-                        onClick = onPickPhotosVideosForBackup,
-                        modifier = Modifier.weight(1f),
-                        isPrimary = false,
-                        testTag = "btn_pick_media"
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LiquidGlassButton(
-                        text = com.example.ui.tr("Backup Sekarang", "Back Up Now"),
-                        icon = Icons.Default.CloudSync,
-                        onClick = onTriggerBackupNow,
-                        modifier = Modifier.weight(1f),
-                        isPrimary = false,
-                        testTag = "btn_backup_now"
-                    )
-                    LiquidGlassButton(
-                        text = tr("Pindai Lama", "Scan Old Files"),
-                        icon = Icons.Default.History,
-                        onClick = onScanOldFiles,
-                        modifier = Modifier.weight(1f),
-                        isPrimary = false,
-                        testTag = "btn_scan_old_files"
-                    )
-                }
-            }
-        }
-
-        // Real Metadata Statistics Grid (symmetrical equal-height tiles)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StatMetricCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.CloudDone,
-                        label = tr("Total File Tercadangkan", "Total Files Backed Up"),
-                        value = tr("$completedCount File", "$completedCount Files"),
-                        accentColor = glass.statusSuccess
-                    )
-                    StatMetricCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.Storage,
-                        label = tr("Total Ukuran Backup", "Total Backup Size"),
-                        value = BackupAndRestoreOrchestrator.formatBytes(totalBackedUpBytes),
-                        accentColor = glass.accentCyan
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StatMetricCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.CloudSync,
-                        label = tr("Antrean / Diproses", "Queued / Processing"),
-                        value = tr("$queuedCount Antre • $activeCount Aktif", "$queuedCount Queued • $activeCount Active"),
-                        accentColor = glass.accentViolet
-                    )
-                    val formattedLastBackup = remember(lastBackupTimeMillis, AppLanguageState.code) {
-                        if (lastBackupTimeMillis != null && lastBackupTimeMillis > 0L) {
-                            dateFormatter.format(Date(lastBackupTimeMillis))
-                        } else {
-                            tr("Belum Ada", "None Yet")
-                        }
-                    }
-                    StatMetricCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.History,
-                        label = tr("Backup Berhasil Terakhir", "Last Successful Backup"),
-                        value = formattedLastBackup,
-                        accentColor = glass.statusWarning
-                    )
-                }
-            }
-        }
-
-        // Shortcut Cards to Collection, Restore, and Log & Monitoring
-        item {
-            LiquidGlassCard {
-                LiquidSectionHeader(
-                    icon = Icons.Default.Bolt,
-                    title = tr("Pintasan Cepat", "Quick Shortcuts"),
-                    subtitle = tr("Akses langsung galeri cloud dan pemantauan transfer", "Direct access to your cloud gallery and transfer monitoring"),
-                    iconTint = glass.accentViolet
+                SlimInfoRow(
+                    label = tr("Backup Berhasil Terakhir", "Last Successful Backup"),
+                    value = formattedLastBackup
+                )
+                SlimInfoRow(
+                    label = tr("Mode Jaringan", "Network Mode"),
+                    value = settings.networkPolicy.label
+                )
+                SlimInfoRow(
+                    label = tr("Kecepatan Upload", "Upload Speed"),
+                    value = settings.uploadSpeedMode.label,
+                    testTag = "home_pill_upload_speed"
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                LiquidGlassButton(
+                    text = tr("Pindai Lama", "Scan Old Files"),
+                    icon = Icons.Default.History,
+                    onClick = onScanOldFiles,
+                    modifier = Modifier.fillMaxWidth(),
+                    isPrimary = false,
+                    testTag = "btn_scan_old_files"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -513,7 +450,7 @@ fun HomeDashboardScreen(
                         testTag = "shortcut_collection"
                     )
                     LiquidGlassButton(
-                        text = com.example.ui.tr("Log & Antrean", "Log & Queue"),
+                        text = tr("Log & Antrean", "Log & Queue"),
                         icon = Icons.AutoMirrored.Filled.ListAlt,
                         onClick = onNavigateToActivity,
                         modifier = Modifier.weight(1f),
@@ -526,8 +463,257 @@ fun HomeDashboardScreen(
     }
 }
 
+/**
+ * Bola kaca Siaga beraura lembut. Seluruh animasi terisolasi di sini:
+ * nilai animasi hanya dibaca di fase graphicsLayer/Canvas, tanpa blur
+ * real-time, partikel terbatas. Warna murni dari tema aktif.
+ */
 @Composable
-private fun BotStatusMiniCard(
+private fun SiagaOrb(
+    isActive: Boolean,
+    autoBackupEnabled: Boolean,
+    activeCount: Int,
+    queuedCount: Int
+) {
+    val glass = LocalLiquidGlassColors.current
+    val transition = rememberInfiniteTransition(label = "siagaOrb")
+    val spin = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isActive) 9000 else 24000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbSpin"
+    )
+    val breathe = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isActive) 1600 else 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "orbBreathe"
+    )
+    val particlePhase = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isActive) 3200 else 6500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbParticles"
+    )
+    val accent = glass.accentCyan
+    val violet = glass.accentViolet
+    val auraAlpha = if (glass.isDark) 0.20f else 0.14f
+
+    Box(
+        modifier = Modifier.size(248.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Aura elemental berputar pelan di belakang bola
+        Canvas(
+            modifier = Modifier
+                .size(248.dp)
+                .graphicsLayer { rotationZ = spin.value }
+        ) {
+            val c = center
+            val r = size.minDimension / 2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = auraAlpha), Color.Transparent),
+                    center = Offset(c.x - r * 0.45f, c.y - r * 0.35f),
+                    radius = r * 0.95f
+                ),
+                radius = r * 0.95f,
+                center = Offset(c.x - r * 0.45f, c.y - r * 0.35f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(violet.copy(alpha = auraAlpha), Color.Transparent),
+                    center = Offset(c.x + r * 0.5f, c.y + r * 0.4f),
+                    radius = r * 0.9f
+                ),
+                radius = r * 0.9f,
+                center = Offset(c.x + r * 0.5f, c.y + r * 0.4f)
+            )
+        }
+        // Ring cahaya miring mengelilingi bola
+        Box(
+            modifier = Modifier
+                .size(216.dp)
+                .graphicsLayer {
+                    rotationX = 68f
+                    rotationZ = spin.value * 0.6f
+                    cameraDistance = 14f * density
+                    alpha = 0.55f + breathe.value * 0.30f
+                }
+                .border(1.5.dp, accent.copy(alpha = 0.55f), CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .size(196.dp)
+                .graphicsLayer {
+                    rotationX = 74f
+                    rotationZ = -spin.value * 0.4f
+                    cameraDistance = 14f * density
+                    alpha = 0.35f + breathe.value * 0.25f
+                }
+                .border(1.dp, violet.copy(alpha = 0.45f), CircleShape)
+        )
+        // Bola kaca utama, bernapas halus
+        Box(
+            modifier = Modifier
+                .size(176.dp)
+                .graphicsLayer {
+                    val s = 1f + breathe.value * if (isActive) 0.025f else 0.012f
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accent.copy(alpha = if (glass.isDark) 0.30f else 0.20f),
+                            glass.glassSurfaceElevated,
+                            glass.glassSurface
+                        )
+                    )
+                )
+                .border(1.dp, glass.glassBorderTop, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            // Aurora berputar di dalam kaca
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { rotationZ = -spin.value * 0.5f }
+            ) {
+                val c = center
+                val r = size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(violet.copy(alpha = auraAlpha + 0.06f), Color.Transparent),
+                        center = Offset(c.x + r * 0.55f, c.y - r * 0.5f),
+                        radius = r * 0.85f
+                    ),
+                    radius = r * 0.85f,
+                    center = Offset(c.x + r * 0.55f, c.y - r * 0.5f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = auraAlpha + 0.04f), Color.Transparent),
+                        center = Offset(c.x - r * 0.55f, c.y + r * 0.55f),
+                        radius = r * 0.8f
+                    ),
+                    radius = r * 0.8f,
+                    center = Offset(c.x - r * 0.55f, c.y + r * 0.55f)
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.linearGradient(listOf(accent, violet))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudDone,
+                        contentDescription = tr("Ikon Cloud Backup", "Cloud Backup Icon"),
+                        tint = glass.onAccent,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        isActive -> tr("Mencadangkan", "Backing Up")
+                        autoBackupEnabled -> tr("Siaga", "Standby")
+                        else -> tr("Nonaktif", "Inactive")
+                    },
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = glass.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = when {
+                        isActive -> tr("$activeCount aktif • $queuedCount antre", "$activeCount active • $queuedCount queued")
+                        autoBackupEnabled -> tr("Semua sistem berjalan normal", "All systems running normally")
+                        else -> tr("Auto Backup mati", "Auto Backup is off")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glass.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 18.dp)
+                )
+            }
+        }
+        // Partikel naik terbatas di sekitar bola
+        Canvas(modifier = Modifier.size(248.dp)) {
+            val phase = particlePhase.value
+            val w = size.width
+            val h = size.height
+            for (i in 0 until 14) {
+                val seed = (i * 37 % 100) / 100f
+                val frac = (phase + seed) % 1f
+                val x = w * (0.16f + 0.68f * ((i * 53 % 100) / 100f)) +
+                    sin((frac * 2f * PI + i).toFloat()) * 6f
+                val y = h * (0.92f - frac * 0.84f)
+                val a = sin(frac * PI.toFloat()).coerceIn(0f, 1f) *
+                    (if (isActive) 0.65f else 0.40f)
+                drawCircle(
+                    color = (if (i % 2 == 0) accent else violet).copy(alpha = a),
+                    radius = 2.2f + (i % 3) * 1.1f,
+                    center = Offset(x, y)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotStatusCapsule(
+    backupBot: BotConnectionSummary,
+    loggingBot: BotConnectionSummary,
+    onOpenBotConfig: (Boolean) -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CapsuleShape)
+            .background(glass.glassSurface)
+            .border(1.dp, glass.fieldBorder, CapsuleShape),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BotStatusHalf(
+            modifier = Modifier.weight(1f),
+            title = tr("Backup Bot", "Backup Bot"),
+            summary = backupBot,
+            testTag = "card_backup_bot",
+            onClick = { onOpenBotConfig(true) }
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(22.dp)
+                .background(glass.divider)
+        )
+        BotStatusHalf(
+            modifier = Modifier.weight(1f),
+            title = tr("Logging Bot", "Logging Bot"),
+            summary = loggingBot,
+            testTag = "card_logging_bot",
+            onClick = { onOpenBotConfig(false) }
+        )
+    }
+}
+
+@Composable
+private fun BotStatusHalf(
     modifier: Modifier = Modifier,
     title: String,
     summary: BotConnectionSummary,
@@ -535,112 +721,103 @@ private fun BotStatusMiniCard(
     onClick: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
-    val badgeColor = when (summary.status) {
-        com.example.security.BotConfigStatus.BERHASIL -> glass.statusSuccess
-        com.example.security.BotConfigStatus.BELUM_DIVERIFIKASI -> glass.statusWarning
-        com.example.security.BotConfigStatus.GAGAL -> glass.statusError
-        com.example.security.BotConfigStatus.BELUM_DIKONFIGURASI -> glass.textSecondary
+    val dotColor = when (summary.status) {
+        BotConfigStatus.BERHASIL -> glass.statusSuccess
+        BotConfigStatus.BELUM_DIVERIFIKASI -> glass.statusWarning
+        BotConfigStatus.GAGAL -> glass.statusError
+        BotConfigStatus.BELUM_DIKONFIGURASI -> glass.textSecondary
     }
-    val statusIcon = when (summary.status) {
-        com.example.security.BotConfigStatus.BERHASIL -> Icons.Default.CheckCircle
-        com.example.security.BotConfigStatus.BELUM_DIVERIFIKASI -> Icons.Default.WarningAmber
-        com.example.security.BotConfigStatus.GAGAL -> Icons.Default.ErrorOutline
-        com.example.security.BotConfigStatus.BELUM_DIKONFIGURASI -> Icons.Default.ErrorOutline
-    }
-
-    LiquidGlassCard(
-        modifier = modifier.testTag(testTag),
-        contentPadding = 14.dp,
-        accentGlow = badgeColor,
-        onClick = onClick
+    Row(
+        modifier = modifier
+            .testTag(testTag)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = glass.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-                imageVector = statusIcon,
-                contentDescription = summary.statusBadge,
-                tint = badgeColor,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        LiquidStatusPill(
-            text = summary.statusBadge,
-            color = badgeColor
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(dotColor)
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = summary.detailNote,
-            style = MaterialTheme.typography.bodySmall,
-            color = glass.textSecondary,
-            minLines = 2,
-            maxLines = 2,
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = glass.textPrimary,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun StatMetricCard(
-    modifier: Modifier = Modifier,
+private fun RoundAction(
     icon: ImageVector,
     label: String,
-    value: String,
-    accentColor: Color
+    testTag: String,
+    onClick: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
-    val iconBg = remember(accentColor, glass.isDark) {
-        accentColor.copy(alpha = if (glass.isDark) 0.14f else 0.11f)
-    }
-    val iconBorder = remember(accentColor, glass.isDark) {
-        accentColor.copy(alpha = if (glass.isDark) 0.30f else 0.24f)
-    }
-    LiquidGlassCard(
-        modifier = modifier,
-        contentPadding = 14.dp
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .testTag(testTag)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(MetricIconShape11)
-                .background(iconBg)
-                .border(1.dp, iconBorder, MetricIconShape11),
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(glass.glassSurface)
+                .border(1.dp, glass.fieldBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(18.dp)
+                contentDescription = label,
+                tint = glass.accentCyan,
+                modifier = Modifier.size(24.dp)
             )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = glass.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = glass.textSecondary
         )
-        Spacer(modifier = Modifier.height(3.dp))
+    }
+}
+
+@Composable
+private fun SlimInfoRow(
+    label: String,
+    value: String,
+    testTag: String? = null
+) {
+    val glass = LocalLiquidGlassColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = glass.textSecondary,
-            minLines = 2,
-            maxLines = 2,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = glass.textPrimary,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
