@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.changedToUpOrCanceled
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -23,7 +27,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -42,6 +48,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -60,15 +71,28 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalLiquidGlassColors
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.example.ui.theme.LocalLowEndRenderMode
 
 private val PillShape50 = RoundedCornerShape(50)
@@ -908,6 +932,47 @@ fun LiquidGlassBottomBar(
     reduceEffects: Boolean = false
 ) {
     val glass = LocalLiquidGlassColors.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val selectedIndex = items.indexOfFirst { it.route == selectedRoute }.coerceAtLeast(0)
+    var rowSize by remember { mutableStateOf(IntSize.Zero) }
+    // Indeks pratinjau selama jari menempel. Halaman TIDAK pindah sampai
+    // jari dilepas (keputusan Far, biar ringan); yang bergerak hanya pill.
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
+    val pillX = remember { Animatable(0f) }
+    var pillInitialized by remember { mutableStateOf(false) }
+    val spacingPx = with(density) { 4.dp.toPx() }
+    val itemWidthPx = if (rowSize.width > 0 && items.isNotEmpty()) {
+        (rowSize.width - spacingPx * (items.size - 1)) / items.size
+    } else 0f
+    // Nilai terbaru untuk gesture: kunci pointerInput dibuat stabil agar
+    // perubahan hitungan antrean (identitas items baru) tidak membatalkan
+    // drag yang sedang berjalan dan menyangkutkan previewIndex.
+    val latestItems by rememberUpdatedState(items)
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
+    val latestItemWidthPx by rememberUpdatedState(itemWidthPx)
+    fun targetX(index: Int) = index * (itemWidthPx + spacingPx)
+    fun indexAt(x: Float): Int {
+        if (itemWidthPx <= 0f) return selectedIndex
+        return ((x + spacingPx / 2f) / (itemWidthPx + spacingPx)).toInt()
+            .coerceIn(0, items.lastIndex)
+    }
+
+    LaunchedEffect(selectedIndex, rowSize.width) {
+        if (itemWidthPx > 0f && previewIndex == null) {
+            if (!pillInitialized) {
+                pillX.snapTo(targetX(selectedIndex))
+                pillInitialized = true
+            } else {
+                pillX.animateTo(
+                    targetX(selectedIndex),
+                    tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+
     val barSurfaceModifier = Modifier
         .fillMaxWidth()
         .frostedGlassSurface(
@@ -931,93 +996,178 @@ fun LiquidGlassBottomBar(
             )
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        Row(
-            modifier = barSurfaceModifier,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items.forEach { item ->
-                val isSelected = item.route == selectedRoute
-                val itemBg = if (isSelected) {
-                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.16f)
-                } else {
-                    Color.Transparent
-                }
-                val itemTint = if (isSelected) glass.accentCyan else glass.textSecondary
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .clip(BottomPillShape24)
-                        .background(itemBg)
-                        .then(
-                            if (isSelected) {
-                                Modifier.background(
-                                    Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = if (glass.isDark) 0.14f else 0.30f),
-                                        0.5f to Color.White.copy(alpha = 0f)
+        Box(
+            modifier = barSurfaceModifier
+                .onSizeChanged { rowSize = it }
+                .pointerInput(Unit) {
+                    fun indexAtLatest(x: Float): Int {
+                        val w = latestItemWidthPx
+                        if (w <= 0f) return latestSelectedIndex
+                        return ((x + spacingPx / 2f) / (w + spacingPx)).toInt()
+                            .coerceIn(0, latestItems.lastIndex)
+                    }
+                    fun targetXLatest(index: Int) =
+                        index * (latestItemWidthPx + spacingPx)
+                    awaitPointerEventScope {
+                        while (true) {
+                            val downEvent = awaitPointerEvent()
+                            val down = downEvent.changes.firstOrNull { it.pressed }
+                                ?: continue
+                            var cancelled = false
+                            var current = indexAtLatest(down.position.x)
+                            previewIndex = current
+                            scope.launch {
+                                pillX.snapTo(
+                                    (down.position.x - latestItemWidthPx / 2f)
+                                        .coerceIn(0f, targetXLatest(latestItems.lastIndex))
+                                )
+                            }
+                            down.consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: break
+                                if (change.changedToUpOrCanceled()) {
+                                    cancelled = change.isCanceled
+                                    break
+                                }
+                                val idx = indexAtLatest(change.position.x)
+                                if (idx != current) {
+                                    current = idx
+                                    previewIndex = idx
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove
                                     )
-                                )
-                            } else Modifier
-                        )
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(
-                                    1.dp,
-                                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.45f else 0.36f),
-                                    BottomPillShape24
-                                )
-                            } else Modifier
-                        )
-                        .clickable { onSelect(item.route) }
-                        .testTag("nav_${item.route}")
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
-                                tint = itemTint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (item.badgeCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 12.dp, y = (-5).dp)
-                                        .clip(PillShape50)
-                                        .background(glass.accentViolet)
-                                        .border(1.5.dp, glass.dockSurface, PillShape50)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = Color.White,
-                                        maxLines = 1
+                                }
+                                scope.launch {
+                                    pillX.snapTo(
+                                        (change.position.x - latestItemWidthPx / 2f)
+                                            .coerceIn(0f, targetXLatest(latestItems.lastIndex))
+                                    )
+                                }
+                                change.consume()
+                            }
+                            previewIndex = null
+                            if (!cancelled) {
+                                // Satu-satunya titik pindah halaman: jari lepas.
+                                onSelect(latestItems[current].route)
+                                scope.launch {
+                                    pillX.animateTo(
+                                        targetXLatest(current),
+                                        tween(220, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else {
+                                scope.launch {
+                                    pillX.animateTo(
+                                        targetXLatest(latestSelectedIndex),
+                                        tween(220, easing = FastOutSlowInEasing)
                                     )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (isSelected) {
-                                if (glass.isDark) glass.textPrimary else glass.accentCyan
-                            } else {
-                                glass.textSecondary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    }
+                }
+        ) {
+            // Pill kapsul yang meluncur mengikuti jari / snap ke tab tujuan.
+            if (itemWidthPx > 0f) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(pillX.value.roundToInt(), 0) }
+                        .width(with(density) { itemWidthPx.toDp() })
+                        .fillMaxHeight()
+                        .clip(BottomPillShape24)
+                        .background(
+                            glass.accentCyan.copy(
+                                alpha = if (glass.isDark) 0.22f else 0.16f
+                            )
                         )
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(
+                                    alpha = if (glass.isDark) 0.14f else 0.30f
+                                ),
+                                0.5f to Color.White.copy(alpha = 0f)
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            glass.accentCyan.copy(
+                                alpha = if (glass.isDark) 0.45f else 0.36f
+                            ),
+                            BottomPillShape24
+                        )
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = index == (previewIndex ?: selectedIndex)
+                    val itemTint = if (isSelected) glass.accentCyan else glass.textSecondary
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(BottomPillShape24)
+                            .semantics {
+                                role = Role.Tab
+                                selected = item.route == selectedRoute
+                                onClick {
+                                    onSelect(item.route)
+                                    true
+                                }
+                            }
+                            .testTag("nav_${item.route}")
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label,
+                                    tint = itemTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (item.badgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 12.dp, y = (-5).dp)
+                                            .clip(PillShape50)
+                                            .background(glass.accentViolet)
+                                            .border(1.5.dp, glass.dockSurface, PillShape50)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) {
+                                    if (glass.isDark) glass.textPrimary else glass.accentCyan
+                                } else {
+                                    glass.textSecondary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
