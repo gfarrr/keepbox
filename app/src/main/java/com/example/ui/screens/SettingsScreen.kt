@@ -1345,8 +1345,10 @@ fun SettingsScreen(
                             testTag = "btn_snapshot_telegram"
                         )
                         Spacer(modifier = Modifier.height(14.dp))
+                        var showAllDeletedArchive by remember { mutableStateOf(false) }
                         Text(
-                            text = com.example.ui.tr("File Terhapus", "Deleted Files"),
+                            text = com.example.ui.tr("File Terhapus", "Deleted Files") +
+                                if (deletedArchive.isNotEmpty()) " (${deletedArchive.size})" else "",
                             style = MaterialTheme.typography.titleSmall,
                             color = glass.textPrimary
                         )
@@ -1366,7 +1368,7 @@ fun SettingsScreen(
                                 color = glass.textSecondary
                             )
                         }
-                        deletedArchive.forEach { archived ->
+                        (if (showAllDeletedArchive) deletedArchive else deletedArchive.take(20)).forEach { archived ->
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1416,6 +1418,25 @@ fun SettingsScreen(
                                         color = glass.textSecondary
                                     )
                                 }
+                            }
+                        }
+                        if (deletedArchive.size > 20) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { showAllDeletedArchive = !showAllDeletedArchive },
+                                modifier = Modifier.testTag("btn_toggle_deleted_archive")
+                            ) {
+                                Text(
+                                    text = if (showAllDeletedArchive) {
+                                        com.example.ui.tr("Tampilkan Lebih Sedikit", "Show Less")
+                                    } else {
+                                        com.example.ui.tr(
+                                            "Lihat Semua (${deletedArchive.size})",
+                                            "Show All (${deletedArchive.size})"
+                                        )
+                                    },
+                                    color = glass.accentCyan
+                                )
                             }
                         }
                     }

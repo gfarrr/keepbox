@@ -128,6 +128,7 @@ fun HomeDashboardScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -460,6 +461,14 @@ fun HomeDashboardScreen(
                 }
             }
         }
+    }
+    // Ikon update melayang pojok kanan atas, hanya saat update tersedia.
+    // Overlay: tidak menggeser layout saat tidak ada update.
+    BerandaUpdateIcon(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(top = 52.dp, end = 16.dp)
+    )
     }
 }
 
