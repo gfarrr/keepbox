@@ -4749,7 +4749,7 @@ fun DeleteCollectionItemDialog(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (isBackedUp && hasLocalSource) {
-                    tr("Pilih hapus semua salinan atau hapus di HP saja.", "Choose to delete all copies or delete on this phone only.")
+                    tr("Pilih hapus semua salinan atau hapus di HP saja. Android mungkin meminta persetujuan hapus dari sistem.", "Choose to delete all copies or delete on this phone only. Android may ask for system delete approval.")
                 } else {
                     tr("File ini akan dihapus permanen.", "This file will be permanently deleted.")
                 },
@@ -4853,7 +4853,7 @@ fun BatchDeleteCollectionItemsDialog(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (localBackedUpCount > 0) {
-                    tr("Pilih hapus permanen atau hapus di HP saja ($localBackedUpCount file terbackup).", "Choose permanent deletion or delete on this phone only ($localBackedUpCount files backed up).")
+                    tr("Pilih hapus permanen atau hapus di HP saja ($localBackedUpCount file terbackup). Android mungkin meminta persetujuan hapus dari sistem.", "Choose permanent deletion or delete on this phone only ($localBackedUpCount files backed up). Android may ask for system delete approval.")
                 } else {
                     tr("Semua ${items.size} file ini akan dihapus permanen.", "All ${items.size} of these files will be permanently deleted.")
                 },
