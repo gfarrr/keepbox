@@ -1,11 +1,19 @@
 package com.example.ui.theme
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -18,6 +26,12 @@ enum class LiquidColorPreset(
     val previewPrimary: Color,
     val previewSecondary: Color
 ) {
+    SENJA_CYAN(
+        displayName = "Senja Cyan",
+        pairLabel = "Cyan • Oranye",
+        previewPrimary = Color(0xFF2FC4E8),
+        previewSecondary = Color(0xFFF29A4E)
+    ),
     AURORA(
         displayName = "Aurora",
         pairLabel = "Ungu • Hijau",
@@ -57,7 +71,7 @@ enum class LiquidColorPreset(
 
     companion object {
         fun fromNameOrDefault(name: String?): LiquidColorPreset {
-            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: AURORA
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SENJA_CYAN
         }
     }
 }
@@ -88,7 +102,72 @@ data class LiquidGlassColors(
     val divider: Color = if (isDark) Color(0x1FD0E4F7) else Color(0x26344955),
     val onAccent: Color = if (isDark) Color(0xFF061523) else Color(0xFFF3F6F5),
     val badgeCloudOnly: Color = if (isDark) Color(0xFF5EEAD4) else Color(0xFF14726A),
-    val badgeInfo: Color = if (isDark) Color(0xFF60A5FA) else Color(0xFF23648E)
+    val badgeInfo: Color = if (isDark) Color(0xFF60A5FA) else Color(0xFF23648E),
+    // Tema duotone bawaan: tepi kaca cyan kiri / oranye kanan bernapas
+    // pelan (rim shimmer). Tema lain false, perilaku lama utuh.
+    val edgeShimmer: Boolean = false
+)
+
+
+// ==================== 0. SENJA CYAN (Cyan & Oranye Senja, bawaan) ====================
+// Kecerahan tenang mengikuti mockup yang disetujui Far: cyan lembut di
+// kiri, oranye senja hangat di kanan, tidak neon.
+private val SenjaCyanDarkPalette = LiquidGlassColors(
+    isDark = true,
+    bgTop = Color(0xFF07121E),
+    bgMiddle = Color(0xFF0A1622),
+    bgBottom = Color(0xFF120F14),
+    orbCyan = Color(0x242FC4E8),
+    orbViolet = Color(0x22F29A4E),
+    glassSurface = Color(0x8C10202E),
+    glassSurfaceElevated = Color(0xB3162A38),
+    glassBorderTop = Color(0x59D8F4FF),
+    glassBorderBottom = Color(0x2EF29A4E),
+    textPrimary = Color(0xFFF2F7FA),
+    textSecondary = Color(0xFF9FB4C4),
+    accentCyan = Color(0xFF2FC4E8),
+    accentViolet = Color(0xFFF29A4E),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+    fieldSurface = Color(0x990C1A26),
+    fieldBorder = Color(0x475E87A0),
+    dockSurface = Color(0xBF0B1826),
+    dialogSurface = Color(0xD90E1E2C),
+    divider = Color(0x1FCFEAF7),
+    onAccent = Color(0xFF07131D),
+    badgeCloudOnly = Color(0xFF5EEAD4),
+    badgeInfo = Color(0xFF38BDF8),
+    edgeShimmer = true
+)
+
+private val SenjaCyanLightPalette = LiquidGlassColors(
+    isDark = false,
+    bgTop = Color(0xFFD2DCE2),
+    bgMiddle = Color(0xFFDCD8D2),
+    bgBottom = Color(0xFFD8D2CC),
+    orbCyan = Color(0x2B0E7490),
+    orbViolet = Color(0x26B45309),
+    glassSurface = Color(0xA6E6ECEC),
+    glassSurfaceElevated = Color(0xBFECEEEA),
+    glassBorderTop = Color(0xB3F4FAFC),
+    glassBorderBottom = Color(0x47B45309),
+    textPrimary = Color(0xFF1C2A33),
+    textSecondary = Color(0xFF4E6170),
+    accentCyan = Color(0xFF0E7490),
+    accentViolet = Color(0xFFB45309),
+    statusSuccess = Color(0xFF1E7047),
+    statusWarning = Color(0xFFA65B12),
+    statusError = Color(0xFFB33232),
+    fieldSurface = Color(0x9ED8E2E4),
+    fieldBorder = Color(0x59455E6B),
+    dockSurface = Color(0xD9E4E8E6),
+    dialogSurface = Color(0xE0EAF0F0),
+    divider = Color(0x26344C59),
+    onAccent = Color(0xFFF3F8FA),
+    badgeCloudOnly = Color(0xFF14726A),
+    badgeInfo = Color(0xFF0E7490),
+    edgeShimmer = true
 )
 
 // ==================== 1. AURORA (Ungu & Hijau Mint) ====================
@@ -433,12 +512,22 @@ private val OceanBlueLightPalette = LiquidGlassColors(
     badgeInfo = Color(0xFF23648E)
 )
 
-val LocalLiquidGlassColors = staticCompositionLocalOf { AuroraDarkPalette }
+val LocalLiquidGlassColors = staticCompositionLocalOf { SenjaCyanDarkPalette }
+
+/**
+ * Fase shimmer tepi bersama 0f..1f dari satu animasi di root tema.
+ * Komponen membacanya hanya di fase draw (drawWithCache/Canvas), jadi
+ * frame animasi hanya menginvalidasi draw permukaan yang terlihat,
+ * tanpa recomposition/layout. Kekuatan 0f berarti shimmer mati.
+ */
+val LocalEdgeShimmerPhase = staticCompositionLocalOf<State<Float>> { mutableFloatStateOf(0f) }
+val LocalEdgeShimmerStrength = staticCompositionLocalOf { 0f }
 
 val LocalLowEndRenderMode = staticCompositionLocalOf { false }
 
 private fun resolveGlassPalette(preset: LiquidColorPreset, useDark: Boolean): LiquidGlassColors {
     return when (preset) {
+        LiquidColorPreset.SENJA_CYAN -> if (useDark) SenjaCyanDarkPalette else SenjaCyanLightPalette
         LiquidColorPreset.AURORA -> if (useDark) AuroraDarkPalette else AuroraLightPalette
         LiquidColorPreset.EMERALD_GOLD -> if (useDark) EmeraldGoldDarkPalette else EmeraldGoldLightPalette
         LiquidColorPreset.ROSE_VIOLET -> if (useDark) RoseVioletDarkPalette else RoseVioletLightPalette
@@ -504,7 +593,8 @@ private fun buildMaterialColorScheme(glass: LiquidGlassColors): ColorScheme {
 @Composable
 fun TelegramAutoBackupTheme(
     themeMode: String = "DARK",
-    colorPresetName: String = LiquidColorPreset.AURORA.name,
+    colorPresetName: String = LiquidColorPreset.SENJA_CYAN.name,
+    backupActive: Boolean = false,
     isLowEndDevice: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -518,9 +608,34 @@ fun TelegramAutoBackupTheme(
     val glassColors = remember(preset, useDark) { resolveGlassPalette(preset, useDark) }
     val colorScheme = remember(glassColors) { buildMaterialColorScheme(glassColors) }
 
+    // Satu animasi fase bersama untuk rim shimmer tema Senja Cyan:
+    // cahaya berjalan pelan menyusuri tepi kaca ~7 detik (lebih hidup
+    // saat backup jalan), tanpa rotasi cepat. Tema lain / mode
+    // low-end: kekuatan 0, tidak ada draw ekstra.
+    val shimmerTransition = rememberInfiniteTransition(label = "edgeShimmer")
+    val shimmerPhase = shimmerTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (backupActive) 4500 else 7000,
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "edgeShimmerPhase"
+    )
+    val shimmerStrength = when {
+        !glassColors.edgeShimmer || isLowEndDevice -> 0f
+        backupActive -> 0.70f
+        else -> 0.45f
+    }
+
     CompositionLocalProvider(
         LocalLiquidGlassColors provides glassColors,
-        LocalLowEndRenderMode provides isLowEndDevice
+        LocalLowEndRenderMode provides isLowEndDevice,
+        LocalEdgeShimmerPhase provides shimmerPhase,
+        LocalEdgeShimmerStrength provides shimmerStrength
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
