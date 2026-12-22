@@ -1,6 +1,6 @@
 ## Catatan Rilis
 
-### v1.9.0-beta.1 (Build 229)
+### v1.9.0-beta.1 (Build 230)
 
 - **Pemutar musik baru:** tampilan bersih dengan sampul persegi besar, glow kaca mengikuti warna sampul lagu, tombol Lirik dan Antrian, preview lirik satu baris, halaman lirik dan panel antrian.
 - Geser ke bawah untuk menutup pemutar mengikuti jari, animasi buka-tutup lebih mulus.
