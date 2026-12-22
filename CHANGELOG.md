@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.3 (Build 232)
+
+- Sampul kecil di header lirik tidak lagi terpotong.
+- Tombol Lirik selalu bisa dibuka; lagu tanpa lirik menampilkan penjelasan yang jelas.
+
+
 ### v1.9.0-beta.2 (Build 231)
 
 - Geser ke bawah untuk menutup pemutar mengikuti kecepatan jari dan menyatu dengan animasi tutup biasa.
