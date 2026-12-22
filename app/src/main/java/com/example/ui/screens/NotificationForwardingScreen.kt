@@ -32,8 +32,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.prefs.BackupSettingsState
 import com.example.ui.components.LiquidGlassButton
+import com.example.ui.components.LiquidGlassSwitch
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
@@ -348,21 +347,14 @@ fun NotificationForwardingScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
+                    LiquidGlassSwitch(
                         checked = app.packageName in selected,
                         onCheckedChange = { checked ->
                             onSelectedPackagesChange(
                                 if (checked) selected + app.packageName
                                 else selected - app.packageName
                             )
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = glass.onAccent,
-                            checkedTrackColor = glass.accentCyan,
-                            uncheckedThumbColor = glass.textSecondary,
-                            uncheckedTrackColor = glass.fieldSurface,
-                            uncheckedBorderColor = glass.fieldBorder
-                        )
+                        }
                     )
                 }
             }
@@ -486,16 +478,9 @@ private fun NotificationToggleRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(
+        LiquidGlassSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = glass.onAccent,
-                checkedTrackColor = glass.accentCyan,
-                uncheckedThumbColor = glass.textSecondary,
-                uncheckedTrackColor = glass.fieldSurface,
-                uncheckedBorderColor = glass.fieldBorder
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
