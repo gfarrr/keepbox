@@ -292,6 +292,18 @@ data class BatchDeleteCollectionResult(
     val summaryMessage: String
 )
 
+/**
+ * Rencana persetujuan hapus sistem: URI MediaStore yang akan diminta ke
+ * dialog sistem, plus peta URI sumber asli -> URI MediaStore hasil resolusi
+ * (untuk sumber SAF/file:// yang alamatnya bukan MediaStore).
+ */
+data class MediaDeleteConsentPlan(
+    val mediaUris: List<Uri>,
+    val sourceUriToMediaUri: Map<String, String>,
+    val collectedCount: Int,
+    val unresolvedCount: Int
+)
+
 sealed class EnqueueOutcome {
     data class Enqueued(val item: BackupItemEntity) : EnqueueOutcome()
     data class DuplicateDetected(
@@ -6926,29 +6938,249 @@ class BackupAndRestoreOrchestrator(
     // =========================================================================
 
 
-    /** URI lokal yang akan dihapus untuk mode ini, termasuk alias duplikat pada hapus permanen. */
+    /**
+     * Item target beserta alias duplikatnya (sourceUri sama, sha256+ukuran,
+     * atau nama+ukuran). Berlaku untuk SEMUA mode hapus, termasuk Hapus di
+     * HP Saja, agar tidak ada alias yang tertinggal di perangkat.
+     */
+    private fun collectDeleteCandidateItems(
+        targets: List<BackupItemEntity>,
+        snapshot: List<BackupItemEntity>
+    ): List<BackupItemEntity> {
+        val result = LinkedHashMap<String, BackupItemEntity>()
+        targets.forEach { result[it.id] = it }
+        val targetUris = targets.mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() } }.toSet()
+        val shaKeys = targets.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }
+            .map { "${it.sha256.lowercase()}_${it.sizeBytes}" }.toSet()
+        val nameKeys = targets.filter { it.displayName.isNotBlank() && it.sizeBytes > 0 }
+            .map { "${it.displayName.lowercase()}_${it.sizeBytes}" }.toSet()
+        for (c in snapshot) {
+            val hit = c.sourceUri in targetUris ||
+                (c.sha256.isNotBlank() && "${c.sha256.lowercase()}_${c.sizeBytes}" in shaKeys) ||
+                (c.displayName.isNotBlank() && "${c.displayName.lowercase()}_${c.sizeBytes}" in nameKeys)
+            if (hit) result[c.id] = c
+        }
+        return result.values.toList()
+    }
+
+    private suspend fun collectDeleteCandidateItems(
+        targets: List<BackupItemEntity>
+    ): List<BackupItemEntity> = collectDeleteCandidateItems(targets, dao.getAllItemsSnapshot())
+
+    /** URI lokal yang akan dihapus untuk mode ini, termasuk alias duplikat di semua mode. */
     suspend fun collectLocalSourceUrisForDelete(
         targets: List<BackupItemEntity>,
         mode: DeleteCollectionMode
     ): List<Uri> = withContext(Dispatchers.IO) {
-        val uris = LinkedHashSet<String>()
-        if (mode == DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER) {
-            targets.forEach { if (it.sourceUri.isNotBlank()) uris.add(it.sourceUri) }
+        collectDeleteCandidateItems(targets)
+            .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() } }
+            .distinct()
+            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            .filter { it.scheme == "content" || it.scheme == "file" }
+    }
+
+    /** Koleksi MediaStore sesuai kategori/mime item; null bila tidak media. */
+    private fun mediaCollectionUriFor(item: BackupItemEntity): Uri? {
+        val mime = item.mimeType.lowercase()
+        val isQ = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        return when {
+            item.category.equals(BackupCategory.PHOTO.name, true) || mime.startsWith("image/") ->
+                if (isQ) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            item.category.equals(BackupCategory.VIDEO.name, true) || mime.startsWith("video/") ->
+                if (isQ) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            item.category.equals(BackupCategory.MUSIC.name, true) || mime.startsWith("audio/") ->
+                if (isQ) MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> null
+        }
+    }
+
+    private fun allMediaCollectionUris(): List<Uri> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            )
         } else {
-            targets.forEach { if (it.sourceUri.isNotBlank()) uris.add(it.sourceUri) }
-            val shaKeys = targets.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }
-                .map { "${it.sha256.lowercase()}_${it.sizeBytes}" }.toSet()
-            val nameKeys = targets.filter { it.displayName.isNotBlank() && it.sizeBytes > 0 }
-                .map { "${it.displayName.lowercase()}_${it.sizeBytes}" }.toSet()
-            for (c in dao.getAllItemsSnapshot()) {
-                val hit = c.sourceUri in uris ||
-                    (c.sha256.isNotBlank() && "${c.sha256.lowercase()}_${c.sizeBytes}" in shaKeys) ||
-                    (c.displayName.isNotBlank() && "${c.displayName.lowercase()}_${c.sizeBytes}" in nameKeys)
-                if (hit && c.sourceUri.isNotBlank()) uris.add(c.sourceUri)
+            listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            )
+        }
+    }
+
+    /**
+     * Normalisasi URI MediaStore non-item (external/file/<id> atau
+     * external/downloads/<id>) ke URI koleksi kategori dengan id yang sama,
+     * karena createDeleteRequest menolak URI tabel Files/Downloads.
+     * URI item yang sudah benar dikembalikan apa adanya.
+     */
+    private fun normalizeMediaStoreUri(uri: Uri, item: BackupItemEntity): Uri? {
+        val segments = uri.pathSegments
+        val mediaId = uri.lastPathSegment?.toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val volume = segments.firstOrNull()?.takeIf { it.isNotBlank() } ?: "external"
+        if (volume == "picker" || volume == "picker_get_content") return null
+        val kind = segments.getOrNull(1)?.lowercase()
+        if (kind == "images" || kind == "video" || kind == "audio") return uri
+        // file/downloads: tentukan koleksi dari MEDIA_TYPE, lalu kategori/mime.
+        val mediaType = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE),
+                null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getInt(0) else -1 } ?: -1
+        }.getOrDefault(-1)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return uri
+        val collection = when (mediaType) {
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> MediaStore.Images.Media.getContentUri(volume)
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> MediaStore.Video.Media.getContentUri(volume)
+            MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> MediaStore.Audio.Media.getContentUri(volume)
+            else -> mediaCollectionUriFor(item) ?: return null
+        }
+        return ContentUris.withAppendedId(collection, mediaId)
+    }
+
+    /** RELATIVE_PATH yang bisa diturunkan dari URI SAF/file, bila ada. */
+    private fun relativePathHint(uri: Uri): String? {
+        val raw = when (uri.scheme) {
+            "file" -> uri.path
+            "content" -> runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            else -> null
+        } ?: return null
+        // SAF: "primary:DCIM/Screenshots/nama.jpg"; file: "/storage/emulated/0/DCIM/..."
+        val path = raw.substringAfter(':', raw)
+            .removePrefix("/storage/emulated/0/")
+            .removePrefix("storage/emulated/0/")
+        val dir = path.substringBeforeLast('/', "")
+        if (dir.isBlank() || dir.contains(':')) return null
+        return if (dir.endsWith('/')) dir else "$dir/"
+    }
+
+    /**
+     * Cari URI MediaStore untuk sumber non-MediaStore (SAF/file/lainnya)
+     * berdasarkan nama+ukuran, dipersempit RELATIVE_PATH bila bisa
+     * diturunkan. Kategori item dicoba dulu, lalu koleksi media lain.
+     */
+    private fun resolveMediaStoreUrisByNameSize(item: BackupItemEntity, sourceUri: Uri): List<Uri> {
+        if (item.displayName.isBlank() || item.sizeBytes <= 0L) return emptyList()
+        val preferred = mediaCollectionUriFor(item)
+        val collections = (listOfNotNull(preferred) + allMediaCollectionUris()).distinct()
+        val relHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) relativePathHint(sourceUri) else null
+        for (collection in collections) {
+            val attempts = mutableListOf<Pair<String, Array<String>>>()
+            if (relHint != null) {
+                attempts.add(
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?" to
+                        arrayOf(item.displayName, item.sizeBytes.toString(), relHint)
+                )
+            }
+            attempts.add(
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?" to
+                    arrayOf(item.displayName, item.sizeBytes.toString())
+            )
+            for ((selection, args) in attempts) {
+                val found = runCatching {
+                    context.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        selection, args, null
+                    )?.use { c ->
+                        val ids = ArrayList<Long>()
+                        while (c.moveToNext()) ids.add(c.getLong(0))
+                        ids
+                    } ?: emptyList()
+                }.getOrDefault(emptyList())
+                if (found.isNotEmpty()) {
+                    return found.map { ContentUris.withAppendedId(collection, it) }
+                }
             }
         }
-        uris.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
-            .filter { it.scheme == "content" || it.scheme == "file" }
+        return emptyList()
+    }
+
+    /**
+     * Siapkan daftar URI MediaStore untuk dialog persetujuan hapus sistem.
+     * Sumber SAF/file:// diresolusi ke padanan MediaStore-nya; URI
+     * file/downloads dinormalisasi. Semua kegagalan dicatat ke log
+     * diagnostik (jumlah + skema/authority saja, tanpa path).
+     */
+    suspend fun prepareMediaDeleteConsent(
+        targets: List<BackupItemEntity>,
+        mode: DeleteCollectionMode
+    ): MediaDeleteConsentPlan = withContext(Dispatchers.IO) {
+        val candidates = collectDeleteCandidateItems(targets)
+        val mediaUris = LinkedHashSet<Uri>()
+        val sourceToMedia = LinkedHashMap<String, String>()
+        var collected = 0
+        var resolvedNonMediaStore = 0
+        var unresolved = 0
+        val schemeAuthority = LinkedHashMap<String, Int>()
+        for (item in candidates) {
+            val source = item.sourceUri
+            if (source.isBlank() || source.startsWith("deleted_local://")) continue
+            val uri = runCatching { Uri.parse(source) }.getOrNull() ?: continue
+            if (uri.scheme != "content" && uri.scheme != "file") continue
+            if (!isLocalSourcePresent(source)) continue
+            collected++
+            val key = "${uri.scheme}://${uri.authority ?: "-"}"
+            schemeAuthority[key] = (schemeAuthority[key] ?: 0) + 1
+            val resolved: List<Uri> = if (uri.authority == MediaStore.AUTHORITY) {
+                listOfNotNull(normalizeMediaStoreUri(uri, item))
+            } else {
+                resolveMediaStoreUrisByNameSize(item, uri)
+                    .also { if (it.isNotEmpty()) resolvedNonMediaStore++ }
+            }
+            val present = resolved.filter { isLocalSourcePresent(it.toString()) }
+            if (present.isEmpty()) {
+                unresolved++
+            } else {
+                present.forEach { mediaUris.add(it) }
+                sourceToMedia[source] = present.first().toString()
+            }
+        }
+        logger.log(
+            level = if (unresolved > 0) "WARN" else "INFO",
+            category = "CATALOG",
+            title = "Diagnostik Persetujuan Hapus",
+            message = "Mode: ${mode.name} | Terkumpul: $collected | URI MediaStore siap: ${mediaUris.size} | " +
+                "Resolusi SAF/file: $resolvedNonMediaStore | Belum teresolusi: $unresolved | " +
+                "Sumber: " + schemeAuthority.entries.joinToString(", ") { "${it.key} x${it.value}" }
+        )
+        MediaDeleteConsentPlan(
+            mediaUris = mediaUris.toList(),
+            sourceUriToMediaUri = sourceToMedia,
+            collectedCount = collected,
+            unresolvedCount = unresolved
+        )
+    }
+
+    /** True bila URI SAF tidak tercakup grant tulis persisten (hanya baca). */
+    fun isSafReadOnlyUri(sourceUriString: String): Boolean {
+        val uri = runCatching { Uri.parse(sourceUriString) }.getOrNull() ?: return false
+        if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents") return false
+        val grants = runCatching { context.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        val coveredByWrite = grants.any { it.isWritePermission && sourceUriString.startsWith(it.uri.toString()) }
+        return !coveredByWrite
+    }
+
+    /** Pesan kegagalan hapus lokal yang spesifik penyebabnya. */
+    private fun localDeleteFailureMessage(displayName: String, remaining: Collection<String>): String {
+        return if (remaining.any { isSafReadOnlyUri(it) }) {
+            tr(
+                "File '$displayName' belum terhapus dari perangkat karena izin folder pantauannya hanya baca. Pilih ulang folder tersebut di Pengaturan agar izin tulis diberikan, lalu coba lagi. Tidak ada yang diubah.",
+                "'$displayName' was not deleted from the device because its watched-folder permission is read-only. Re-pick that folder in Settings to grant write access, then try again. Nothing was changed."
+            )
+        } else {
+            tr(
+                "File '$displayName' belum terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi; bila dialog hapus dari sistem muncul, setujui dialog tersebut.",
+                "'$displayName' was not deleted from the device, so nothing was changed. Try again; if the system delete dialog appears, approve it."
+            )
+        }
     }
 
     /** True bila file lokal masih benar-benar ada di perangkat. */
@@ -6999,10 +7231,16 @@ class BackupAndRestoreOrchestrator(
                     val coverFile = captureAndPersistCoverFromLocalOrCache(effectiveItem)
                         ?: getExistingPersistentCoverFile(effectiveItem)
 
-                    // 2. Hapus file asli di perangkat lokal DULU. Bila masih ada
-                    //    (izin sistem ditolak/gagal), batalkan: jangan tandai Hanya Cloud.
-                    val wasPresent = isLocalSourcePresent(effectiveItem.sourceUri)
-                    val remainingLocal = attemptLocalDeleteAndFindRemaining(listOf(effectiveItem.sourceUri))
+                    // 2. Hapus file asli di perangkat lokal DULU, termasuk alias
+                    //    duplikatnya. Bila masih ada yang tersisa, batalkan:
+                    //    jangan tandai Hanya Cloud.
+                    val snapshotById = dao.getAllItemsSnapshot().associateBy { it.id }
+                    val aliasItems = collectDeleteCandidateItems(listOf(effectiveItem), snapshotById.values.toList())
+                    val aliasUris = aliasItems
+                        .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") } }
+                        .distinct()
+                    val wasPresent = aliasUris.any { isLocalSourcePresent(it) }
+                    val remainingLocal = attemptLocalDeleteAndFindRemaining(aliasUris)
                     if (remainingLocal.isNotEmpty()) {
                         return@withContext Result.success(
                             DeleteCollectionResult(
@@ -7010,27 +7248,28 @@ class BackupAndRestoreOrchestrator(
                                 localFileDeleted = false,
                                 telegramMessagesDeleted = 0,
                                 coverPreserved = coverFile != null,
-                                summaryMessage = tr("File '${effectiveItem.displayName}' belum terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi dan setujui dialog hapus dari sistem.", "'${effectiveItem.displayName}' was not deleted from the device, so nothing was changed. Try again and approve the system delete dialog.")
+                                summaryMessage = localDeleteFailureMessage(effectiveItem.displayName, remainingLocal)
                             )
                         )
                     }
-                    val localDeleted = wasPresent || effectiveItem.sourceUri in consentedLocalUris
+                    val localDeleted = wasPresent || aliasUris.any { it in consentedLocalUris }
                     File(context.cacheDir, "collection_preview/${effectiveItem.id}").deleteRecursively()
                     File(context.cacheDir, "preview_staging/${effectiveItem.id}").deleteRecursively()
 
-                    if (effectiveItem.sourceUri.isNotBlank() && !effectiveItem.sourceUri.startsWith("deleted_local://")) {
-                        preferences.markUriLocalFileDeletedKeepCover(effectiveItem.sourceUri)
+                    if (aliasUris.isNotEmpty()) {
+                        preferences.markUrisLocalFileDeletedKeepCover(aliasUris)
                     }
 
-                    // 3. Perbarui entitas di database agar menunjuk ke penanda lokal telah dihapus namun tetap COMPLETED
+                    // 3. Perbarui entitas target + alias di database agar menunjuk ke penanda lokal telah dihapus namun tetap COMPLETED
                     // Jangan mengubah createdAt atau updatedAt ke waktu sekarang agar posisi urutan di Koleksi tidak melompat ke atas!
-                    if (dbItem != null) {
+                    val rowsToUpdate = aliasItems.mapNotNull { snapshotById[it.id] }.distinctBy { it.id }
+                    rowsToUpdate.forEach { row ->
                         dao.upsertItem(
-                            dbItem.copy(
-                                sourceUri = "deleted_local://${dbItem.id}",
+                            row.copy(
+                                sourceUri = "deleted_local://${row.id}",
                                 restoredPath = null,
-                                createdAt = dbItem.createdAt,
-                                updatedAt = dbItem.updatedAt
+                                createdAt = row.createdAt,
+                                updatedAt = row.updatedAt
                             )
                         )
                     }
@@ -7109,7 +7348,7 @@ class BackupAndRestoreOrchestrator(
                                 localFileDeleted = false,
                                 telegramMessagesDeleted = 0,
                                 coverPreserved = false,
-                                summaryMessage = tr("File '${effectiveItem.displayName}' belum terhapus dari perangkat, jadi backup dan datanya tidak diubah. Coba lagi dan setujui dialog hapus dari sistem.", "'${effectiveItem.displayName}' was not deleted from the device, so its backup and data were left unchanged. Try again and approve the system delete dialog.")
+                                summaryMessage = localDeleteFailureMessage(effectiveItem.displayName, remainingLocal)
                             )
                         )
                     }
@@ -7250,6 +7489,8 @@ class BackupAndRestoreOrchestrator(
                     var localFilesRemoved = 0
                     var processedCount = 0
                     var skippedCount = 0
+                    var safReadOnlySkipped = 0
+                    val handledAliasIds = HashSet<String>()
 
                     for (item in effectiveTargets) {
                         val hasLocal = !item.sourceUri.startsWith("deleted_local://") && item.sourceUri.isNotBlank()
@@ -7260,29 +7501,41 @@ class BackupAndRestoreOrchestrator(
                         captureAndPersistCoverFromLocalOrCache(item)
                             ?: getExistingPersistentCoverFile(item)
 
-                        val wasPresent = isLocalSourcePresent(item.sourceUri)
-                        if (attemptLocalDeleteAndFindRemaining(listOf(item.sourceUri)).isNotEmpty()) {
+                        // Alias duplikat ikut dihapus, sama seperti hapus permanen.
+                        val aliasItems = collectDeleteCandidateItems(listOf(item), allDbById.values.toList())
+                        val aliasUris = aliasItems
+                            .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") } }
+                            .distinct()
+                        val wasPresent = aliasUris.any { isLocalSourcePresent(it) }
+                        val remaining = attemptLocalDeleteAndFindRemaining(aliasUris)
+                        if (remaining.isNotEmpty()) {
                             // File perangkat masih ada: jangan tandai Hanya Cloud.
+                            if (remaining.any { isSafReadOnlyUri(it) }) safReadOnlySkipped++
                             skippedCount++
                             continue
                         }
-                        if (wasPresent || item.sourceUri in consentedLocalUris) {
+                        if (wasPresent || aliasUris.any { it in consentedLocalUris }) {
                             localFilesRemoved++
                         }
                         runCatching {
                             File(context.cacheDir, "collection_preview/${item.id}").deleteRecursively()
                             File(context.cacheDir, "preview_staging/${item.id}").deleteRecursively()
                         }
-                        urisToMark.add(item.sourceUri)
-                        allDbById[item.id]?.let { dbRow ->
-                            itemsToUpdate.add(
-                                dbRow.copy(
-                                    sourceUri = "deleted_local://${dbRow.id}",
-                                    restoredPath = null,
-                                    createdAt = dbRow.createdAt,
-                                    updatedAt = dbRow.updatedAt
-                                )
-                            )
+                        urisToMark.addAll(aliasUris)
+                        aliasItems.forEach { alias ->
+                            if (handledAliasIds.add(alias.id)) {
+                                allDbById[alias.id]?.let { dbRow ->
+                                    itemsToUpdate.add(
+                                        dbRow.copy(
+                                            sourceUri = "deleted_local://${dbRow.id}",
+                                            restoredPath = null,
+                                            createdAt = dbRow.createdAt,
+                                            updatedAt = dbRow.updatedAt
+                                        )
+                                    )
+                                }
+                                affectedIds.add(alias.id)
+                            }
                         }
                         affectedIds.add(item.id)
                         processedCount++
@@ -7301,6 +7554,9 @@ class BackupAndRestoreOrchestrator(
                         append(tr("$processedCount file lokal berhasil dihapus (sampul & cadangan cloud dipertahankan).", "$processedCount local files were deleted (covers & cloud backups kept)."))
                         if (skippedCount > 0) {
                             append(tr(" $skippedCount item dilewati (belum ter-backup, sudah Hanya Cloud, atau file perangkat belum terhapus).", " $skippedCount items were skipped (not backed up yet, already cloud-only, or the device file was not deleted)."))
+                        }
+                        if (safReadOnlySkipped > 0) {
+                            append(tr(" $safReadOnlySkipped file gagal karena izin folder pantauannya hanya baca; pilih ulang folder tersebut di Pengaturan agar izin tulis diberikan.", " $safReadOnlySkipped files failed because their watched-folder permission is read-only; re-pick that folder in Settings to grant write access."))
                         }
                     }
 
@@ -7386,7 +7642,11 @@ class BackupAndRestoreOrchestrator(
                                 telegramMessagesDeletedCount = 0,
                                 skippedCount = skippedLocalCount,
                                 affectedIds = emptySet(),
-                                summaryMessage = tr("Tidak ada file yang terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi dan setujui dialog hapus dari sistem.", "No files were deleted from the device, so nothing was changed. Try again and approve the system delete dialog.")
+                                summaryMessage = if (remainingLocal.any { isSafReadOnlyUri(it) }) {
+                                    tr("Tidak ada file yang terhapus dari perangkat karena izin folder pantauannya hanya baca. Pilih ulang folder tersebut di Pengaturan agar izin tulis diberikan, lalu coba lagi. Tidak ada yang diubah.", "No files were deleted from the device because the watched-folder permission is read-only. Re-pick that folder in Settings to grant write access, then try again. Nothing was changed.")
+                                } else {
+                                    tr("Tidak ada file yang terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi; bila dialog hapus dari sistem muncul, setujui dialog tersebut.", "No files were deleted from the device, so nothing was changed. Try again; if the system delete dialog appears, approve it.")
+                                }
                             )
                         )
                     }
@@ -7473,6 +7733,9 @@ class BackupAndRestoreOrchestrator(
                         append(tr("${keptTargets.size} file (${formatBytes(totalSize)}) berhasil dihapus permanen.", "${keptTargets.size} files (${formatBytes(totalSize)}) were permanently deleted."))
                         if (skippedLocalCount > 0) {
                             append(tr(" $skippedLocalCount file dilewati karena belum terhapus dari perangkat.", " $skippedLocalCount files were skipped because they were not deleted from the device."))
+                            if (remainingLocal.any { isSafReadOnlyUri(it) }) {
+                                append(tr(" Sebagian gagal karena izin folder pantauannya hanya baca; pilih ulang folder tersebut di Pengaturan agar izin tulis diberikan.", " Some failed because their watched-folder permission is read-only; re-pick that folder in Settings to grant write access."))
+                            }
                         }
                     }
                     logger.log(
