@@ -2939,11 +2939,7 @@ fun InAppMusicPlayerView(
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 contentAlignment = Alignment.Center
             ) {
-            AnimatedVisibility(
-                visible = !lyricsMode && !showQueue && currentLyric != null,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(140))
-            ) {
+            if (!lyricsMode && !showQueue && currentLyric != null) {
                 val lyric = currentLyric
                 if (lyric != null) {
                     val (lyricIndex, lyricLine) = lyric
