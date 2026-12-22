@@ -1336,8 +1336,12 @@ private fun InAppMediaPreviewHost(
                         isPreparing = st.isPreparing,
                         durationMs = st.durationMs,
                         coverPalette = st.coverPalette,
-                        queue = st.queue,
-                        currentIndex = st.currentIndex
+                        // Antrian menampilkan urutan putar sebenarnya:
+                        // shuffle = siklus acak mesin mulai lagu aktif.
+                        queue = st.displayQueue,
+                        currentIndex = st.displayQueue.indexOfFirst {
+                            it.id == st.activeItem?.id
+                        }
                     )
                 }
                 .distinctUntilChanged()
