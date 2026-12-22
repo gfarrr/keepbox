@@ -11,6 +11,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ServiceLocator
 import com.example.backup.ActiveTransferProgress
+import com.example.backup.CatalogExportOptions
+import com.example.backup.CatalogImportMode
+import com.example.backup.CatalogImportOptions
+import com.example.backup.CatalogImportPreview
 import com.example.backup.CatalogImportSummary
 import com.example.backup.DeleteCollectionMode
 import com.example.backup.EnqueueOutcome
@@ -21,6 +25,7 @@ import com.example.data.db.BackupItemEntity
 import java.io.File
 import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionBackupBadgeState
+import com.example.data.db.DeletedTombstoneEntity
 import com.example.data.db.MonitoredFolderEntity
 import com.example.data.db.TransferCanonicalStatus
 import com.example.data.db.canonicalTransferStatus
@@ -216,6 +221,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     val monitoredFolders: StateFlow<List<MonitoredFolderEntity>> = observeDaoOnIo { it.observeMonitoredFolders() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Arsip file terhapus permanen (Hidupkan File Lama) di Pengaturan. */
+    val deletedArchive: StateFlow<List<DeletedTombstoneEntity>> =
+        observeDaoOnIo { it.observeDeletedTombstones() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentLogs: StateFlow<List<ActivityLogEntity>> = observeDaoOnIo { it.observeRecentLogs() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -4134,27 +4144,176 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Catalog Export / Import / Snapshot
+    // Catalog Export / Import / Snapshot (indeks lengkap schema v2)
+    @Volatile
+    private var pendingCatalogExportOptions = CatalogExportOptions()
+
+    fun setPendingCatalogExportOptions(includeApiKeys: Boolean, includeBotTokens: Boolean) {
+        pendingCatalogExportOptions = CatalogExportOptions(
+            includeApiKeys = includeApiKeys,
+            includeBotTokens = includeBotTokens
+        )
+    }
+
     fun exportCatalogToUri(uri: Uri) {
+        val options = pendingCatalogExportOptions
+        pendingCatalogExportOptions = CatalogExportOptions()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val res = locator.catalogManager.exportCatalogToUri(uri)
+            val res = locator.catalogManager.exportCatalogToUri(uri, options)
             res.onSuccess { count ->
-                postMessage(tr("Katalog ($count item) berhasil diekspor ke file JSON.", "Catalog ($count items) exported to a JSON file."))
+                postMessage(
+                    tr(
+                        "Indeks lengkap ($count file, folder, Love, pengaturan) berhasil diekspor ke file JSON.",
+                        "Complete index ($count files, folders, Love, settings) exported to a JSON file."
+                    )
+                )
             }.onFailure { err ->
                 postMessage(tr("Gagal mengekspor katalog: ${err.message}", "Failed to export the catalog: ${err.message}"))
             }
         }
     }
 
-    fun importCatalogFromUri(uri: Uri) {
+    private val _catalogImportPreview = MutableStateFlow<CatalogImportPreview?>(null)
+    val catalogImportPreview: StateFlow<CatalogImportPreview?> = _catalogImportPreview.asStateFlow()
+    @Volatile
+    private var pendingCatalogImportUri: Uri? = null
+
+    /** Langkah 1 impor: baca isi JSON dan tampilkan ringkasan konfirmasi. */
+    fun previewCatalogImport(uri: Uri) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val res: Result<CatalogImportSummary> = locator.catalogManager.importCatalogFromUri(uri)
-            res.onSuccess { summary ->
-                postMessage(
-                    tr("Impor selesai: ${summary.importedItems} file baru ditambahkan, ${summary.skippedItems} duplikat dilewati.", "Import complete: ${summary.importedItems} new files added, ${summary.skippedItems} duplicates skipped.")
+            locator.catalogManager.previewCatalogFromUri(uri)
+                .onSuccess { preview ->
+                    pendingCatalogImportUri = uri
+                    _catalogImportPreview.value = preview
+                }
+                .onFailure { err ->
+                    postMessage(tr("Gagal membaca file indeks: ${err.message}", "Failed to read the index file: ${err.message}"))
+                }
+        }
+    }
+
+    fun dismissCatalogImportPreview() {
+        _catalogImportPreview.value = null
+        pendingCatalogImportUri = null
+    }
+
+    /** Hidupkan satu file dari arsip terhapus permanen. */
+    fun reviveDeletedFile(tombstoneKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            postMessage(tr("Memverifikasi file lama ke Telegram...", "Verifying the old file with Telegram..."))
+            locator.catalogManager.reviveDeletedFile(tombstoneKey)
+                .onSuccess { revived ->
+                    refreshSystemAndBotState(rescanGallery = false)
+                    postMessage(
+                        if (revived.localFilePresent) {
+                            tr(
+                                "${revived.displayName} dihidupkan lagi dan file lokalnya masih ada.",
+                                "${revived.displayName} was revived and its local file still exists."
+                            )
+                        } else {
+                            tr(
+                                "${revived.displayName} dihidupkan lagi sebagai Hanya Cloud. Unduh dari Koleksi untuk memulihkannya.",
+                                "${revived.displayName} was revived as Cloud Only. Download it from Collection to restore it."
+                            )
+                        }
+                    )
+                }
+                .onFailure { err ->
+                    postMessage(tr("Gagal menghidupkan file: ${err.message}", "Failed to revive the file: ${err.message}"))
+                }
+        }
+    }
+
+    /** Buang satu arsip terhapus permanen dari daftar. */
+    fun removeDeletedArchive(tombstoneKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.catalogManager.removeDeletedArchive(tombstoneKey)
+                .onSuccess { name ->
+                    postMessage(
+                        tr(
+                            "Arsip $name dibuang. JSON indeks lama kini bisa memunculkannya lagi bila diimpor.",
+                            "Archive for $name removed. An old index JSON can now resurrect it if imported."
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    postMessage(tr("Gagal membuang arsip: ${err.message}", "Failed to remove the archive: ${err.message}"))
+                }
+        }
+    }
+
+    /** Langkah 2 impor: jalankan mode pilihan pengguna. */
+    fun confirmCatalogImport(exactRestore: Boolean, keepCurrentConfig: Boolean) {
+        val uri = pendingCatalogImportUri
+        _catalogImportPreview.value = null
+        pendingCatalogImportUri = null
+        if (uri == null) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res: Result<CatalogImportSummary> = locator.catalogManager.importCatalogFromUri(
+                uri,
+                CatalogImportOptions(
+                    mode = if (exactRestore) CatalogImportMode.EXACT else CatalogImportMode.MERGE,
+                    keepCurrentConfig = keepCurrentConfig
                 )
+            )
+            res.onSuccess { summary ->
+                refreshSystemAndBotState(rescanGallery = false)
+                postMessage(catalogImportSummaryMessage(summary))
             }.onFailure { err ->
                 postMessage(tr("Gagal mengimpor katalog: ${err.message}", "Failed to import the catalog: ${err.message}"))
+            }
+        }
+    }
+
+    private fun catalogImportSummaryMessage(summary: CatalogImportSummary): String {
+        val exact = summary.mode == CatalogImportMode.EXACT
+        return buildString {
+            append(
+                if (exact) {
+                    tr(
+                        "Pulihkan Persis selesai: ${summary.importedItems} file, ${summary.foldersImported} folder, ${summary.favoritesImported} Love.",
+                        "Exact restore complete: ${summary.importedItems} files, ${summary.foldersImported} folders, ${summary.favoritesImported} Love."
+                    )
+                } else {
+                    tr(
+                        "Impor selesai: ${summary.importedItems} file baru, ${summary.skippedItems} duplikat dilewati, ${summary.foldersImported} folder, ${summary.favoritesImported} Love.",
+                        "Import complete: ${summary.importedItems} new files, ${summary.skippedItems} duplicates skipped, ${summary.foldersImported} folders, ${summary.favoritesImported} Love."
+                    )
+                }
+            )
+            if (summary.removedItems > 0) {
+                append(tr(" ${summary.removedItems} item dibuang dari indeks lokal (Telegram tidak disentuh).", " ${summary.removedItems} items removed from the local index (Telegram untouched)."))
+            }
+            if (summary.tombstonesApplied > 0) {
+                append(tr(" ${summary.tombstonesApplied} file terhapus permanen tetap terhapus.", " ${summary.tombstonesApplied} permanently deleted files stayed deleted."))
+            }
+            append(
+                if (summary.settingsApplied) {
+                    tr(" Pengaturan diterapkan dari file.", " Settings applied from the file.")
+                } else {
+                    tr(" Konfigurasi sekarang dipertahankan.", " Current configuration kept.")
+                }
+            )
+            if (summary.secretsApplied > 0) {
+                append(tr(" ${summary.secretsApplied} rahasia (API key/token) dipulihkan ke vault terenkripsi.", " ${summary.secretsApplied} secrets (API keys/tokens) restored to the encrypted vault."))
+            }
+            if (summary.blockedByTombstoneItems > 0) {
+                append(tr(" ${summary.blockedByTombstoneItems} file dari JSON tidak dihidupkan karena ada di arsip terhapus permanen.", " ${summary.blockedByTombstoneItems} files from the JSON were not resurrected because they are in the permanently-deleted archive."))
+            }
+            if (summary.skippedActiveItems > 0) {
+                append(tr(" ${summary.skippedActiveItems} item antrean/transfer aktif dilewati dan tidak dibatalkan.", " ${summary.skippedActiveItems} queued/active transfer items were skipped and not cancelled."))
+            }
+            if (summary.botsImported > 0) {
+                append(tr(" ${summary.botsImported} bot hasil impor belum terverifikasi: verifikasi ulang dulu sebelum dipakai.", " ${summary.botsImported} imported bots are unverified: re-verify them before use."))
+            }
+            if (summary.aiBaseUrlCleared) {
+                append(tr(" Base URL AI dari file dibuang karena API key-nya tidak ikut, agar key lama tidak terkirim ke host baru.", " The AI base URL from the file was dropped because its API key was not included, so the existing key is not sent to a new host."))
+            }
+            if (!summary.persistentCopySaved) {
+                append(tr(" Peringatan: salinan persisten lokal gagal diperbarui, pemulihan otomatis bisa menghidupkan katalog lama.", " Warning: the local persistent copy failed to update, auto-restore may resurrect the old catalog."))
+            }
+            if (summary.safFoldersNeedingPermission > 0) {
+                append(tr(" ${summary.safFoldersNeedingPermission} folder pantauan SAF perlu dipilih ulang izinnya di Pengaturan.", " ${summary.safFoldersNeedingPermission} watched SAF folders need their permission re-picked in Settings."))
             }
         }
     }
