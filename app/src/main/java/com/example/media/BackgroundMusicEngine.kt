@@ -46,6 +46,7 @@ data class BackgroundMusicState(
     val currentIndex: Int = -1,
     val autoAdvanceEnabled: Boolean = true,
     val shuffleEnabled: Boolean = false,
+    val shuffleOrderIds: List<String> = emptyList(),
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
     val isBuffering: Boolean = false,
@@ -62,6 +63,24 @@ data class BackgroundMusicState(
         get() = if (queue.isNotEmpty() && currentIndex in queue.indices) {
             "${currentIndex + 1} / ${queue.size}"
         } else null
+
+    /**
+     * Urutan yang ditampilkan di panel Antrian. Shuffle nyala: siklus
+     * acak yang sudah ditentukan mesin, diputar mulai lagu aktif,
+     * jadi lagu di bawahnya adalah urutan berikutnya yang sebenarnya.
+     * Shuffle mati: urutan antrean biasa.
+     */
+    val displayQueue: List<BackupItemEntity>
+        get() {
+            if (!shuffleEnabled || shuffleOrderIds.isEmpty() || queue.isEmpty()) return queue
+            val byId = queue.associateBy { it.id }
+            val ordered = shuffleOrderIds.mapNotNull { byId[it] }
+            if (ordered.size != queue.size) return queue
+            val activeId = activeItem?.id ?: return ordered
+            val start = ordered.indexOfFirst { it.id == activeId }
+            if (start <= 0) return ordered
+            return ordered.drop(start) + ordered.take(start)
+        }
 }
 
 /**
@@ -229,6 +248,7 @@ class BackgroundMusicEngine(
     private val queueLock = Any()
     private val shuffleBackStack = mutableListOf<String>()
     private val shuffleVisitedIds = mutableSetOf<String>()
+    private val shuffleOrderIds = mutableListOf<String>()
 
     @Volatile
     internal var onRequestStopService: (() -> Unit)? = null
@@ -448,6 +468,38 @@ class BackgroundMusicEngine(
         }
     }
 
+    /**
+     * Urutan acak ditentukan di depan (bukan dipilih sesaat) agar
+     * panel Antrian bisa menampilkan urutan berikutnya yang nyata.
+     * Siklus dipertahankan selama himpunan lagu sama; lagu baru
+     * ditambahkan acak di ekor, lagu hilang dibuang.
+     */
+    private fun ensureShuffleOrder(
+        queue: List<BackupItemEntity>,
+        activeId: String?,
+        regenerate: Boolean = false
+    ): List<String> = synchronized(queueLock) {
+        val ids = queue.map { it.id }
+        val idSet = ids.toSet()
+        if (regenerate || shuffleOrderIds.isEmpty()) {
+            shuffleOrderIds.clear()
+            val rest = ids.filter { it != activeId }.shuffled(randomProvider)
+            if (activeId != null && activeId in idSet) shuffleOrderIds.add(activeId)
+            shuffleOrderIds.addAll(rest)
+            if (activeId == null || activeId !in idSet) {
+                // Tanpa lagu aktif urutan tetap acak penuh.
+                val all = ids.shuffled(randomProvider)
+                shuffleOrderIds.clear()
+                shuffleOrderIds.addAll(all)
+            }
+        } else {
+            shuffleOrderIds.retainAll(idSet)
+            val missing = ids.filter { it !in shuffleOrderIds }.shuffled(randomProvider)
+            shuffleOrderIds.addAll(missing)
+        }
+        shuffleOrderIds.toList()
+    }
+
     private fun computeNavFlags(
         queue: List<BackupItemEntity>,
         currentIndex: Int,
@@ -500,11 +552,17 @@ class BackgroundMusicEngine(
             shuffleBackStack.clear()
             shuffleVisitedIds.clear()
             _musicState.value.activeItem?.id?.let { shuffleVisitedIds.add(it) }
+            if (!enabled) shuffleOrderIds.clear()
         }
+        val snap = _musicState.value
+        val order = if (enabled) {
+            ensureShuffleOrder(snap.queue, snap.activeItem?.id, regenerate = true)
+        } else emptyList()
         updateMusicStateAndNotify { st ->
             val (hasPrev, hasNext) = computeNavFlags(st.queue, st.currentIndex, enabled)
             st.copy(
                 shuffleEnabled = enabled,
+                shuffleOrderIds = order,
                 hasPrevious = hasPrev,
                 hasNext = hasNext
             )
@@ -530,10 +588,14 @@ class BackgroundMusicEngine(
             synchronized(queueLock) {
                 shuffleVisitedIds.add(item.id)
             }
+            val order = if (currentSnap.shuffleEnabled) {
+                ensureShuffleOrder(normalizedQueue, item.id)
+            } else emptyList()
             updateMusicStateAndNotify { st ->
                 val (hasPrev, hasNext) = computeNavFlags(normalizedQueue, targetIndex, st.shuffleEnabled)
                 st.copy(
                     queue = normalizedQueue,
+                    shuffleOrderIds = order,
                     currentIndex = targetIndex,
                     hasPrevious = hasPrev,
                     hasNext = hasNext,
@@ -579,10 +641,14 @@ class BackgroundMusicEngine(
         if (updatedQueue.isEmpty()) return
         val newIdx = updatedQueue.indexOfFirst { it.id == active.id }
         if (newIdx >= 0) {
+            val order = if (currentSnap.shuffleEnabled) {
+                ensureShuffleOrder(updatedQueue, active.id)
+            } else emptyList()
             updateMusicStateAndNotify { st ->
                 val (hasPrev, hasNext) = computeNavFlags(updatedQueue, newIdx, st.shuffleEnabled)
                 st.copy(
                     queue = updatedQueue,
+                    shuffleOrderIds = order,
                     currentIndex = newIdx,
                     hasPrevious = hasPrev,
                     hasNext = hasNext
@@ -783,47 +849,23 @@ class BackgroundMusicEngine(
         }
 
         if (queue.size <= 1) return null
-        val skippedCloudIds = HashSet<String>()
-        val maxAttempts = (queue.size * 2).coerceAtLeast(2)
-        for (attempt in 0 until maxAttempts) {
-            val candidateIdx = synchronized(queueLock) {
-                if (activeId != null) {
-                    shuffleVisitedIds.add(activeId)
-                }
-                var pool = queue.indices.filter { idx ->
-                    val id = queue[idx].id
-                    id != activeId && id !in shuffleVisitedIds && id !in skippedCloudIds
-                }
-                if (pool.isEmpty()) {
-                    shuffleVisitedIds.clear()
-                    if (activeId != null) {
-                        shuffleVisitedIds.add(activeId)
-                    }
-                    pool = queue.indices.filter { idx ->
-                        val id = queue[idx].id
-                        id != activeId && id !in skippedCloudIds
-                    }
-                }
-                if (pool.isEmpty()) null else pool[randomProvider.nextInt(pool.size)]
-            } ?: return null
-
-            val candidateId = queue[candidateIdx].id
+        // Ikuti urutan acak yang ditampilkan di Antrian: lewati yang
+        // hanya di cloud, ambil berikutnya yang siap offline.
+        val order = ensureShuffleOrder(queue, activeId)
+        val startAt = order.indexOf(activeId).coerceAtLeast(0)
+        for (step in 1 until order.size) {
+            val candidateId = order[(startAt + step) % order.size]
+            val candidateIdx = queue.indexOfFirst { it.id == candidateId }
+            if (candidateIdx !in queue.indices) continue
             if (isOfflineReady(candidateIdx)) {
                 synchronized(queueLock) {
                     if (activeId != null) {
                         shuffleVisitedIds.add(activeId)
-                        if (recordHistory) {
-                            pushShuffleBackStackLocked(activeId)
-                        }
+                        if (recordHistory) pushShuffleBackStackLocked(activeId)
                     }
                     shuffleVisitedIds.add(candidateId)
                 }
                 return candidateIdx
-            } else {
-                skippedCloudIds.add(candidateId)
-                synchronized(queueLock) {
-                    shuffleVisitedIds.add(candidateId)
-                }
             }
         }
         return null
@@ -847,31 +889,19 @@ class BackgroundMusicEngine(
         }
 
         if (snap.queue.size <= 1) return null
-        return synchronized(queueLock) {
-            val activeId = snap.activeItem?.id
-            if (activeId != null) {
-                shuffleVisitedIds.add(activeId)
-            }
-            var candidates = snap.queue.indices.filter { idx ->
-                val candidateId = snap.queue[idx].id
-                candidateId != activeId && candidateId !in shuffleVisitedIds
-            }
-            if (candidates.isEmpty()) {
-                shuffleVisitedIds.clear()
-                if (activeId != null) {
-                    shuffleVisitedIds.add(activeId)
-                }
-                candidates = snap.queue.indices.filter { idx -> snap.queue[idx].id != activeId }
-            }
-            if (candidates.isEmpty()) return@synchronized null
-            val chosen = candidates[randomProvider.nextInt(candidates.size)]
-            val chosenId = snap.queue[chosen].id
+        val activeId = snap.activeItem?.id ?: return null
+        val order = ensureShuffleOrder(snap.queue, activeId)
+        val at = order.indexOf(activeId)
+        if (at < 0) return null
+        val chosenId = order[(at + 1) % order.size]
+        val chosen = snap.queue.indexOfFirst { it.id == chosenId }
+        if (chosen !in snap.queue.indices || chosen == snap.currentIndex) return null
+        synchronized(queueLock) {
+            shuffleVisitedIds.add(activeId)
             shuffleVisitedIds.add(chosenId)
-            if (recordHistory && activeId != null) {
-                pushShuffleBackStackLocked(activeId)
-            }
-            chosen
+            if (recordHistory) pushShuffleBackStackLocked(activeId)
         }
+        return chosen
     }
 
     private fun pushShuffleBackStackLocked(itemId: String) {
@@ -960,6 +990,7 @@ class BackgroundMusicEngine(
         synchronized(queueLock) {
             shuffleBackStack.clear()
             shuffleVisitedIds.clear()
+            shuffleOrderIds.clear()
         }
 
         activeQueueScanJob?.cancel()
@@ -1154,12 +1185,16 @@ class BackgroundMusicEngine(
             isCompleted = false
         )
         _previewStateFlow.value = initialPreview
+        val order = if (_musicState.value.shuffleEnabled) {
+            ensureShuffleOrder(queue, item.id)
+        } else emptyList()
         updateMusicStateAndNotify { st ->
             val (hasPrev, hasNext) = computeNavFlags(queue, targetIndex, st.shuffleEnabled)
             st.copy(
                 activeItem = item,
                 previewState = initialPreview,
                 queue = queue,
+                shuffleOrderIds = order,
                 currentIndex = targetIndex,
                 isPlaying = autoPlay,
                 isPreparing = true,
