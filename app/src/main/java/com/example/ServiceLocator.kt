@@ -429,7 +429,8 @@ class ServiceLocator private constructor(context: Context) {
                 snapshot.eqEnabled,
                 snapshot.eqBandLevelsMb,
                 snapshot.eqBassBoostMb,
-                snapshot.eqTrebleBoostMb
+                snapshot.eqTrebleBoostMb,
+                snapshot.eqPreampGainMb
             )
         }
     }

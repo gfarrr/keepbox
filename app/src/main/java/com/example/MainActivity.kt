@@ -1107,6 +1107,7 @@ private fun SettingsRoute(
         onChangeEqSettings = viewModel::setEqSettings,
         onChangeEqBassBoost = viewModel::setEqBassBoost,
         onChangeEqTrebleBoost = viewModel::setEqTrebleBoost,
+        onChangeEqPreampGain = viewModel::setEqPreampGain,
         onChangeAppLanguage = viewModel::setAppLanguage,
         onChangeCollectionHiddenMenus = viewModel::setCollectionHiddenMenus,
         onChangeLyricsTargetLanguage = viewModel::setLyricsTargetLanguage,
