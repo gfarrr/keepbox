@@ -275,6 +275,11 @@ object CollectionCoverMemoryCache {
     fun get(key: String): ImageBitmap? = cache.get(key)
 
     fun put(key: String, bitmap: ImageBitmap) {
+        // Jangan timpa sampul tajam (384px player) dengan decode kecil
+        // (256px mini/Koleksi): swap bitmap di tengah terbang shared
+        // element terlihat sebagai loncat.
+        val existing = cache.get(key)
+        if (existing != null && existing.width >= bitmap.width && existing.height >= bitmap.height) return
         if (cache.get(key) == null && cache.size() > 0 && cache.putCount() % 8 == 0) {
             if (cache.snapshot().size >= maxItemLimit) {
                 cache.trimToSize((cache.size() * 3) / 4)
