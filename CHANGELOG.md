@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.8.1-beta.3 (Build 219)
+
+- **Indeks Lengkap:** ekspor indeks JSON kini membawa folder, Love, seluruh pengaturan dan tampilan, serta arsip file terhapus. Opsi menyertakan API key dan token bot tersedia dengan peringatan, keduanya mati secara bawaan dan tidak pernah masuk snapshot otomatis.
+- **Pulihkan Persis:** mode impor baru membuat katalog, folder, Love, dan tampilan perangkat tujuan sama seperti saat indeks dibuat, dengan ringkasan konfirmasi sebelum berjalan. Opsi pertahankan konfigurasi sekarang menjaga pengaturan perangkat tujuan.
+- **File Terhapus Tidak Hidup Lagi:** file yang dihapus permanen dicatat di arsip, sehingga indeks lama tidak bisa memunculkannya kembali.
+- **Hidupkan File Lama:** file terhapus bisa dihidupkan kembali dari Pengaturan bila masih tersedia di Telegram, dengan verifikasi sebelum dipulihkan.
+
+
 ### v1.8.1-beta.2 (Build 218)
 
 - **Dialog Hapus Sistem Kini Muncul untuk File SAF:** file yang tercatat lewat folder pantauan SAF atau alamat file kini dicarikan padanan galerinya, sehingga dialog persetujuan hapus dari sistem benar-benar muncul. Sebelumnya file seperti itu tersaring diam-diam dan penghapusan gagal tanpa dialog.
