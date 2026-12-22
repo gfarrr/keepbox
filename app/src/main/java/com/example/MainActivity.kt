@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
@@ -56,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -737,9 +739,9 @@ private fun AppBottomBarHost(
                 )
             ),
             exit = fadeOut(
-                animationSpec = tween(
-                    durationMillis = if (isMediaPreviewOpen) 200 else 360
-                )
+                animationSpec = if (isMediaPreviewOpen) {
+                    spring(dampingRatio = 1.0f, stiffness = 195f)
+                } else tween(durationMillis = 360)
             )
         ) {
             Box(
@@ -1167,6 +1169,20 @@ private fun AppModalsHost(
     // (ghosting buka-tutup di video Far). Sampul shared element tetap
     // terbang di atasnya.
     val glass = LocalLiquidGlassColors.current
+    val playerHeldOffset = remember { Animatable(0f) }
+    var playerHeightPx by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(audioPreview != null) {
+        if (audioPreview != null) playerHeldOffset.snapTo(0f)
+    }
+    val playerVisibilityState = remember { MutableTransitionState(false) }
+    playerVisibilityState.targetState = audioPreview != null
+    LaunchedEffect(playerVisibilityState.isIdle, playerVisibilityState.currentState) {
+        // Exit selesai: lepas state tertahan (lirik/sampul) agar
+        // tidak ditahan selama activity hidup.
+        if (playerVisibilityState.isIdle && !playerVisibilityState.currentState) {
+            retainedAudioPreview = null
+        }
+    }
     AnimatedVisibility(
         visible = audioPreview != null,
         enter = fadeIn(animationSpec = tween(durationMillis = 90)),
@@ -1175,6 +1191,11 @@ private fun AppModalsHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    // Backdrop ikut memudar mengikuti swipe-down
+                    // player, mengungkap halaman belakang.
+                    alpha = (1f - playerHeldOffset.value / playerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
@@ -1186,13 +1207,11 @@ private fun AppModalsHost(
         )
     }
     AnimatedVisibility(
-        visible = audioPreview != null,
-        enter = fadeIn(
-            animationSpec = tween(durationMillis = if (musicShowLyrics) 140 else 220)
-        ),
-        exit = fadeOut(
-            animationSpec = tween(durationMillis = if (musicShowLyrics) 180 else 280)
-        )
+        visibleState = playerVisibilityState,
+        // Jam fade sama dengan spring sampul (BitChord 1.0/195);
+        // backdrop tetap pekat dini 90ms anti-ghost.
+        enter = fadeIn(animationSpec = spring(dampingRatio = 1.0f, stiffness = 195f)),
+        exit = fadeOut(animationSpec = spring(dampingRatio = 1.0f, stiffness = 195f))
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
@@ -1206,7 +1225,10 @@ private fun AppModalsHost(
                 // Selama animasi keluar overlay masih menelan sentuhan;
                 // callback dimatikan agar tap nyasar tidak menekan
                 // Hentikan/seek dan menghentikan musik sendiri.
-                touchEnabled = audioPreview != null
+                touchEnabled = audioPreview != null,
+                playerHeldOffset = playerHeldOffset,
+                playerOpen = audioPreview != null,
+                onPlayerHeightChanged = { playerHeightPx = it }
             )
         }
     }
@@ -1284,7 +1306,10 @@ private fun InAppMediaPreviewHost(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope?,
     audioOverlay: Boolean,
-    touchEnabled: Boolean = true
+    touchEnabled: Boolean = true,
+    playerHeldOffset: Animatable<Float, *>? = null,
+    playerOpen: Boolean = true,
+    onPlayerHeightChanged: (Float) -> Unit = {}
 ) {
     val activePreview = inAppMediaPreview ?: return
     val musicShowLyrics by viewModel.musicShowLyrics.collectAsStateWithLifecycle()
@@ -1310,7 +1335,9 @@ private fun InAppMediaPreviewHost(
                         isPlaying = st.isPlaying,
                         isPreparing = st.isPreparing,
                         durationMs = st.durationMs,
-                        coverPalette = st.coverPalette
+                        coverPalette = st.coverPalette,
+                        queue = st.queue,
+                        currentIndex = st.currentIndex
                     )
                 }
                 .distinctUntilChanged()
@@ -1350,6 +1377,9 @@ private fun InAppMediaPreviewHost(
         onMusicToggleAutoAdvance = { if (touchEnabled) viewModel.toggleMusicAutoAdvance() },
         onMusicToggleShuffle = { if (touchEnabled) viewModel.toggleMusicShuffle() },
         onMusicStopPlayback = { if (touchEnabled) viewModel.stopBackgroundMusicPlayback() },
+        musicQueue = musicUiControls?.queue ?: emptyList(),
+        musicCurrentIndex = musicUiControls?.currentIndex ?: -1,
+        onMusicQueueItem = { if (touchEnabled) viewModel.playMusicQueueItem(it) },
         // Selama animasi keluar semua aksi mati, bukan cuma kontrol
         // pemutar: tap nyasar tidak boleh mengunduh/menghapus/membuka
         // rincian dari overlay yang sedang menutup.
@@ -1366,7 +1396,10 @@ private fun InAppMediaPreviewHost(
         showLyrics = musicShowLyrics,
         onShowLyricsChange = { if (touchEnabled) viewModel.setMusicShowLyrics(it) },
         showTranslation = musicShowTranslation,
-        onShowTranslationChange = { if (touchEnabled) viewModel.setMusicShowTranslation(it) }
+        onShowTranslationChange = { if (touchEnabled) viewModel.setMusicShowTranslation(it) },
+        externalHeldOffset = playerHeldOffset,
+        playerOpen = playerOpen,
+        onPlayerHeightChanged = onPlayerHeightChanged
     )
 }
 
@@ -1380,5 +1413,7 @@ private data class MusicPreviewControlsSnapshot(
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
     val durationMs: Long = 0L,
-    val coverPalette: com.example.media.CoverThemePalette? = null
+    val coverPalette: com.example.media.CoverThemePalette? = null,
+    val queue: List<com.example.data.db.BackupItemEntity> = emptyList(),
+    val currentIndex: Int = -1
 )
