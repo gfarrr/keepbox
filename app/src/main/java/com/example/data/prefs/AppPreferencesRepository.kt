@@ -702,6 +702,57 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Menerapkan seluruh pengaturan pengguna dari indeks JSON (impor
+     * Gabung tanpa pertahankan konfigurasi, atau Pulihkan Persis).
+     * Timestamp operasional (cache/snapshot/rekonsiliasi) dan riwayat
+     * aktivitas perangkat ini tidak ditimpa.
+     */
+    suspend fun applyImportedSettings(imported: BackupSettingsState) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTO_BACKUP_ENABLED] = imported.autoBackupEnabled
+            prefs[Keys.STANDBY_24X7_ENABLED] = imported.standby24x7Enabled
+            prefs[Keys.BACKUP_PHOTOS] = imported.backupPhotos
+            prefs[Keys.BACKUP_VIDEOS] = imported.backupVideos
+            prefs[Keys.BACKUP_DOCUMENTS] = imported.backupDocuments
+            prefs[Keys.NETWORK_POLICY] = imported.networkPolicy.name
+            prefs[Keys.UPLOAD_SPEED_MODE] = imported.uploadSpeedMode.name
+            prefs[Keys.MAX_CONCURRENT_UPLOADS] = imported.maxConcurrentUploads.coerceIn(1, 5)
+            prefs[Keys.DEFER_LARGE_ON_CELLULAR] = imported.deferLargeFilesOnCellular
+            prefs[Keys.REQUIRE_CHARGING] = imported.requireCharging
+            prefs[Keys.PAUSE_ON_LOW_BATTERY] = imported.pauseOnLowBattery
+            prefs[Keys.FORWARD_LOGS_TO_TELEGRAM] = imported.forwardLogsToTelegram
+            prefs[Keys.CHUNK_SIZE_MIB] = imported.chunkSizeMiB.coerceIn(5, 19)
+            prefs[Keys.DARK_THEME_MODE] = imported.darkThemeMode
+            prefs[Keys.THEME_COLOR_PRESET] = imported.themeColorPreset
+            prefs[Keys.AUTO_CLEAR_CACHE_INTERVAL] = imported.autoClearCacheInterval.name
+            // Penanda URI tersembunyi bersifat per-perangkat (URI galeri
+            // berbeda antarperangkat): tidak ditimpa dari JSON. Penanda
+            // hanya berubah lewat tombstone hasil impor, bukan blind copy.
+            prefs[Keys.NOTIFICATION_FORWARDING_ENABLED] = imported.notificationForwardingEnabled
+            prefs[Keys.NOTIFICATION_SELECTED_PACKAGES] = imported.notificationSelectedPackages
+            prefs[Keys.NOTIFICATION_INCLUDE_KEYWORDS] = imported.notificationIncludeKeywords
+            prefs[Keys.NOTIFICATION_EXCLUDE_KEYWORDS] = imported.notificationExcludeKeywords
+            prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] = imported.notificationEmergencyStopped
+            prefs[Keys.EQ_ENABLED] = imported.eqEnabled
+            prefs[Keys.EQ_PRESET] = imported.eqPreset
+            prefs[Keys.EQ_BANDS] = (imported.eqBandLevelsMb + List(5) { 0 }).take(5)
+                .map { it.coerceIn(-1500, 1500) }.joinToString(",")
+            prefs[Keys.EQ_BASS_BOOST] = imported.eqBassBoostMb.coerceIn(0, 1200)
+            prefs[Keys.EQ_TREBLE_BOOST] = imported.eqTrebleBoostMb.coerceIn(0, 1200)
+            prefs[Keys.APP_LANGUAGE] = imported.appLanguage
+            prefs[Keys.LYRICS_TARGET_LANGUAGE] = imported.lyricsTargetLanguage
+            prefs[Keys.LYRICS_TRANSLATION_SOURCE] = if (imported.lyricsTranslationSource == "ai") "ai" else "mymemory"
+            prefs[Keys.LYRICS_AI_PROVIDER] = imported.lyricsAiProvider
+            prefs[Keys.LYRICS_AI_MODEL] = imported.lyricsAiModel
+            prefs[Keys.LYRICS_AI_BASE_URL] = imported.lyricsAiBaseUrl
+            prefs[Keys.LYRICS_AI_TEMPERATURE] = imported.lyricsAiTemperature.coerceIn(0f, 2f)
+            prefs[Keys.COLLECTION_HIDDEN_MENUS] = imported.collectionHiddenMenus
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+        writeLifecycleMirror(latestCachedSnapshot)
+    }
+
     suspend fun recordCacheClearedTime(timestamp: Long = System.currentTimeMillis()) {
         latestCachedSnapshot = latestCachedSnapshot.copy(lastCacheClearedAt = timestamp)
         context.dataStore.edit { prefs ->
@@ -743,14 +794,21 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun unmarkUriDeletedFromCollection(uriString: String) {
         if (uriString.isBlank()) return
+        unmarkUrisDeletedFromCollection(listOf(uriString))
+    }
+
+    /** Membuka penanda sembunyi untuk banyak URI sekaligus (impor indeks). */
+    suspend fun unmarkUrisDeletedFromCollection(uriStrings: Collection<String>) {
+        val cleanUris = uriStrings.filter { it.isNotBlank() }.toSet()
+        if (cleanUris.isEmpty()) return
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.DELETED_HIDDEN_URIS] ?: emptySet()
-            if (uriString in current) {
-                prefs[Keys.DELETED_HIDDEN_URIS] = current - uriString
+            if (current.any { it in cleanUris }) {
+                prefs[Keys.DELETED_HIDDEN_URIS] = current - cleanUris
             }
             val localOnly = prefs[Keys.DELETED_LOCAL_ONLY_URIS] ?: emptySet()
-            if (uriString in localOnly) {
-                prefs[Keys.DELETED_LOCAL_ONLY_URIS] = localOnly - uriString
+            if (localOnly.any { it in cleanUris }) {
+                prefs[Keys.DELETED_LOCAL_ONLY_URIS] = localOnly - cleanUris
             }
             latestCachedSnapshot = mapPreferences(prefs)
         }
