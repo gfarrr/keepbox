@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.1 (Build 216)
+
+- **Hapus File Perangkat Diperbaiki:** Hapus Permanen dan Hapus di HP Saja kini benar-benar menghapus file dari perangkat melalui dialog persetujuan sistem Android. Sebelumnya penghapusan lokal gagal diam-diam di Android 11 ke atas, file tetap ada di galeri, dan foto yang dihapus permanen bisa ter-backup ulang.
+- Membatalkan dialog sistem membatalkan seluruh penghapusan tanpa mengubah apa pun. Pesan hasil kini jujur: sukses hanya ditampilkan bila file benar-benar hilang.
+
+
 ### v1.8.0 (Build 215)
 
 Update besar tampilan Keepbox. Empat halaman utama dirombak lebih minimalis dengan material Liquid Glass yang tetap hidup, dan semua warna mengikuti tema yang dipilih.
