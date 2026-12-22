@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.8.3-beta.1 (Build 226)
+
+- **Notifikasi pembaruan:** Keepbox kini memeriksa versi resmi baru di latar belakang setiap 12 jam dan menampilkan notifikasi sekali untuk setiap versi baru. Ketuk notifikasi untuk membuka popup pembaruan. Dapat dimatikan di Pengaturan → Pembaruan.
+
+
 ### v1.8.2 (Build 225)
 
 - **Tema Senja Cyan:** tema dua warna baru cyan dan oranye senja, menjadi bawaan pemasangan baru. Pengguna lama tetap memakai tema pilihannya, dan enam tema sebelumnya tetap tersedia.
