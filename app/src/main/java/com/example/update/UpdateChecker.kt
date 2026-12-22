@@ -1,12 +1,15 @@
 package com.example.update
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -88,6 +91,11 @@ object UpdateChecker {
         val CACHED_APK_URL = stringPreferencesKey("cached_apk_url")
         val CACHED_APK_SHA256 = stringPreferencesKey("cached_apk_sha256")
         val CACHED_APK_SIZE = longPreferencesKey("cached_apk_size")
+        // Notifikasi latar belakang: saklar pengguna (bawaan hidup) dan
+        // versi terakhir yang sudah dinotifikasi, agar tiap versi hanya
+        // diumumkan sekali.
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("update_notifications_enabled")
+        val LAST_NOTIFIED_VERSION = stringPreferencesKey("last_notified_version")
     }
 
     // Klien sendiri yang ringan dan terpisah dari SharedTelegramHttp agar
@@ -111,7 +119,10 @@ object UpdateChecker {
     suspend fun checkForUpdate(
         context: Context,
         currentVersionName: String,
-        force: Boolean = false
+        force: Boolean = false,
+        // Ketukan notifikasi update: pengguna secara eksplisit membuka
+        // tawaran, jadi "jangan munculkan hari ini"/tunda-unduh dilewati.
+        ignoreDismissals: Boolean = false
     ): AvailableUpdate? {
         val current = AppVersion.parse(currentVersionName) ?: return null
         val store = context.applicationContext.updateCheckDataStore
@@ -120,7 +131,7 @@ object UpdateChecker {
 
         if (!force && now < (prefs[Keys.FAILURE_BACKOFF_UNTIL] ?: 0L)) {
             // Baru saja gagal/kena rate limit: jawab dari cache lokal.
-            return cachedUpdate(prefs, current, now)
+            return cachedUpdate(prefs, current, now, ignoreDismissals)
         }
 
         val fetched = fetchLatestStableRelease(currentVersionName)
@@ -138,8 +149,8 @@ object UpdateChecker {
                 p[Keys.CACHED_APK_SIZE] = update.apkSize
             }
         }
-        val latest = fetched.update ?: return cachedUpdate(store.data.first(), current, now)
-        return latest.takeIf { isOfferable(it.version, current, prefs, now) }
+        val latest = fetched.update ?: return cachedUpdate(store.data.first(), current, now, ignoreDismissals)
+        return latest.takeIf { isOfferable(it.version, current, prefs, now, ignoreDismissals) }
     }
 
     /**
@@ -167,6 +178,43 @@ object UpdateChecker {
         return cal.timeInMillis
     }
 
+    /** Saklar notifikasi update latar belakang (Pengaturan), bawaan hidup. */
+    fun notificationsEnabledFlow(context: Context): Flow<Boolean> =
+        context.applicationContext.updateCheckDataStore.data
+            .map { it[Keys.NOTIFICATIONS_ENABLED] ?: true }
+
+    suspend fun setNotificationsEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.updateCheckDataStore.edit { p ->
+            p[Keys.NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    /**
+     * Kandidat notifikasi latar belakang: stabil lebih baru yang belum
+     * pernah dinotifikasi. Menghormati saklar Pengaturan, centang
+     * "Jangan munculkan hari ini", dan tunda setelah unduh — semuanya
+     * lewat [checkForUpdate] yang sama dengan popup. Null = diam.
+     * Pemanggil wajib [markNotified] setelah notifikasi benar-benar
+     * tampil, agar kegagalan izin tidak menelan pengumuman versi ini.
+     */
+    suspend fun backgroundNotificationCandidate(
+        context: Context,
+        currentVersionName: String
+    ): AvailableUpdate? {
+        val prefs = context.applicationContext.updateCheckDataStore.data.first()
+        if (prefs[Keys.NOTIFICATIONS_ENABLED] == false) return null
+        val update = checkForUpdate(context, currentVersionName) ?: return null
+        if (prefs[Keys.LAST_NOTIFIED_VERSION] == update.version.displayName()) return null
+        return update
+    }
+
+    /** Catat versi ini sudah dinotifikasi; jangan umumkan lagi. */
+    suspend fun markNotified(context: Context, version: AppVersion) {
+        context.applicationContext.updateCheckDataStore.edit { p ->
+            p[Keys.LAST_NOTIFIED_VERSION] = version.displayName()
+        }
+    }
+
     /** Pengguna menekan "Unduh": tunda tawaran, jangan hapus permanen. */
     suspend fun snoozeAfterDownload(context: Context) {
         context.applicationContext.updateCheckDataStore.edit { p ->
@@ -178,22 +226,26 @@ object UpdateChecker {
         latest: AppVersion,
         current: AppVersion,
         prefs: androidx.datastore.preferences.core.Preferences,
-        now: Long
+        now: Long,
+        ignoreDismissals: Boolean = false
     ): Boolean {
         if (!latest.isStable) return false // beta/prerelease tidak pernah popup
         if (latest <= current) return false // tidak lebih baru = tidak ada popup
-        if (now < (prefs[Keys.HIDE_UNTIL] ?: 0L)) return false
-        if (now < (prefs[Keys.SNOOZED_UNTIL] ?: 0L)) return false
+        if (!ignoreDismissals) {
+            if (now < (prefs[Keys.HIDE_UNTIL] ?: 0L)) return false
+            if (now < (prefs[Keys.SNOOZED_UNTIL] ?: 0L)) return false
+        }
         return true
     }
 
     private fun cachedUpdate(
         prefs: androidx.datastore.preferences.core.Preferences,
         current: AppVersion,
-        now: Long
+        now: Long,
+        ignoreDismissals: Boolean = false
     ): AvailableUpdate? {
         val version = AppVersion.parse(prefs[Keys.CACHED_VERSION]) ?: return null
-        if (!isOfferable(version, current, prefs, now)) return null
+        if (!isOfferable(version, current, prefs, now, ignoreDismissals)) return null
         val pageUrl = prefs[Keys.CACHED_PAGE_URL] ?: return null
         return AvailableUpdate(
             version = version,
