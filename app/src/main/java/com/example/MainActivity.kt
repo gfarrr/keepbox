@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -315,6 +316,27 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshSystemAndBotState()
+    }
+
+    // Dialog persetujuan hapus media dari sistem Android (Android 11+).
+    val mediaDeleteConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onMediaDeleteConsentResult(
+            result.resultCode == android.app.Activity.RESULT_OK
+        )
+    }
+    val pendingMediaDeleteSender by viewModel.pendingMediaDeleteIntentSender.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingMediaDeleteSender) {
+        pendingMediaDeleteSender?.let { sender ->
+            runCatching {
+                mediaDeleteConsentLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            }.onFailure {
+                viewModel.onMediaDeleteConsentResult(false)
+            }
+        }
     }
 
     val requestMediaPermissionsAction = remember(permissionsLauncher) {
