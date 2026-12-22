@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,9 +97,13 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.LocalEdgeShimmerPhase
+import com.example.ui.theme.LocalEdgeShimmerStrength
 import com.example.ui.theme.LocalLiquidGlassColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.PI
 import com.example.ui.theme.LocalLowEndRenderMode
 
 private val PillShape50 = RoundedCornerShape(50)
@@ -133,7 +138,13 @@ fun LiquidGlassBackdrop(
                     startY = 0f,
                     endY = height
                 )
-                val cyanCenter = Offset(width * 0.86f, height * 0.09f)
+                // Tema duotone: cyan di kiri, oranye senja di kanan,
+                // mengikuti mockup. Tema lain posisi lama.
+                val cyanCenter = if (glass.edgeShimmer) {
+                    Offset(width * 0.10f, height * 0.16f)
+                } else {
+                    Offset(width * 0.86f, height * 0.09f)
+                }
                 val cyanRadius = (width * 0.72f).coerceAtLeast(1f)
                 val cyanOrbBrush = if (lowEndMode) null else {
                     Brush.radialGradient(
@@ -142,7 +153,11 @@ fun LiquidGlassBackdrop(
                         radius = cyanRadius
                     )
                 }
-                val violetCenter = Offset(width * 0.14f, height * 0.80f)
+                val violetCenter = if (glass.edgeShimmer) {
+                    Offset(width * 0.92f, height * 0.22f)
+                } else {
+                    Offset(width * 0.14f, height * 0.80f)
+                }
                 val violetRadius = (width * 0.76f).coerceAtLeast(1f)
                 val violetOrbBrush = if (lowEndMode) null else {
                     Brush.radialGradient(
@@ -194,10 +209,13 @@ fun Modifier.frostedGlassSurface(
     highlightBottom: Color? = null,
     bottomAlphaFactor: Float = 0.86f,
     borderWidth: Dp = 1.dp,
-    reduceEffects: Boolean = false
+    reduceEffects: Boolean = false,
+    edgeShimmer: Boolean = false
 ): Modifier {
     val glass = LocalLiquidGlassColors.current
     val lowEndMode = LocalLowEndRenderMode.current
+    val shimmerPhase = LocalEdgeShimmerPhase.current
+    val shimmerStrength = LocalEdgeShimmerStrength.current
     val fillBrush = remember(tint, bottomAlphaFactor) {
         Brush.verticalGradient(
             colors = listOf(
@@ -231,7 +249,7 @@ fun Modifier.frostedGlassSurface(
                 shape = shape
             )
     }
-    return this
+    val base = this
         .shadow(
             elevation = shadowElevation,
             shape = shape,
@@ -243,6 +261,44 @@ fun Modifier.frostedGlassSurface(
         .background(brush = fillBrush, shape = shape)
         .background(brush = specularBrush, shape = shape)
         .border(width = borderWidth, brush = borderBrush, shape = shape)
+    if (!edgeShimmer || shimmerStrength <= 0f) return base
+    // Rim shimmer Senja Cyan: cahaya berjalan pelan menyusuri tepi kaca,
+    // cyan dari kiri bertemu oranye di kanan. Fase bersama dibaca hanya
+    // di draw phase; brush dibuat ulang di drawWithCache per posisi
+    // sapuan (satu gradasi kecil per permukaan terlihat), tanpa
+    // recomposition/layout per frame. Kecerahan kalem ala mockup:
+    // alpha puncak dibatasi kekuatan tema (siaga 0,45 / aktif 0,70)
+    // dikali amplop sinus agar muncul-hilang halus di ujung sapuan.
+    val cyan = glass.accentCyan
+    val orange = glass.accentViolet
+    return base.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val strokeWidth = 1.6.dp.toPx()
+        onDrawWithContent {
+            drawContent()
+            val phase = shimmerPhase.value
+            val envelope = sin(phase * PI.toFloat()).coerceIn(0f, 1f)
+            if (envelope <= 0.01f) return@onDrawWithContent
+            // Jendela cahaya selebar ~55% permukaan berjalan kiri->kanan;
+            // di luar jendela tepi kembali ke border dasar yang tenang.
+            val sweepWidth = size.width * 0.55f
+            val sweepStart = -sweepWidth + phase * (size.width + sweepWidth)
+            val rimBrush = Brush.horizontalGradient(
+                0f to cyan.copy(alpha = 0f),
+                0.35f to cyan.copy(alpha = 0.85f),
+                0.65f to orange.copy(alpha = 0.85f),
+                1f to orange.copy(alpha = 0f),
+                startX = sweepStart,
+                endX = sweepStart + sweepWidth
+            )
+            drawOutline(
+                outline = outline,
+                brush = rimBrush,
+                alpha = shimmerStrength * envelope,
+                style = Stroke(width = strokeWidth)
+            )
+        }
+    }
 }
 
 /**
@@ -467,7 +523,8 @@ fun LiquidGlassCard(
         // Dialog menjaga tint bawahnya agar teks padat tetap terbaca;
         // kartu biasa melarut lebih tembus ke backdrop.
         bottomAlphaFactor = if (isDialog) 0.96f else 0.86f,
-        reduceEffects = reduceEffects
+        reduceEffects = reduceEffects,
+        edgeShimmer = true
     )
 
     val clickMod = when {
@@ -659,6 +716,16 @@ fun LiquidSegmentedBar(
             } else {
                 Color.Transparent
             }
+            val pillBrush = if (selected && glass.edgeShimmer) {
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
+                        glass.accentViolet.copy(alpha = if (glass.isDark) 0.24f else 0.16f)
+                    )
+                )
+            } else {
+                null
+            }
             val pillBorder = if (selected) {
                 accentColor.copy(alpha = if (glass.isDark) 0.50f else 0.42f)
             } else {
@@ -670,7 +737,10 @@ fun LiquidSegmentedBar(
                     .weight(1f)
                     .defaultMinSize(minHeight = 40.dp)
                     .clip(SegmentPillShape14)
-                    .background(pillBg)
+                    .then(
+                        if (pillBrush != null) Modifier.background(pillBrush)
+                        else Modifier.background(pillBg)
+                    )
                     .then(
                         if (selected) Modifier.border(1.dp, pillBorder, SegmentPillShape14)
                         else Modifier
@@ -777,6 +847,8 @@ fun LiquidGlassButton(
     textStyle: TextStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
 ) {
     val glass = LocalLiquidGlassColors.current
+    val shimmerPhase = LocalEdgeShimmerPhase.current
+    val shimmerStrength = LocalEdgeShimmerStrength.current
     val bgBrush = remember(isPrimary, enabled, glass) {
         if (isPrimary) {
             Brush.horizontalGradient(
@@ -832,6 +904,35 @@ fun LiquidGlassButton(
                         0.45f to Color.White.copy(alpha = 0f),
                         1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.03f)
                     )
+                )
+                .then(
+                    // Kilau lewat sesekali di tombol primer tema Senja
+                    // Cyan, sefase sapuan rim; draw-phase saja.
+                    if (isPrimary && enabled && shimmerStrength > 0f) {
+                        Modifier.drawWithCache {
+                            onDrawWithContent {
+                                drawContent()
+                                val phase = shimmerPhase.value
+                                val envelope = sin(phase * PI.toFloat()).coerceIn(0f, 1f)
+                                if (envelope > 0.01f) {
+                                    val bandWidth = size.width * 0.45f
+                                    val bandStart = -bandWidth + phase * (size.width + bandWidth)
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            0f to Color.White.copy(alpha = 0f),
+                                            0.5f to Color.White.copy(alpha = 0.16f),
+                                            1f to Color.White.copy(alpha = 0f),
+                                            startX = bandStart,
+                                            endX = bandStart + bandWidth
+                                        ),
+                                        alpha = envelope
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(contentPadding),
             horizontalArrangement = Arrangement.Center,
@@ -983,7 +1084,8 @@ fun LiquidGlassBottomBar(
             tint = glass.dockSurface.copy(alpha = 0.85f),
             shadowElevation = 16.dp,
             bottomAlphaFactor = 1f,
-            reduceEffects = reduceEffects
+            reduceEffects = reduceEffects,
+            edgeShimmer = true
         )
         .padding(horizontal = 6.dp, vertical = 6.dp)
 
@@ -1010,9 +1112,21 @@ fun LiquidGlassBottomBar(
                         }
                         .clip(BottomPillShape24)
                         .background(
-                            glass.accentCyan.copy(
-                                alpha = if (glass.isDark) 0.22f else 0.16f
-                            )
+                            if (glass.edgeShimmer) {
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.26f else 0.18f),
+                                        glass.accentViolet.copy(alpha = if (glass.isDark) 0.26f else 0.18f)
+                                    )
+                                )
+                            } else {
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.16f),
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.16f)
+                                    )
+                                )
+                            }
                         )
                         .background(
                             Brush.verticalGradient(
@@ -1026,9 +1140,21 @@ fun LiquidGlassBottomBar(
                         )
                         .border(
                             1.dp,
-                            glass.accentCyan.copy(
-                                alpha = if (glass.isDark) 0.45f else 0.36f
-                            ),
+                            if (glass.edgeShimmer) {
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.55f else 0.42f),
+                                        glass.accentViolet.copy(alpha = if (glass.isDark) 0.55f else 0.42f)
+                                    )
+                                )
+                            } else {
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.45f else 0.36f),
+                                        glass.accentCyan.copy(alpha = if (glass.isDark) 0.45f else 0.36f)
+                                    )
+                                )
+                            },
                             BottomPillShape24
                         )
                 )
