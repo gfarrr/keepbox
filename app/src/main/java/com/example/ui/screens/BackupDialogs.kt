@@ -2110,11 +2110,14 @@ fun InAppMusicPlayerView(
             requestTranslation()
         }
     }
-    // Ruang lirik disiapkan sejak frame pertama selama lagu masih
-    // disiapkan: header ringkas + panel lirik tampil dalam layout final,
-    // lirik mengisi panel itu saat tiba tanpa lompatan layout. Bila
-    // ternyata tidak ada lirik, barulah beralih ke mode sampul besar.
-    val showLyricsLayout = showLyrics && (hasLyrics || isPreparing)
+    // Halaman lirik selalu bisa dibuka, termasuk lagu tanpa lirik:
+    // pengguna awam tidak mengira tombol rusak/app error. Tanpa
+    // lirik tampil empty-state; saat menyiapkan tampil statusnya.
+    // Preferensi sesi "lirik nyala" tidak memaksa lagu tanpa lirik
+    // membuka empty-state; halaman itu tampil bila tombol Lirik
+    // memang diketuk pada overlay ini.
+    var lyricsExplicitlyOpened by remember { mutableStateOf(false) }
+    val showLyricsLayout = showLyrics && (hasLyrics || isPreparing || lyricsExplicitlyOpened)
     val displayTitle = remember(state.audioTitle, state.item.displayName) {
         state.audioTitle ?: state.item.displayName.substringBeforeLast('.').ifBlank { state.item.displayName }
     }
@@ -2168,13 +2171,14 @@ fun InAppMusicPlayerView(
             as? android.view.accessibility.AccessibilityManager
         am?.isTouchExplorationEnabled == true
     }
-    val canAutoHideControls = lyricsMode && effectiveIsPlaying && !showBuffering &&
+    val canAutoHideControls = lyricsMode && hasLyrics && effectiveIsPlaying && !showBuffering &&
         !isUserSeeking && !hasPlayerError && !isPreparing && !lyricsScrolling &&
         !touchExplorationEnabled
     LaunchedEffect(playerOpen) {
         if (playerOpen) {
             showQueue = false
             lyricsPanelLatched = false
+            lyricsExplicitlyOpened = false
             controlsVisible = true
         }
     }
@@ -2421,7 +2425,7 @@ fun InAppMusicPlayerView(
                 lyricsMode -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().then(swipeDownModifier),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -2557,18 +2561,66 @@ fun InAppMusicPlayerView(
                                     .background(panelBrush)
                                     .background(panelSpecularBrush)
                                     .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
-                                    .testTag("music_lyrics_preparing_panel"),
+                                    .testTag(if (isPreparing && !hasLyrics) "music_lyrics_preparing_panel" else "music_lyrics_placeholder_panel"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!hasLyrics) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        CircularProgressIndicator(color = animatedAccent)
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(
-                                            text = tr("Menyiapkan audio...", "Preparing audio..."),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = glass.textSecondary
-                                        )
+                                when {
+                                    isPreparing && !hasLyrics -> {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.padding(horizontal = 28.dp)
+                                        ) {
+                                            CircularProgressIndicator(color = animatedAccent)
+                                            Spacer(Modifier.height(12.dp))
+                                            Text(
+                                                text = tr("Menyiapkan lagu...", "Preparing song..."),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = glass.textPrimary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = tr(
+                                                    "Sebentar ya, liriknya lagi dicek.",
+                                                    "Hang on, checking for lyrics."
+                                                ),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = glass.textSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                    !hasLyrics -> {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .padding(horizontal = 28.dp)
+                                                .testTag("music_lyrics_empty_state")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Lyrics,
+                                                contentDescription = null,
+                                                tint = animatedAccent,
+                                                modifier = Modifier.size(44.dp)
+                                            )
+                                            Spacer(Modifier.height(14.dp))
+                                            Text(
+                                                text = tr("Lirik belum ada", "No lyrics yet"),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = glass.textPrimary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = tr(
+                                                    "Lagu ini belum punya lirik tersimpan, jadi belum bisa ditampilkan di sini. Keepbox membaca lirik dari dalam file lagu atau file .lrc dengan nama yang sama di folder lagu ini.",
+                                                    "This song has no saved lyrics yet, so there is nothing to show here. Keepbox reads lyrics embedded in the song file or from a .lrc file with the same name in the song's folder."
+                                                ),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = glass.textSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2740,7 +2792,7 @@ fun InAppMusicPlayerView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onShowLyricsChange(true) }
+                            .clickable { lyricsExplicitlyOpened = true; onShowLyricsChange(true) }
                             .padding(vertical = 6.dp, horizontal = 8.dp)
                             .testTag("music_lyric_preview")
                     ) {
@@ -2985,12 +3037,17 @@ fun InAppMusicPlayerView(
                         }
                         .clip(RoundedCornerShape(16.dp))
                         .background(lyricsBtnBg)
-                        .clickable(enabled = hasLyrics || isPreparing) {
+                        .clickable {
                             if (showQueue) {
                                 showQueue = false
+                                lyricsExplicitlyOpened = true
                                 if (!showLyrics) onShowLyricsChange(true)
+                            } else if (lyricsMode) {
+                                lyricsExplicitlyOpened = false
+                                onShowLyricsChange(false)
                             } else {
-                                onShowLyricsChange(!showLyrics)
+                                lyricsExplicitlyOpened = true
+                                onShowLyricsChange(true)
                             }
                         }
                         .padding(horizontal = 18.dp, vertical = 6.dp)
@@ -3462,8 +3519,11 @@ private fun MusicArtworkBox(
             Image(
                 bitmap = coverBitmap,
                 contentDescription = tr("Sampul Musik $displayName", "Music cover of $displayName"),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                // Sampul ringkas (header lirik) ditampilkan utuh:
+                // Crop memotong tepi artwork non-persegi (teks
+                // sampul kepotong di screenshot Far).
+                contentScale = if (compact) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().padding(if (compact) 2.dp else 0.dp)
             )
         } else {
             Column(
