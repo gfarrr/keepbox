@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.8.3-beta.2 (Build 227)
+
+- **Tombol Cek Pembaruan:** di Pengaturan → Pembaruan, periksa versi resmi terbaru kapan saja. Popup pembaruan tampil bila ada versi baru, atau keterangan sudah versi terbaru.
+
+
 ### v1.8.3-beta.1 (Build 226)
 
 - **Notifikasi pembaruan:** Keepbox kini memeriksa versi resmi baru di latar belakang setiap 12 jam dan menampilkan notifikasi sekali untuk setiap versi baru. Ketuk notifikasi untuk membuka popup pembaruan. Dapat dimatikan di Pengaturan → Pembaruan.
