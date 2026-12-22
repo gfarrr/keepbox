@@ -29,8 +29,8 @@ enum class LiquidColorPreset(
     SENJA_CYAN(
         displayName = "Senja Cyan",
         pairLabel = "Cyan • Oranye",
-        previewPrimary = Color(0xFF2FC4E8),
-        previewSecondary = Color(0xFFF29A4E)
+        previewPrimary = Color(0xFF14C8F5),
+        previewSecondary = Color(0xFFFF9435)
     ),
     AURORA(
         displayName = "Aurora",
@@ -114,24 +114,24 @@ data class LiquidGlassColors(
 // kiri, oranye senja hangat di kanan, tidak neon.
 private val SenjaCyanDarkPalette = LiquidGlassColors(
     isDark = true,
-    bgTop = Color(0xFF07121E),
-    bgMiddle = Color(0xFF0A1622),
-    bgBottom = Color(0xFF120F14),
-    orbCyan = Color(0x242FC4E8),
-    orbViolet = Color(0x22F29A4E),
-    glassSurface = Color(0x8C10202E),
-    glassSurfaceElevated = Color(0xB3162A38),
-    glassBorderTop = Color(0x59D8F4FF),
-    glassBorderBottom = Color(0x2EF29A4E),
+    bgTop = Color(0xFF04101D),
+    bgMiddle = Color(0xFF071626),
+    bgBottom = Color(0xFF150E13),
+    orbCyan = Color(0x5914C8F5),
+    orbViolet = Color(0x52FF9435),
+    glassSurface = Color(0x8C0D2233),
+    glassSurfaceElevated = Color(0xB3133042),
+    glassBorderTop = Color(0x8C9FE9FF),
+    glassBorderBottom = Color(0x73FF9435),
     textPrimary = Color(0xFFF2F7FA),
     textSecondary = Color(0xFF9FB4C4),
-    accentCyan = Color(0xFF2FC4E8),
-    accentViolet = Color(0xFFF29A4E),
+    accentCyan = Color(0xFF14C8F5),
+    accentViolet = Color(0xFFFF9435),
     statusSuccess = Color(0xFF34D399),
     statusWarning = Color(0xFFFBBF24),
     statusError = Color(0xFFF87171),
     fieldSurface = Color(0x990C1A26),
-    fieldBorder = Color(0x475E87A0),
+    fieldBorder = Color(0x665E9DB8),
     dockSurface = Color(0xBF0B1826),
     dialogSurface = Color(0xD90E1E2C),
     divider = Color(0x1FCFEAF7),
@@ -143,19 +143,19 @@ private val SenjaCyanDarkPalette = LiquidGlassColors(
 
 private val SenjaCyanLightPalette = LiquidGlassColors(
     isDark = false,
-    bgTop = Color(0xFFD2DCE2),
+    bgTop = Color(0xFFC7DCE6),
     bgMiddle = Color(0xFFDCD8D2),
-    bgBottom = Color(0xFFD8D2CC),
-    orbCyan = Color(0x2B0E7490),
-    orbViolet = Color(0x26B45309),
+    bgBottom = Color(0xFFE2D2C4),
+    orbCyan = Color(0x400284C7),
+    orbViolet = Color(0x38EA580C),
     glassSurface = Color(0xA6E6ECEC),
     glassSurfaceElevated = Color(0xBFECEEEA),
     glassBorderTop = Color(0xB3F4FAFC),
-    glassBorderBottom = Color(0x47B45309),
+    glassBorderBottom = Color(0x66EA580C),
     textPrimary = Color(0xFF1C2A33),
     textSecondary = Color(0xFF4E6170),
-    accentCyan = Color(0xFF0E7490),
-    accentViolet = Color(0xFFB45309),
+    accentCyan = Color(0xFF0284C7),
+    accentViolet = Color(0xFFEA580C),
     statusSuccess = Color(0xFF1E7047),
     statusWarning = Color(0xFFA65B12),
     statusError = Color(0xFFB33232),
@@ -166,7 +166,7 @@ private val SenjaCyanLightPalette = LiquidGlassColors(
     divider = Color(0x26344C59),
     onAccent = Color(0xFFF3F8FA),
     badgeCloudOnly = Color(0xFF14726A),
-    badgeInfo = Color(0xFF0E7490),
+    badgeInfo = Color(0xFF0284C7),
     edgeShimmer = true
 )
 
@@ -627,8 +627,8 @@ fun TelegramAutoBackupTheme(
     )
     val shimmerStrength = when {
         !glassColors.edgeShimmer || isLowEndDevice -> 0f
-        backupActive -> 0.70f
-        else -> 0.45f
+        backupActive -> 1.0f
+        else -> 0.85f
     }
 
     CompositionLocalProvider(
