@@ -6925,6 +6925,60 @@ class BackupAndRestoreOrchestrator(
     // OPSI MENGHAPUS FILE DARI KOLEKSI & PERANGKAT
     // =========================================================================
 
+
+    /** URI lokal yang akan dihapus untuk mode ini, termasuk alias duplikat pada hapus permanen. */
+    suspend fun collectLocalSourceUrisForDelete(
+        targets: List<BackupItemEntity>,
+        mode: DeleteCollectionMode
+    ): List<Uri> = withContext(Dispatchers.IO) {
+        val uris = LinkedHashSet<String>()
+        if (mode == DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER) {
+            targets.forEach { if (it.sourceUri.isNotBlank()) uris.add(it.sourceUri) }
+        } else {
+            targets.forEach { if (it.sourceUri.isNotBlank()) uris.add(it.sourceUri) }
+            val shaKeys = targets.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }
+                .map { "${it.sha256.lowercase()}_${it.sizeBytes}" }.toSet()
+            val nameKeys = targets.filter { it.displayName.isNotBlank() && it.sizeBytes > 0 }
+                .map { "${it.displayName.lowercase()}_${it.sizeBytes}" }.toSet()
+            for (c in dao.getAllItemsSnapshot()) {
+                val hit = c.sourceUri in uris ||
+                    (c.sha256.isNotBlank() && "${c.sha256.lowercase()}_${c.sizeBytes}" in shaKeys) ||
+                    (c.displayName.isNotBlank() && "${c.displayName.lowercase()}_${c.sizeBytes}" in nameKeys)
+                if (hit && c.sourceUri.isNotBlank()) uris.add(c.sourceUri)
+            }
+        }
+        uris.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            .filter { it.scheme == "content" || it.scheme == "file" }
+    }
+
+    /** True bila file lokal masih benar-benar ada di perangkat. */
+    fun isLocalSourcePresent(sourceUriString: String): Boolean {
+        if (sourceUriString.isBlank() || sourceUriString.startsWith("deleted_local://")) return false
+        return runCatching {
+            val uri = Uri.parse(sourceUriString)
+            when (uri.scheme) {
+                "file" -> uri.path?.let { File(it).exists() } ?: false
+                "content" -> context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { it.moveToFirst() } ?: false
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Coba hapus lokal (SAF/file langsung; MediaStore yang sudah disetujui sistem sudah hilang).
+     * Mengembalikan URI yang MASIH ada setelah percobaan.
+     */
+    private fun attemptLocalDeleteAndFindRemaining(uriStrings: Collection<String>): Set<String> {
+        val remaining = LinkedHashSet<String>()
+        for (uriStr in uriStrings) {
+            if (!isLocalSourcePresent(uriStr)) continue
+            deletePhysicalLocalSource(uriStr)
+            if (isLocalSourcePresent(uriStr)) remaining.add(uriStr)
+        }
+        return remaining
+    }
+
     /**
      * Menghapus foto, video, atau file dari halaman Koleksi sesuai mode yang dipilih pengguna:
      * - DELETE_FROM_COLLECTION_AND_DEVICE: menghapus file dari Koleksi, perangkat, database, cache, dan pesan Telegram.
@@ -6932,7 +6986,8 @@ class BackupAndRestoreOrchestrator(
      */
     suspend fun deleteCollectionItem(
         targetItem: BackupItemEntity,
-        mode: DeleteCollectionMode = DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE
+        mode: DeleteCollectionMode = DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE,
+        consentedLocalUris: Set<String> = emptySet()
     ): Result<DeleteCollectionResult> = withContext(Dispatchers.IO) {
         try {
             val dbItem = dao.getItemById(targetItem.id)
@@ -6944,8 +6999,22 @@ class BackupAndRestoreOrchestrator(
                     val coverFile = captureAndPersistCoverFromLocalOrCache(effectiveItem)
                         ?: getExistingPersistentCoverFile(effectiveItem)
 
-                    // 2. Hapus file asli di perangkat lokal & cache pratinjau ukuran penuh
-                    val localDeleted = deletePhysicalLocalSource(effectiveItem.sourceUri)
+                    // 2. Hapus file asli di perangkat lokal DULU. Bila masih ada
+                    //    (izin sistem ditolak/gagal), batalkan: jangan tandai Hanya Cloud.
+                    val wasPresent = isLocalSourcePresent(effectiveItem.sourceUri)
+                    val remainingLocal = attemptLocalDeleteAndFindRemaining(listOf(effectiveItem.sourceUri))
+                    if (remainingLocal.isNotEmpty()) {
+                        return@withContext Result.success(
+                            DeleteCollectionResult(
+                                deletedFromCollection = false,
+                                localFileDeleted = false,
+                                telegramMessagesDeleted = 0,
+                                coverPreserved = coverFile != null,
+                                summaryMessage = tr("File '${effectiveItem.displayName}' belum terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi dan setujui dialog hapus dari sistem.", "'${effectiveItem.displayName}' was not deleted from the device, so nothing was changed. Try again and approve the system delete dialog.")
+                            )
+                        )
+                    }
+                    val localDeleted = wasPresent || effectiveItem.sourceUri in consentedLocalUris
                     File(context.cacheDir, "collection_preview/${effectiveItem.id}").deleteRecursively()
                     File(context.cacheDir, "preview_staging/${effectiveItem.id}").deleteRecursively()
 
@@ -7026,6 +7095,25 @@ class BackupAndRestoreOrchestrator(
                             urisToHide.add(matched.sourceUri)
                         }
                     }
+                    // 3b. Hapus file perangkat DULU (MediaStore via persetujuan sistem
+                    //     sudah hilang di tahap ini; SAF/file dicoba langsung).
+                    //     Bila masih ada yang tersisa, batalkan seluruhnya agar tidak
+                    //     setengah terhapus dan tidak ter-backup ulang sebagai file baru.
+                    val hadLocalPresent = urisToHide.any { isLocalSourcePresent(it) } ||
+                        urisToHide.any { it in consentedLocalUris }
+                    val remainingLocal = attemptLocalDeleteAndFindRemaining(urisToHide)
+                    if (remainingLocal.isNotEmpty()) {
+                        return@withContext Result.success(
+                            DeleteCollectionResult(
+                                deletedFromCollection = false,
+                                localFileDeleted = false,
+                                telegramMessagesDeleted = 0,
+                                coverPreserved = false,
+                                summaryMessage = tr("File '${effectiveItem.displayName}' belum terhapus dari perangkat, jadi backup dan datanya tidak diubah. Coba lagi dan setujui dialog hapus dari sistem.", "'${effectiveItem.displayName}' was not deleted from the device, so its backup and data were left unchanged. Try again and approve the system delete dialog.")
+                            )
+                        )
+                    }
+                    val localDeleted = hadLocalPresent
                     if (urisToHide.isNotEmpty()) {
                         preferences.markUrisDeletedFromCollection(urisToHide)
                     }
@@ -7054,12 +7142,6 @@ class BackupAndRestoreOrchestrator(
                         }
                     }
 
-                    var localDeleted = false
-                    for (uriStr in urisToHide) {
-                        if (deletePhysicalLocalSource(uriStr)) {
-                            localDeleted = true
-                        }
-                    }
                     for (itemToDelete in matchingDbItems.values) {
                         File(context.cacheDir, "collection_preview/${itemToDelete.id}").deleteRecursively()
                         File(context.cacheDir, "preview_staging/${itemToDelete.id}").deleteRecursively()
@@ -7136,7 +7218,8 @@ class BackupAndRestoreOrchestrator(
      */
     suspend fun deleteMultipleCollectionItems(
         targets: List<BackupItemEntity>,
-        mode: DeleteCollectionMode = DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE
+        mode: DeleteCollectionMode = DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE,
+        consentedLocalUris: Set<String> = emptySet()
     ): Result<BatchDeleteCollectionResult> = withContext(Dispatchers.IO) {
         try {
             val uniqueTargets = targets.distinctBy { it.id }
@@ -7177,7 +7260,13 @@ class BackupAndRestoreOrchestrator(
                         captureAndPersistCoverFromLocalOrCache(item)
                             ?: getExistingPersistentCoverFile(item)
 
-                        if (deletePhysicalLocalSource(item.sourceUri)) {
+                        val wasPresent = isLocalSourcePresent(item.sourceUri)
+                        if (attemptLocalDeleteAndFindRemaining(listOf(item.sourceUri)).isNotEmpty()) {
+                            // File perangkat masih ada: jangan tandai Hanya Cloud.
+                            skippedCount++
+                            continue
+                        }
+                        if (wasPresent || item.sourceUri in consentedLocalUris) {
                             localFilesRemoved++
                         }
                         runCatching {
@@ -7209,9 +7298,9 @@ class BackupAndRestoreOrchestrator(
                     }
 
                     val summary = buildString {
-                        append("$processedCount file lokal berhasil dihapus (sampul & cadangan cloud dipertahankan).")
+                        append(tr("$processedCount file lokal berhasil dihapus (sampul & cadangan cloud dipertahankan).", "$processedCount local files were deleted (covers & cloud backups kept)."))
                         if (skippedCount > 0) {
-                            append(" $skippedCount item belum ter-backup atau sudah Hanya di Cloud dilewati.")
+                            append(tr(" $skippedCount item dilewati (belum ter-backup, sudah Hanya Cloud, atau file perangkat belum terhapus).", " $skippedCount items were skipped (not backed up yet, already cloud-only, or the device file was not deleted)."))
                         }
                     }
 
@@ -7279,6 +7368,31 @@ class BackupAndRestoreOrchestrator(
                         }
                     }
 
+                    // Hapus file perangkat DULU. Target yang file-nya masih ada
+                    // dilewati utuh (tidak setengah terhapus, tidak ter-backup ulang);
+                    // sisanya diproses dan dilaporkan dengan jumlah jujur.
+                    val localPresentBefore = urisToHide.count { isLocalSourcePresent(it) || it in consentedLocalUris }
+                    val remainingLocal = attemptLocalDeleteAndFindRemaining(urisToHide)
+                    val keptTargets = effectiveTargets.filter { it.sourceUri !in remainingLocal }
+                    val skippedLocalCount = effectiveTargets.size - keptTargets.size
+                    if (keptTargets.isEmpty()) {
+                        return@withContext Result.success(
+                            BatchDeleteCollectionResult(
+                                totalRequested = uniqueTargets.size,
+                                processedCount = 0,
+                                deletedFromCollectionCount = 0,
+                                localOnlyDeletedCount = 0,
+                                localFilesRemovedCount = 0,
+                                telegramMessagesDeletedCount = 0,
+                                skippedCount = skippedLocalCount,
+                                affectedIds = emptySet(),
+                                summaryMessage = tr("Tidak ada file yang terhapus dari perangkat, jadi tidak ada yang diubah. Coba lagi dan setujui dialog hapus dari sistem.", "No files were deleted from the device, so nothing was changed. Try again and approve the system delete dialog.")
+                            )
+                        )
+                    }
+                    urisToHide.removeAll(remainingLocal)
+                    matchingDbItems.entries.removeAll { it.value.sourceUri in remainingLocal }
+                    val localFilesRemoved = (localPresentBefore - remainingLocal.size).coerceAtLeast(0)
                     if (urisToHide.isNotEmpty()) {
                         preferences.markUrisDeletedFromCollection(urisToHide)
                     }
@@ -7307,13 +7421,7 @@ class BackupAndRestoreOrchestrator(
                         }
                     }
 
-                    var localFilesRemoved = 0
-                    for (uriStr in urisToHide) {
-                        if (deletePhysicalLocalSource(uriStr)) {
-                            localFilesRemoved++
-                        }
-                    }
-                    for (item in effectiveTargets) {
+                    for (item in keptTargets) {
                         runCatching {
                             File(context.cacheDir, "collection_preview/${item.id}").deleteRecursively()
                             File(context.cacheDir, "preview_staging/${item.id}").deleteRecursively()
@@ -7360,24 +7468,29 @@ class BackupAndRestoreOrchestrator(
                     }
 
                     val tgDeleted = deletedTelegramMessagesCount.get()
-                    val totalSize = effectiveTargets.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-                    val summary = tr("${effectiveTargets.size} file (${formatBytes(totalSize)}) berhasil dihapus permanen.", "${effectiveTargets.size} files (${formatBytes(totalSize)}) were permanently deleted.")
+                    val totalSize = keptTargets.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                    val summary = buildString {
+                        append(tr("${keptTargets.size} file (${formatBytes(totalSize)}) berhasil dihapus permanen.", "${keptTargets.size} files (${formatBytes(totalSize)}) were permanently deleted."))
+                        if (skippedLocalCount > 0) {
+                            append(tr(" $skippedLocalCount file dilewati karena belum terhapus dari perangkat.", " $skippedLocalCount files were skipped because they were not deleted from the device."))
+                        }
+                    }
                     logger.log(
                         level = "WARN",
                         category = "CATALOG",
                         title = "Hapus Massal Koleksi (${effectiveTargets.size} File)",
-                        message = "Total ukuran: ${formatBytes(totalSize)} | File lokal dihapus: $localFilesRemoved | Pesan Telegram dihapus: $tgDeleted"
+                        message = "Total ukuran: ${formatBytes(totalSize)} | File lokal dihapus: $localFilesRemoved | Dilewati: $skippedLocalCount | Pesan Telegram dihapus: $tgDeleted"
                     )
 
                     Result.success(
                         BatchDeleteCollectionResult(
                             totalRequested = uniqueTargets.size,
-                            processedCount = effectiveTargets.size,
-                            deletedFromCollectionCount = effectiveTargets.size,
+                            processedCount = keptTargets.size,
+                            deletedFromCollectionCount = keptTargets.size,
                             localOnlyDeletedCount = 0,
                             localFilesRemovedCount = localFilesRemoved,
                             telegramMessagesDeletedCount = tgDeleted,
-                            skippedCount = 0,
+                            skippedCount = skippedLocalCount,
                             affectedIds = affectedIds,
                             summaryMessage = summary
                         )
