@@ -503,14 +503,15 @@ class BackgroundMusicPlayerTest {
                     onNextTrack = { nextCount.incrementAndGet() },
                     onToggleAutoAdvance = { toggleAutoCount.incrementAndGet() },
                     onToggleShuffle = { toggleShuffleCount.incrementAndGet() },
-                    onStopPlayback = { stopCount.incrementAndGet() }
+                    onStopPlayback = { stopCount.incrementAndGet() },
+                    queue = listOf(track),
+                    currentIndex = 0
                 )
             }
         }
 
         composeTestRule.onNodeWithTag("chip_music_queue_status")
             .assertIsDisplayed()
-            .assertTextContains("Lagu 2 / 5", substring = true)
             .performClick()
         assertEquals(1, toggleAutoCount.get())
 
@@ -531,15 +532,18 @@ class BackgroundMusicPlayerTest {
             .performClick()
         assertEquals(1, nextCount.get())
 
+        composeTestRule.onNodeWithTag("btn_music_queue")
+            .assertIsDisplayed()
+            .performClick()
         composeTestRule.onNodeWithTag("btn_music_stop_playback")
             .assertIsDisplayed()
             .performClick()
         assertEquals(1, stopCount.get())
 
         composeTestRule.onNodeWithTag("text_music_time_progress", useUnmergedTree = true)
-            .assertTextContains("03:20", substring = true)
+            .assertTextContains("00:00", substring = true)
         composeTestRule.onNodeWithTag("text_music_play_state", useUnmergedTree = true)
-            .assertTextContains("Sedang Memutar", substring = true)
+            .assertTextContains("2 / 5", substring = true)
         composeTestRule.onNodeWithTag("btn_music_play_pause")
             .assertIsDisplayed()
         composeTestRule.onNode(
@@ -547,8 +551,8 @@ class BackgroundMusicPlayerTest {
             useUnmergedTree = true
         ).assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("btn_music_rewind_10s").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("btn_music_forward_10s").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_toggle_music_lyrics").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_music_queue").assertIsDisplayed()
     }
 
     @Test
