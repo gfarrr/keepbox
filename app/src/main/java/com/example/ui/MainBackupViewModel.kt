@@ -190,6 +190,68 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         .flowOn(kotlinx.coroutines.Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, BackupSettingsState())
 
+    // State EQ "hidup" untuk slider live (throttle 50 ms di UI): mesin
+    // langsung menerima nilai terbaru selagi jari menggeser, sedangkan
+    // penulisan DataStore di-debounce agar tidak menulis 20x/detik dan
+    // tidak balapan urutan. Holder ini sumber kebenaran selama debounce,
+    // agar menggeser slider lain tidak mengembalikan komponen lama.
+    @Volatile private var eqLiveEnabled: Boolean? = null
+    @Volatile private var eqLivePreset: String = "FLAT"
+    @Volatile private var eqLiveBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
+    @Volatile private var eqLiveBassBoostMb: Int = 0
+    @Volatile private var eqLiveTrebleBoostMb: Int = 0
+    @Volatile private var eqLivePreampGainMb: Int = 300
+    private var eqPersistJob: Job? = null
+    // Hanya komponen yang benar-benar diubah yang ditulis saat debounce
+    // selesai, agar snapshot awal yang belum terhidrasi tidak menimpa
+    // komponen lain di prefs.
+    private val eqDirtyComponents = mutableSetOf<String>()
+
+    private fun syncEqLiveFromSettings(settings: BackupSettingsState) {
+        if (eqPersistJob?.isActive == true) return
+        eqLiveEnabled = settings.eqEnabled
+        eqLivePreset = settings.eqPreset
+        eqLiveBandLevelsMb = settings.eqBandLevelsMb
+        eqLiveBassBoostMb = settings.eqBassBoostMb
+        eqLiveTrebleBoostMb = settings.eqTrebleBoostMb
+        eqLivePreampGainMb = settings.eqPreampGainMb
+    }
+
+    private fun ensureEqLiveInitialized() {
+        if (eqLiveEnabled == null) syncEqLiveFromSettings(settingsState.value)
+    }
+
+    private fun applyEqLiveToEngine() {
+        ensureEqLiveInitialized()
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.applyEqualizerSettings(
+                eqLiveEnabled == true, eqLiveBandLevelsMb,
+                eqLiveBassBoostMb, eqLiveTrebleBoostMb, eqLivePreampGainMb
+            )
+        }
+    }
+
+    private fun scheduleEqPersist(component: String) {
+        synchronized(eqDirtyComponents) { eqDirtyComponents.add(component) }
+        eqPersistJob?.cancel()
+        eqPersistJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            delay(200)
+            val dirty = synchronized(eqDirtyComponents) {
+                eqDirtyComponents.toSet().also { eqDirtyComponents.clear() }
+            }
+            // Boost/preamp dulu (menyalakan saklar master), saklar/preset/
+            // band terakhir agar status mati tidak tertimpa.
+            if ("bass" in dirty) locator.preferences.setEqBassBoost(eqLiveBassBoostMb)
+            if ("treble" in dirty) locator.preferences.setEqTrebleBoost(eqLiveTrebleBoostMb)
+            if ("preamp" in dirty) locator.preferences.setEqPreampGain(eqLivePreampGainMb)
+            if ("settings" in dirty) {
+                locator.preferences.setEqSettings(
+                    eqLiveEnabled == true, eqLivePreset, eqLiveBandLevelsMb
+                )
+            }
+        }
+    }
+
     val completedCount: StateFlow<Int> = observeDaoOnIo { it.observeCompletedCount() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), 0)
 
@@ -777,14 +839,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             settingsState.collect { settings ->
                 com.example.ui.AppLanguageState.code = settings.appLanguage
-                if (locator.isMusicEngineInitialized) {
-                    locator.musicEngine.applyEqualizerSettings(
-                        settings.eqEnabled,
-                        settings.eqBandLevelsMb,
-                        settings.eqBassBoostMb,
-                        settings.eqTrebleBoostMb
-                    )
-                }
+                // Selama debounce slider live, jangan timpa nilai hidup
+                // dengan snapshot lama; di luar itu ikuti prefs (impor dll).
+                syncEqLiveFromSettings(settings)
+                applyEqLiveToEngine()
             }
         }
         // Beta.16 UI terlebih dahulu: jangan mulai engine bersamaan
@@ -3976,44 +4034,46 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Preset/band/saklar saja; nilai boost diteruskan apa adanya ke mesin
-    // dan tidak ditulis ulang ke penyimpanan.
+    // Preset/band/saklar saja; boost/preamp diteruskan apa adanya dari
+    // holder hidup dan tidak ditulis ulang nilainya. Dipanggil live
+    // (throttle 50 ms) selagi slider digeser maupun saat dilepas.
     fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
-        val current = settingsState.value
-        if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.applyEqualizerSettings(
-                enabled, bandLevelsMb, current.eqBassBoostMb, current.eqTrebleBoostMb
-            )
-        }
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            locator.preferences.setEqSettings(enabled, preset, bandLevelsMb)
-        }
+        ensureEqLiveInitialized()
+        eqLiveEnabled = enabled
+        eqLivePreset = preset
+        eqLiveBandLevelsMb = (bandLevelsMb + List(5) { 0 }).take(5)
+            .map { it.coerceIn(-1200, 1200) }
+        applyEqLiveToEngine()
+        scheduleEqPersist("settings")
     }
 
     // Boost saja (+ saklar master menyala); preset/band/boost lain tidak
     // diubah, hanya diteruskan apa adanya ke mesin agar langsung terdengar.
     fun setEqBassBoost(bassBoostMb: Int) {
-        val current = settingsState.value
-        if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.applyEqualizerSettings(
-                true, current.eqBandLevelsMb, bassBoostMb, current.eqTrebleBoostMb
-            )
-        }
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            locator.preferences.setEqBassBoost(bassBoostMb)
-        }
+        ensureEqLiveInitialized()
+        eqLiveEnabled = true
+        eqLiveBassBoostMb = bassBoostMb.coerceIn(0, 1200)
+        applyEqLiveToEngine()
+        scheduleEqPersist("bass")
     }
 
     fun setEqTrebleBoost(trebleBoostMb: Int) {
-        val current = settingsState.value
-        if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.applyEqualizerSettings(
-                true, current.eqBandLevelsMb, current.eqBassBoostMb, trebleBoostMb
-            )
-        }
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            locator.preferences.setEqTrebleBoost(trebleBoostMb)
-        }
+        ensureEqLiveInitialized()
+        eqLiveEnabled = true
+        eqLiveTrebleBoostMb = trebleBoostMb.coerceIn(0, 1200)
+        applyEqLiveToEngine()
+        scheduleEqPersist("treble")
+    }
+
+    // Penguat suara saja (+ saklar master menyala, pola Bass/Treble
+    // Boost); preset/band/boost tidak diubah, hanya diteruskan apa
+    // adanya ke mesin agar langsung terdengar.
+    fun setEqPreampGain(preampGainMb: Int) {
+        ensureEqLiveInitialized()
+        eqLiveEnabled = true
+        eqLivePreampGainMb = preampGainMb.coerceIn(-1000, 1000)
+        applyEqLiveToEngine()
+        scheduleEqPersist("preamp")
     }
 
     fun setCollectionHiddenMenus(hidden: Set<String>) {
