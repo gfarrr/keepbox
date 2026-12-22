@@ -47,8 +47,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -75,6 +73,7 @@ import com.example.ui.AppLanguageState
 import com.example.ui.BotConnectionSummary
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassSwitch
 import com.example.ui.components.frostedGlassSurface
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
@@ -400,17 +399,10 @@ fun HomeDashboardScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
+                    LiquidGlassSwitch(
                         checked = settings.autoBackupEnabled,
                         onCheckedChange = onToggleAutoBackup,
-                        modifier = Modifier.testTag("switch_auto_backup_home"),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = glass.onAccent,
-                            checkedTrackColor = glass.accentCyan,
-                            uncheckedThumbColor = glass.textSecondary,
-                            uncheckedTrackColor = glass.fieldSurface,
-                            uncheckedBorderColor = glass.fieldBorder
-                        )
+                        modifier = Modifier.testTag("switch_auto_backup_home")
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = glass.divider)
@@ -518,7 +510,12 @@ private fun SiagaOrb(
     )
     val accent = glass.accentCyan
     val violet = glass.accentViolet
-    val auraAlpha = if (glass.isDark) 0.20f else 0.14f
+    val auraAlpha = when {
+        glass.edgeShimmer && glass.isDark -> 0.46f
+        glass.edgeShimmer -> 0.26f
+        glass.isDark -> 0.20f
+        else -> 0.14f
+    }
 
     Box(
         modifier = Modifier.size(248.dp),
@@ -561,7 +558,7 @@ private fun SiagaOrb(
                     cameraDistance = 14f * density
                     alpha = 0.55f + breathe.value * 0.30f
                 }
-                .border(1.5.dp, accent.copy(alpha = 0.55f), CircleShape)
+                .border(1.5.dp, accent.copy(alpha = if (glass.edgeShimmer) 0.85f else 0.55f), CircleShape)
         )
         Box(
             modifier = Modifier
@@ -572,7 +569,7 @@ private fun SiagaOrb(
                     cameraDistance = 14f * density
                     alpha = 0.35f + breathe.value * 0.25f
                 }
-                .border(1.dp, violet.copy(alpha = 0.45f), CircleShape)
+                .border(1.dp, violet.copy(alpha = if (glass.edgeShimmer) 0.80f else 0.45f), CircleShape)
         )
         // Bola kaca utama, bernapas halus
         Box(
@@ -587,13 +584,28 @@ private fun SiagaOrb(
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            accent.copy(alpha = if (glass.isDark) 0.30f else 0.20f),
+                            accent.copy(alpha = if (glass.edgeShimmer && glass.isDark) 0.50f else if (glass.isDark) 0.30f else 0.20f),
                             glass.glassSurfaceElevated,
                             glass.glassSurface
                         )
                     )
                 )
-                .border(1.dp, glass.glassBorderTop, CircleShape),
+                .then(
+                    if (glass.edgeShimmer) {
+                        Modifier.border(
+                            1.5.dp,
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.85f),
+                                    violet.copy(alpha = 0.85f)
+                                )
+                            ),
+                            CircleShape
+                        )
+                    } else {
+                        Modifier.border(1.dp, glass.glassBorderTop, CircleShape)
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             // Aurora berputar di dalam kaca
@@ -675,7 +687,7 @@ private fun SiagaOrb(
                     sin((frac * 2f * PI + i).toFloat()) * 6f
                 val y = h * (0.92f - frac * 0.84f)
                 val a = sin(frac * PI.toFloat()).coerceIn(0f, 1f) *
-                    (if (isActive) 0.65f else 0.40f)
+                    (if (isActive) 0.80f else if (glass.edgeShimmer) 0.60f else 0.40f)
                 drawCircle(
                     color = (if (i % 2 == 0) accent else violet).copy(alpha = a),
                     radius = 2.2f + (i % 3) * 1.1f,
@@ -710,6 +722,7 @@ private fun BotStatusCapsule(
             modifier = Modifier.weight(1f),
             title = tr("Backup Bot", "Backup Bot"),
             summary = backupBot,
+            connectedColor = if (glass.edgeShimmer) glass.accentCyan else glass.statusSuccess,
             testTag = "card_backup_bot",
             onClick = { onOpenBotConfig(true) }
         )
@@ -723,6 +736,7 @@ private fun BotStatusCapsule(
             modifier = Modifier.weight(1f),
             title = tr("Logging Bot", "Logging Bot"),
             summary = loggingBot,
+            connectedColor = if (glass.edgeShimmer) glass.accentViolet else glass.statusSuccess,
             testTag = "card_logging_bot",
             onClick = { onOpenBotConfig(false) }
         )
@@ -734,12 +748,13 @@ private fun BotStatusHalf(
     modifier: Modifier = Modifier,
     title: String,
     summary: BotConnectionSummary,
+    connectedColor: Color,
     testTag: String,
     onClick: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
     val dotColor = when (summary.status) {
-        BotConfigStatus.BERHASIL -> glass.statusSuccess
+        BotConfigStatus.BERHASIL -> connectedColor
         BotConfigStatus.BELUM_DIVERIFIKASI -> glass.statusWarning
         BotConfigStatus.GAGAL -> glass.statusError
         BotConfigStatus.BELUM_DIKONFIGURASI -> glass.textSecondary
@@ -754,9 +769,10 @@ private fun BotStatusHalf(
     ) {
         Box(
             modifier = Modifier
-                .size(9.dp)
+                .size(10.dp)
                 .clip(CircleShape)
                 .background(dotColor)
+                .border(1.dp, dotColor.copy(alpha = 0.55f), CircleShape)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
