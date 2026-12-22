@@ -75,8 +75,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -117,6 +115,7 @@ import com.example.security.BotConfigStatus
 import com.example.ui.BotConnectionSummary
 import com.example.ui.BotFormInputState
 import com.example.ui.components.LiquidGlassButton
+import com.example.ui.components.LiquidGlassSwitch
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidSectionHeader
@@ -3084,17 +3083,10 @@ private fun SettingToggleRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(
+        LiquidGlassSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = toggleModifier,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = glass.onAccent,
-                checkedTrackColor = glass.accentCyan,
-                uncheckedThumbColor = glass.textSecondary,
-                uncheckedTrackColor = glass.fieldSurface,
-                uncheckedBorderColor = glass.fieldBorder
-            )
+            modifier = toggleModifier
         )
     }
 }
