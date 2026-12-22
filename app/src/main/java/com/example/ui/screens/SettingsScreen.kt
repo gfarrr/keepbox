@@ -400,6 +400,42 @@ fun SettingsScreen(
             }
 
             item {
+                SettingsMenuGroup(title = com.example.ui.tr("Pembaruan", "Updates")) {
+                    val context = LocalContext.current
+                    val scope = rememberCoroutineScope()
+                    var updateNotifications by remember { mutableStateOf(true) }
+                    LaunchedEffect(context) {
+                        com.example.update.UpdateChecker
+                            .notificationsEnabledFlow(context)
+                            .collect { updateNotifications = it }
+                    }
+                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                    SettingToggleRow(
+                        title = com.example.ui.tr(
+                            "Notifikasi Pembaruan",
+                            "Update Notifications"
+                        ),
+                        subtitle = com.example.ui.tr(
+                            "Beri tahu lewat notifikasi bila ada versi resmi baru, dicek tiap 12 jam.",
+                            "Notify when a new official version is out, checked every 12 hours."
+                        ),
+                        checked = updateNotifications,
+                        onCheckedChange = { enabled ->
+                            updateNotifications = enabled
+                            scope.launch {
+                                runCatching {
+                                    com.example.update.UpdateChecker
+                                        .setNotificationsEnabled(context, enabled)
+                                }
+                            }
+                        },
+                        toggleModifier = Modifier.testTag("switch_update_notifications")
+                    )
+                    }
+                }
+            }
+
+            item {
                 SettingsDonationFooter()
             }
         }
