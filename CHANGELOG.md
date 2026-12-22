@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.1-beta.2 (Build 218)
+
+- **Dialog Hapus Sistem Kini Muncul untuk File SAF:** file yang tercatat lewat folder pantauan SAF atau alamat file kini dicarikan padanan galerinya, sehingga dialog persetujuan hapus dari sistem benar-benar muncul. Sebelumnya file seperti itu tersaring diam-diam dan penghapusan gagal tanpa dialog.
+- Kegagalan membuat dialog hapus kini dicatat ke log diagnostik dan dilaporkan jujur. Izin folder pantauan yang hanya baca kini disebut spesifik sebagai penyebab, bukan pesan generik.
+
+
 ### v1.8.1-beta.1 (Build 217)
 
 - **Hapus File Perangkat Diperbaiki:** Hapus Permanen dan Hapus di HP Saja kini benar-benar menghapus file dari perangkat melalui dialog persetujuan sistem Android. Sebelumnya penghapusan lokal gagal diam-diam di Android 11 ke atas, file tetap ada di galeri, dan foto yang dihapus permanen bisa ter-backup ulang.
