@@ -409,6 +409,53 @@ fun SettingsScreen(
                             .notificationsEnabledFlow(context)
                             .collect { updateNotifications = it }
                     }
+                    var checkingUpdate by remember { mutableStateOf(false) }
+                    var checkResult by remember { mutableStateOf<String?>(null) }
+                    SettingsMenuRow(
+                        icon = Icons.Default.Download,
+                        title = com.example.ui.tr("Cek Pembaruan", "Check for Updates"),
+                        subtitle = checkResult ?: com.example.ui.tr(
+                            "Versi saat ini v${com.example.BuildConfig.VERSION_NAME}",
+                            "Current version v${com.example.BuildConfig.VERSION_NAME}"
+                        ),
+                        iconTint = glass.accentCyan,
+                        testTag = "settings_check_update",
+                        statusText = if (checkingUpdate)
+                            com.example.ui.tr("Memeriksa…", "Checking…") else null,
+                        statusColor = glass.accentCyan,
+                        onClick = {
+                            if (!checkingUpdate) {
+                                checkingUpdate = true
+                                checkResult = null
+                                scope.launch {
+                                    val result = runCatching {
+                                        com.example.update.UpdateChecker.manualCheck(
+                                            context,
+                                            com.example.BuildConfig.VERSION_NAME
+                                        )
+                                    }.getOrNull()
+                                    checkingUpdate = false
+                                    when (result) {
+                                        is com.example.update.UpdateChecker.ManualCheckResult.UpdateFound -> {
+                                            checkResult = null
+                                            com.example.update.UpdateDownloader
+                                                .offerUpdate(result.update)
+                                        }
+                                        com.example.update.UpdateChecker.ManualCheckResult.UpToDate ->
+                                            checkResult = com.example.ui.tr(
+                                                "Sudah versi terbaru",
+                                                "Already up to date"
+                                            )
+                                        else -> checkResult = com.example.ui.tr(
+                                            "Tidak bisa memeriksa, periksa koneksi",
+                                            "Couldn't check, check your connection"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    SettingsMenuDivider()
                     Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                     SettingToggleRow(
                         title = com.example.ui.tr(
