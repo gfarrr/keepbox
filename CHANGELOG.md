@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.2-beta.1 (Build 222)
+
+- **Tema Senja Cyan:** tema dua warna baru cyan dan oranye senja, menjadi bawaan pemasangan baru. Pengguna lama tetap memakai tema pilihannya, dan enam tema sebelumnya tetap tersedia.
+- Kilau cahaya berjalan pelan menyusuri tepi kaca pada kartu utama, tombol, dan navigasi bawah. Lebih hidup saat backup berjalan, tenang saat siaga.
+
+
 ### v1.8.1 (Build 221)
 
 - **Hapus File Perangkat Diperbaiki:** Hapus Permanen dan Hapus di HP Saja kini benar-benar menghapus file dari perangkat melalui dialog persetujuan sistem Android, termasuk file dari folder pantauan SAF. Membatalkan dialog membatalkan seluruh penghapusan, dan pesan hasil kini jujur.
