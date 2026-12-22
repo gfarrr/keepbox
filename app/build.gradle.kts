@@ -16,8 +16,8 @@ android {
     applicationId = "com.gfarbeckup.dev"
     minSdk = 24
     targetSdk = 36
-    versionCode = 222
-    versionName = "1.8.2-beta.1"
+    versionCode = 223
+    versionName = "1.8.2-beta.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
