@@ -560,6 +560,132 @@ interface BackupDao {
     @Query("DELETE FROM collection_favorites WHERE itemKey = :itemKey")
     suspend fun deleteCollectionFavorite(itemKey: String)
 
+    // Indeks lengkap schema v2: ekspor/impor folder, Love, tombstone, SAF.
+    @Query("SELECT * FROM collection_folders ORDER BY name COLLATE NOCASE ASC, id ASC")
+    suspend fun getAllCollectionFolders(): List<CollectionFolderEntity>
+
+    @Query("SELECT * FROM collection_folder_items ORDER BY addedAt ASC")
+    suspend fun getAllCollectionFolderItems(): List<CollectionFolderItemEntity>
+
+    @Query("SELECT * FROM collection_favorites ORDER BY addedAt DESC")
+    suspend fun getAllCollectionFavorites(): List<CollectionFavoriteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionFavorites(favorites: List<CollectionFavoriteEntity>)
+
+    @Query("DELETE FROM collection_folder_items")
+    suspend fun deleteAllCollectionFolderItems()
+
+    @Query("DELETE FROM collection_folders")
+    suspend fun deleteAllCollectionFolders()
+
+    @Query("DELETE FROM collection_favorites")
+    suspend fun deleteAllCollectionFavorites()
+
+    @Query("DELETE FROM collection_folder_items WHERE itemKey = :itemKey")
+    suspend fun deleteCollectionFolderItemsByItemKey(itemKey: String)
+
+    @Query("SELECT * FROM deleted_tombstones ORDER BY deletedAt DESC")
+    suspend fun getAllDeletedTombstones(): List<DeletedTombstoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDeletedTombstones(tombstones: List<DeletedTombstoneEntity>)
+
+    @Query("DELETE FROM deleted_tombstones")
+    suspend fun deleteAllDeletedTombstones()
+
+    @Query("SELECT * FROM deleted_tombstones WHERE tombstoneKey = :key LIMIT 1")
+    suspend fun getDeletedTombstone(key: String): DeletedTombstoneEntity?
+
+    @Query("DELETE FROM deleted_tombstones WHERE tombstoneKey = :key")
+    suspend fun deleteDeletedTombstone(key: String)
+
+    @Query("SELECT * FROM deleted_tombstones ORDER BY deletedAt DESC")
+    fun observeDeletedTombstones(): Flow<List<DeletedTombstoneEntity>>
+
+    /** Hidupkan file lama: item+bagian masuk lagi, arsipnya dibuang, atomik. */
+    @Transaction
+    suspend fun reviveDeletedTombstone(
+        tombstoneKey: String,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>
+    ) {
+        deletePartsForItem(item.id)
+        upsertItem(item)
+        if (parts.isNotEmpty()) insertPartsBatch(parts)
+        deleteDeletedTombstone(tombstoneKey)
+    }
+
+    @Query("SELECT * FROM monitored_folders ORDER BY addedAt DESC")
+    suspend fun getAllMonitoredFolders(): List<MonitoredFolderEntity>
+
+    /**
+     * Seluruh perubahan DB satu impor indeks (katalog, tombstone, folder,
+     * Love) dalam satu transaksi Room: gagal di tengah = tidak ada yang
+     * setengah berubah. Folder/Love hanya diganti total bila bloknya ada
+     * di JSON (replaceFolders/replaceFavorites); blok absen = tidak
+     * disentuh. Tombstone selalu digabung (union), tidak pernah dihapus
+     * oleh impor. Mengembalikan (folderTerimpor, loveTerimpor).
+     */
+    @Transaction
+    suspend fun applyCatalogImportTransaction(
+        removeItemIds: List<String>,
+        items: List<BackupItemEntity>,
+        parts: List<BackupPartEntity>,
+        tombstones: List<DeletedTombstoneEntity>,
+        replaceFolders: Boolean,
+        folders: List<Pair<CollectionFolderEntity, List<String>>>,
+        replaceFavorites: Boolean,
+        favorites: List<CollectionFavoriteEntity>,
+        removeFavoriteAndMembershipKeys: List<String>
+    ): Pair<Int, Int> {
+        removeItemIds.chunked(200).forEach { chunk ->
+            deletePartsForItemIds(chunk)
+            deleteItemsByIds(chunk)
+        }
+        if (items.isNotEmpty()) {
+            // Bagian lama item yang ditulis ulang dibuang dulu agar tidak
+            // ada sisa part dari katalog sebelumnya.
+            items.map { it.id }.chunked(200).forEach { chunk ->
+                deletePartsForItemIds(chunk)
+            }
+            items.chunked(250).forEach { chunk -> upsertItemsBatch(chunk) }
+            parts.chunked(500).forEach { chunk -> insertPartsBatch(chunk) }
+        }
+        if (tombstones.isNotEmpty()) upsertDeletedTombstones(tombstones)
+        for (key in removeFavoriteAndMembershipKeys) {
+            deleteCollectionFavorite(key)
+            deleteCollectionFolderItemsByItemKey(key)
+        }
+        var foldersImported = 0
+        if (replaceFolders) {
+            deleteAllCollectionFolderItems()
+            deleteAllCollectionFolders()
+        }
+        if (folders.isNotEmpty()) {
+            val existingByName = getAllCollectionFolders()
+                .associateBy { it.name.trim().lowercase() }
+                .toMutableMap()
+            for ((folder, itemKeys) in folders) {
+                val nameKey = folder.name.trim().lowercase()
+                val folderId = existingByName[nameKey]?.id
+                    ?: insertCollectionFolder(folder).also { newId ->
+                        existingByName[nameKey] = folder.copy(id = newId)
+                    }
+                val memberships = itemKeys
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .map { CollectionFolderItemEntity(folderId = folderId, itemKey = it) }
+                if (memberships.isNotEmpty()) insertCollectionFolderItems(memberships)
+                foldersImported++
+            }
+        }
+        if (replaceFavorites) deleteAllCollectionFavorites()
+        if (favorites.isNotEmpty()) insertCollectionFavorites(favorites)
+        return foldersImported to favorites.size
+    }
+
 }
 
 @Database(
@@ -574,9 +700,10 @@ interface BackupDao {
         NotificationDedupEntity::class,
         CollectionFolderEntity::class,
         CollectionFolderItemEntity::class,
-        CollectionFavoriteEntity::class
+        CollectionFavoriteEntity::class,
+        DeletedTombstoneEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = false
 )
 abstract class BackupDatabase : RoomDatabase() {
@@ -776,6 +903,69 @@ abstract class BackupDatabase : RoomDatabase() {
             }
         }
 
+
+        /**
+         * Indeks lengkap schema v2: tabel arsip penghapusan permanen
+         * (tombstone). Sama seperti migrasi sebelumnya, enam indeks runtime
+         * dibuang SEBELUM Room memvalidasi hasil migrasi dan marker direset
+         * agar onOpen membuatnya ulang setelah validasi lolos.
+         */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `deleted_tombstones` " +
+                        "(`tombstoneKey` TEXT NOT NULL, `sha256` TEXT NOT NULL, " +
+                        "`sizeBytes` INTEGER NOT NULL, `displayName` TEXT NOT NULL, " +
+                        "`deletedAt` INTEGER NOT NULL, PRIMARY KEY(`tombstoneKey`))"
+                )
+            }
+        }
+
+        /**
+         * Hidupkan File Lama: arsip tombstone menyimpan metadata item +
+         * bagian Telegram (partsJson) agar file terhapus permanen bisa
+         * dimasukkan lagi ke katalog selama file_id masih terjangkau.
+         */
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
+                val columns = listOf(
+                    "itemId TEXT NOT NULL DEFAULT ''",
+                    "sourceUri TEXT NOT NULL DEFAULT ''",
+                    "mimeType TEXT NOT NULL DEFAULT ''",
+                    "category TEXT NOT NULL DEFAULT ''",
+                    "totalParts INTEGER NOT NULL DEFAULT 0",
+                    "botId INTEGER NOT NULL DEFAULT 0",
+                    "targetChatId INTEGER NOT NULL DEFAULT 0",
+                    "createdAt INTEGER NOT NULL DEFAULT 0",
+                    "backedUpAt INTEGER NOT NULL DEFAULT 0",
+                    "partsJson TEXT NOT NULL DEFAULT ''"
+                )
+                for (column in columns) {
+                    db.execSQL("ALTER TABLE deleted_tombstones ADD COLUMN $column")
+                }
+            }
+        }
+
         /**
          * Membuat indeks runtime setelah Room selesai memvalidasi skema.
          * Marker persisten membuat enam CREATE INDEX hanya berjalan sekali,
@@ -813,7 +1003,7 @@ abstract class BackupDatabase : RoomDatabase() {
                     "telegram_auto_backup.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(runtimeIndexCallback)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
