@@ -308,7 +308,7 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { sourceUri ->
         if (sourceUri != null) {
-            viewModel.importCatalogFromUri(sourceUri)
+            viewModel.previewCatalogImport(sourceUri)
         }
     }
 
@@ -393,10 +393,11 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
             openDocumentTreeLauncher.launch(null)
         }
     }
-    val onExportCatalogAction = remember(exportCatalogLauncher) {
-        {
+    val onExportCatalogAction: (Boolean, Boolean) -> Unit = remember(exportCatalogLauncher, viewModel) {
+        { includeApiKeys, includeBotTokens ->
+            viewModel.setPendingCatalogExportOptions(includeApiKeys, includeBotTokens)
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            exportCatalogLauncher.launch("gfar_telegram_catalog_$stamp.json")
+            exportCatalogLauncher.launch("keepbox_indeks_lengkap_$stamp.json")
         }
     }
     val onImportCatalogAction = remember(importCatalogLauncher) {
@@ -984,12 +985,14 @@ private fun SettingsRoute(
     isTabActive: Boolean,
     onAddSafFolder: () -> Unit,
     onReplaceSafFolder: (Long) -> Unit,
-    onExportCatalog: () -> Unit,
+    onExportCatalog: (Boolean, Boolean) -> Unit,
     onImportCatalog: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit,
     bottomContentPadding: Dp
 ) {
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val catalogImportPreview by viewModel.catalogImportPreview.collectAsStateWithLifecycle()
+    val deletedArchive by viewModel.deletedArchive.collectAsStateWithLifecycle()
     val backupBot by viewModel.backupBotStatus.collectAsStateWithLifecycle()
     val loggingBot by viewModel.loggingBotStatus.collectAsStateWithLifecycle()
     val backupBotForm by viewModel.backupBotForm.collectAsStateWithLifecycle()
@@ -1077,6 +1080,12 @@ private fun SettingsRoute(
         onRemoveSafFolder = viewModel::removeMonitoredSafFolder,
         onExportCatalog = onExportCatalog,
         onImportCatalog = onImportCatalog,
+        catalogImportPreview = catalogImportPreview,
+        onConfirmCatalogImport = viewModel::confirmCatalogImport,
+        deletedArchive = deletedArchive,
+        onReviveDeletedFile = viewModel::reviveDeletedFile,
+        onRemoveDeletedArchive = viewModel::removeDeletedArchive,
+        onDismissCatalogImportPreview = viewModel::dismissCatalogImportPreview,
         onSendSnapshotToTelegram = viewModel::sendCatalogSnapshotToTelegram,
         onChangeThemeMode = viewModel::setDarkThemeMode,
         onChangeEqSettings = viewModel::setEqSettings,
