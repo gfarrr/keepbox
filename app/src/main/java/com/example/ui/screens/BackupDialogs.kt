@@ -424,23 +424,32 @@ fun InAppMediaPreviewDialog(
             playerHeldOffset.snapTo((playerHeldOffset.value + amount).coerceAtLeast(0f))
         }
     }
-    fun settleSwipe() {
+    fun settleSwipe(velocityPxPerSec: Float = 0f) {
         if (!isAudioOverlay) return
+        val flingClose = velocityPxPerSec > 1_100f &&
+            playerHeldOffset.value > with(playerDensity) { 36.dp.toPx() }
+        val shouldClose = flingClose ||
+            (playerHeldOffset.value > closeThresholdPx && velocityPxPerSec > -900f)
         playerDragScope.launch {
-            if (playerHeldOffset.value > closeThresholdPx) {
+            if (shouldClose) {
+                // Jangan tunggu sampai luar layar penuh (mini lalu
+                // muncul telat dan terasa aneh): cukup geser ~62%
+                // dengan kecepatan jari, konten ikut memudar, lalu
+                // dismiss menyerahkan ke fade keluar + mini yang
+                // sama seperti tutup biasa.
                 playerHeldOffset.animateTo(
-                    playerHeightPx,
-                    spring(dampingRatio = 1.0f, stiffness = 195f)
+                    playerHeightPx * 0.62f,
+                    spring(dampingRatio = 1.0f, stiffness = 195f),
+                    initialVelocity = velocityPxPerSec.coerceAtLeast(0f)
                 )
-                // Player sudah di luar layar: lepas shared element agar
-                // exit tidak menerbangkan sampul dari bawah layar.
                 closingBySwipe = true
                 withFrameNanos { }
                 latestOnDismiss()
             } else if (playerHeldOffset.value > 0f) {
                 playerHeldOffset.animateTo(
                     0f,
-                    spring(dampingRatio = 1.0f, stiffness = 195f)
+                    spring(dampingRatio = 1.0f, stiffness = 195f),
+                    initialVelocity = velocityPxPerSec
                 )
             }
         }
@@ -474,7 +483,7 @@ fun InAppMediaPreviewDialog(
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (playerHeldOffset.value > 0f) {
-                    settleSwipe()
+                    settleSwipe(available.y)
                     return available
                 }
                 return Velocity.Zero
@@ -483,14 +492,20 @@ fun InAppMediaPreviewDialog(
     }
     val swipeDownModifier: Modifier = if (isAudioOverlay) {
         Modifier.pointerInput(Unit) {
+            val velocityTracker =
+                androidx.compose.ui.input.pointer.util.VelocityTracker()
             detectVerticalDragGestures(
+                onDragStart = { velocityTracker.resetTracking() },
                 onVerticalDrag = { change, dragAmount ->
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
                     if (dragAmount > 0f || playerHeldOffset.value > 0f) {
                         change.consume()
                         swipeDragBy(dragAmount)
                     }
                 },
-                onDragEnd = { settleSwipe() },
+                onDragEnd = {
+                    settleSwipe(velocityTracker.calculateVelocity().y)
+                },
                 onDragCancel = { settleSwipe() }
             )
         }
@@ -535,7 +550,17 @@ fun InAppMediaPreviewDialog(
                     onPlayerHeightChanged(playerHeightPx)
                 }
                 .graphicsLayer {
-                    if (isAudioOverlay) translationY = playerHeldOffset.value
+                    if (isAudioOverlay) {
+                        val frac = (playerHeldOffset.value /
+                            playerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        translationY = playerHeldOffset.value
+                        // Konten ikut memudar+mengecil sedikit saat
+                        // digeser tutup, menyatu dengan fade keluar.
+                        alpha = 1f - frac * 0.55f
+                        val s = 1f - frac * 0.02f
+                        scaleX = s
+                        scaleY = s
+                    }
                 }
                 .background(
                     Brush.verticalGradient(
@@ -2174,11 +2199,45 @@ fun InAppMusicPlayerView(
     }
     var controlsHeightDp by remember { mutableStateOf(220.dp) }
     val playerViewDensity = LocalDensity.current
-    val currentLyricLine = remember(lyricLines, currentPosMs, durationMs) {
+    val currentLyric = remember(lyricLines, currentPosMs, durationMs) {
         if (!hasSyncedLyrics) null else {
             val phase = resolveLyricPlaybackPhase(lyricLines, currentPosMs, durationMs)
-            lyricLines.getOrNull(phase.activeLineIndex)?.text
-                ?.takeIf { it.isNotBlank() && !isInstrumentalCueText(it) }
+            val idx = phase.activeLineIndex
+            val line = lyricLines.getOrNull(idx)
+            if (line == null || line.text.isBlank() || isInstrumentalCueText(line.text)) {
+                null
+            } else idx to line
+        }
+    }
+    // Jam eksak preview sampul: dibaca di fase draw sapuan, jadi
+    // sapuan karaoke mulus per frame tanpa rekomposisi.
+    val previewExactPosMs = remember(itemId) {
+        mutableDoubleStateOf(currentPosMs.toDouble())
+    }
+    val previewVisible = !lyricsMode && !showQueue && currentLyric != null
+    LaunchedEffect(itemId, effectiveIsPlaying, previewVisible, isUserSeeking) {
+        if (!previewVisible) return@LaunchedEffect
+        if (isUserSeeking || !effectiveIsPlaying) {
+            previewExactPosMs.doubleValue =
+                (if (isUserSeeking) seekSliderMs.toLong() else currentPosMs).toDouble()
+            return@LaunchedEffect
+        }
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val delta = if (lastFrameNanos > 0L && frameNanos > lastFrameNanos) {
+                    frameNanos - lastFrameNanos
+                } else 0L
+                lastFrameNanos = frameNanos
+                previewExactPosMs.doubleValue = advanceSmoothLyricExactClockMs(
+                    exoPosMs = exoPos,
+                    prevExactMs = previewExactPosMs.doubleValue,
+                    frameDeltaNanos = delta,
+                    playbackSpeed = exoPlayer.playbackParameters.speed.coerceIn(0.25f, 3.0f),
+                    isExoActivelyPlaying = exoPlayer.isPlaying
+                )
+            }
         }
     }
     val animatedGlowRight by animateColorAsState(
@@ -2196,6 +2255,45 @@ fun InAppMusicPlayerView(
         Brush.horizontalGradient(listOf(animatedAccent, animatedGlowRight))
     }
 
+    // Transisi Sampul/Lirik/Antrian: halaman masuk fade+naik halus
+    // (satu komposisi, tanpa crossfade dua lapis yang meng-ghost
+    // sampul shared-element), padding bawah dianimasikan agar
+    // area konten tidak lompat ukuran.
+    val playerPageKey = when {
+        showQueue -> 2
+        lyricsMode -> 1
+        else -> 0
+    }
+    val pageEnter = remember { Animatable(1f) }
+    var lastPlayerPageKey by remember { mutableIntStateOf(playerPageKey) }
+    LaunchedEffect(playerPageKey) {
+        if (playerPageKey != lastPlayerPageKey) {
+            lastPlayerPageKey = playerPageKey
+            pageEnter.snapTo(0f)
+            pageEnter.animateTo(1f, tween(durationMillis = 280))
+        }
+    }
+    val animatedContentBottomPadding by animateDpAsState(
+        targetValue = if (lyricsMode) 0.dp else controlsHeightDp + 8.dp,
+        animationSpec = tween(durationMillis = 280),
+        label = "player_content_bottom_padding"
+    )
+    val queueListState = rememberLazyListState()
+    var queueWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(showQueue, currentIndex, itemId) {
+        if (showQueue && currentIndex in queue.indices) {
+            if (!queueWasOpen) {
+                // Buka Antrian: langsung di lagu yang diputar,
+                // bukan nyangkut di atas.
+                queueListState.scrollToItem(currentIndex)
+            } else {
+                // Lagu berganti saat Antrian terbuka: ikuti halus.
+                runCatching { queueListState.animateScrollToItem(currentIndex) }
+            }
+        }
+        queueWasOpen = showQueue
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2204,12 +2302,20 @@ fun InAppMusicPlayerView(
       Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = if (lyricsMode) 0.dp else controlsHeightDp + 8.dp)
+            .padding(bottom = animatedContentBottomPadding)
       ) {
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val v = pageEnter.value
+                    alpha = 0.25f + 0.75f * v
+                    translationY = (1f - v) * 20.dp.toPx()
+                    val s = 0.985f + 0.015f * v
+                    scaleX = s
+                    scaleY = s
+                }
         ) {
             val playerMaxWidth = maxWidth
             val playerMaxHeight = maxHeight
@@ -2242,6 +2348,7 @@ fun InAppMusicPlayerView(
                         }
                         Spacer(Modifier.height(8.dp))
                         LazyColumn(
+                            state = queueListState,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -2255,14 +2362,18 @@ fun InAppMusicPlayerView(
                         ) {
                             itemsIndexed(queue, key = { _, q -> q.id }) { index, qItem ->
                                 val isCurrent = index == currentIndex || qItem.id == itemId
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (isCurrent) {
+                                        animatedAccent.copy(alpha = 0.18f)
+                                    } else Color.Transparent,
+                                    animationSpec = tween(durationMillis = 300),
+                                    label = "queue_row_bg"
+                                )
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (isCurrent) animatedAccent.copy(alpha = 0.18f)
-                                            else Color.Transparent
-                                        )
+                                        .background(rowBg)
                                         .clickable { onQueueItem(qItem) }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("music_queue_item_$index"),
@@ -2611,21 +2722,65 @@ fun InAppMusicPlayerView(
             val effectivePosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs
             val sliderMax = if (durationMs > 0L) durationMs.toFloat() else 0f
 
-            if (!lyricsMode && !showQueue && currentLyricLine != null) {
-                Text(
-                    text = currentLyricLine,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = animatedAccent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onShowLyricsChange(true) }
-                        .padding(vertical = 6.dp)
-                        .testTag("music_lyric_preview")
-                )
+            AnimatedVisibility(
+                visible = !lyricsMode && !showQueue && currentLyric != null,
+                enter = fadeIn(tween(220)) + expandVertically(tween(260)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                val lyric = currentLyric
+                if (lyric != null) {
+                    val (lyricIndex, lyricLine) = lyric
+                    val nextTs = lyricLines.getOrNull(lyricIndex + 1)?.timestampMs
+                    val previewTranslation = if (effectiveShowTranslation) {
+                        translatedLines?.getOrNull(lyricIndex)
+                            ?.takeIf { it.isNotBlank() }
+                    } else null
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onShowLyricsChange(true) }
+                            .padding(vertical = 6.dp, horizontal = 8.dp)
+                            .testTag("music_lyric_preview")
+                    ) {
+                        // Sapuan karaoke yang sama seperti halaman
+                        // lirik, bukan teks diam.
+                        SweptTranslationText(
+                            text = lyricLine.text,
+                            line = lyricLine,
+                            nextLineTimestampMs = nextTs,
+                            exactPosMsProvider = { previewExactPosMs.doubleValue },
+                            activeColor = animatedAccent,
+                            upcomingColor = glass.textPrimary.copy(alpha = 0.38f),
+                            textStyle = MaterialTheme.typography.bodyMedium
+                                .copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                        AnimatedVisibility(
+                            visible = previewTranslation != null,
+                            enter = fadeIn(tween(220)) + expandVertically(tween(260)),
+                            exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+                        ) {
+                            if (previewTranslation != null) {
+                                SweptTranslationText(
+                                    text = previewTranslation,
+                                    line = lyricLine,
+                                    nextLineTimestampMs = nextTs,
+                                    exactPosMsProvider = { previewExactPosMs.doubleValue },
+                                    activeColor = animatedAccent.copy(alpha = 0.85f),
+                                    upcomingColor = glass.textSecondary.copy(alpha = 0.55f),
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -2785,6 +2940,38 @@ fun InAppMusicPlayerView(
             }
 
             Spacer(Modifier.height(8.dp))
+            val lyricsBtnColor by animateColorAsState(
+                targetValue = if (lyricsMode) animatedAccent else glass.textSecondary,
+                animationSpec = tween(durationMillis = 260),
+                label = "lyrics_btn_color"
+            )
+            val queueBtnColor by animateColorAsState(
+                targetValue = if (showQueue) animatedAccent else glass.textSecondary,
+                animationSpec = tween(durationMillis = 260),
+                label = "queue_btn_color"
+            )
+            val lyricsBtnBg by animateColorAsState(
+                targetValue = if (lyricsMode) animatedAccent.copy(alpha = 0.16f)
+                    else Color.Transparent,
+                animationSpec = tween(durationMillis = 260),
+                label = "lyrics_btn_bg"
+            )
+            val queueBtnBg by animateColorAsState(
+                targetValue = if (showQueue) animatedAccent.copy(alpha = 0.16f)
+                    else Color.Transparent,
+                animationSpec = tween(durationMillis = 260),
+                label = "queue_btn_bg"
+            )
+            val lyricsBtnScale by animateFloatAsState(
+                targetValue = if (lyricsMode) 1.06f else 1f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                label = "lyrics_btn_scale"
+            )
+            val queueBtnScale by animateFloatAsState(
+                targetValue = if (showQueue) 1.06f else 1f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                label = "queue_btn_scale"
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -2792,7 +2979,12 @@ fun InAppMusicPlayerView(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = lyricsBtnScale
+                            scaleY = lyricsBtnScale
+                        }
                         .clip(RoundedCornerShape(16.dp))
+                        .background(lyricsBtnBg)
                         .clickable(enabled = hasLyrics || isPreparing) {
                             if (showQueue) {
                                 showQueue = false
@@ -2807,18 +2999,23 @@ fun InAppMusicPlayerView(
                     Icon(
                         Icons.Default.Lyrics,
                         contentDescription = tr("Lirik", "Lyrics"),
-                        tint = if (lyricsMode) animatedAccent else glass.textSecondary
+                        tint = lyricsBtnColor
                     )
                     Text(
                         tr("Lirik", "Lyrics"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (lyricsMode) animatedAccent else glass.textSecondary
+                        color = lyricsBtnColor
                     )
                 }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = queueBtnScale
+                            scaleY = queueBtnScale
+                        }
                         .clip(RoundedCornerShape(16.dp))
+                        .background(queueBtnBg)
                         .clickable(enabled = queue.isNotEmpty()) {
                             showQueue = !showQueue
                         }
@@ -2828,12 +3025,12 @@ fun InAppMusicPlayerView(
                     Icon(
                         Icons.Default.QueueMusic,
                         contentDescription = tr("Antrian", "Queue"),
-                        tint = if (showQueue) animatedAccent else glass.textSecondary
+                        tint = queueBtnColor
                     )
                     Text(
                         tr("Antrian", "Queue"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (showQueue) animatedAccent else glass.textSecondary
+                        color = queueBtnColor
                     )
                 }
             }
@@ -4147,7 +4344,9 @@ private fun SweptTranslationText(
     activeColor: Color,
     upcomingColor: Color,
     textStyle: TextStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
+    maxLines: Int = Int.MAX_VALUE
 ) {
     val resolvedTokens = remember(line, nextLineTimestampMs) {
         resolveElrcLineTokens(line, nextLineTimestampMs)
@@ -4159,7 +4358,9 @@ private fun SweptTranslationText(
     Text(
         text = text,
         style = baseMaskStyle,
-        textAlign = TextAlign.Start,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
         onTextLayout = { sweepLinesState.value = it.toSweepTextLines() },
         modifier = modifier
             .graphicsLayer {
@@ -4169,10 +4370,21 @@ private fun SweptTranslationText(
                 drawContent()
                 drawSequentialKaraokeSweep(
                     lines = sweepLinesState.value,
-                    progress = computeLineWipeProgressExact(
-                        tokens = resolvedTokens,
-                        exactPosMs = exactPosMsProvider()
-                    ),
+                    progress = if (resolvedTokens.isNotEmpty()) {
+                        computeLineWipeProgressExact(
+                            tokens = resolvedTokens,
+                            exactPosMs = exactPosMsProvider()
+                        )
+                    } else {
+                        // LRC per baris: sapuan mengikuti rentang
+                        // waktu baris ini ke baris berikutnya.
+                        val start = line.timestampMs?.toDouble()
+                        val end = (line.explicitEndMs ?: nextLineTimestampMs)
+                            ?.toDouble()
+                        if (start == null || end == null || end <= start) 1f
+                        else ((exactPosMsProvider() - start) / (end - start))
+                            .toFloat().coerceIn(0f, 1f)
+                    },
                     activeColor = activeColor,
                     upcomingColor = upcomingColor
                 )
