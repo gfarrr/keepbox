@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private val Context.dataStore by preferencesDataStore(name = "gfar_backup_preferences")
 private val Context.workerInternalDataStore by preferencesDataStore(name = "gfar_worker_internal_state")
@@ -190,7 +191,7 @@ data class BackupSettingsState(
     val forwardLogsToTelegram: Boolean = true,
     val chunkSizeMiB: Int = 15,
     val darkThemeMode: String = "DARK", // DARK, LIGHT, SYSTEM
-    val themeColorPreset: String = "AURORA", // AURORA, EMERALD_GOLD, ROSE_VIOLET, SUNSET_AMBER, FOREST_TEAL, OCEAN_BLUE
+    val themeColorPreset: String = "SENJA_CYAN", // SENJA_CYAN (bawaan), AURORA, EMERALD_GOLD, ROSE_VIOLET, SUNSET_AMBER, FOREST_TEAL, OCEAN_BLUE
     val autoClearCacheInterval: AutoClearCacheInterval = AutoClearCacheInterval.OFF,
     val lastCacheClearedAt: Long = 0L,
     val lastCatalogSnapshotAt: Long = 0L,
@@ -300,6 +301,7 @@ class AppPreferencesRepository(private val context: Context) {
         val CHUNK_SIZE_MIB = intPreferencesKey("chunk_size_mib")
         val DARK_THEME_MODE = stringPreferencesKey("dark_theme_mode")
         val THEME_COLOR_PRESET = stringPreferencesKey("theme_color_preset")
+        val THEME_DEFAULT_SEEDED = booleanPreferencesKey("theme_default_seeded_v1")
         val AUTO_CLEAR_CACHE_INTERVAL = stringPreferencesKey("auto_clear_cache_interval")
         val LAST_CACHE_CLEARED_AT = longPreferencesKey("last_cache_cleared_at")
         val LAST_CATALOG_SNAPSHOT_AT = longPreferencesKey("last_catalog_snapshot_at")
@@ -347,6 +349,54 @@ class AppPreferencesRepository(private val context: Context) {
             else -> bands
         }
 
+    /**
+     * Bawaan tema Senja Cyan hanya untuk pemasangan baru. Pengguna lama
+     * yang belum pernah memilih tema tidak punya kunci tema tersimpan,
+     * tetapi DataStore-nya sudah berisi kunci lain: mereka tetap Aurora
+     * (bawaan lama) dan tidak dipindah paksa. Pemasangan baru yang
+     * DataStore-nya masih kosong mendapat Senja Cyan. Keputusan ini
+     * dibakukan sekali oleh [seedThemeDefaultOnce] agar tulisan
+     * latar belakang sesudahnya tidak mengubah klasifikasi.
+     */
+    private fun legacyAwareThemeDefault(
+        prefs: androidx.datastore.preferences.core.Preferences
+    ): String {
+        // Kunci operasional latar belakang (checkpoint MediaStore, antrean
+        // tertunda, timestamp) bisa tertulis di pemasangan baru sebelum
+        // seed berjalan, jadi tidak dihitung sebagai tanda pengguna lama.
+        val hasUserKeys = prefs.asMap().keys.any { key ->
+            val name = key.name
+            !name.startsWith("mediastore_checkpoint") &&
+                !name.startsWith("persisted_") &&
+                !name.startsWith("last_") &&
+                name != "theme_default_seeded_v1" &&
+                name != "activity_history_cleared_at"
+        }
+        return if (hasUserKeys) "AURORA" else "SENJA_CYAN"
+    }
+
+    private val themeSeedScope =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    init {
+        seedThemeDefaultOnce()
+    }
+
+    private fun seedThemeDefaultOnce() {
+        themeSeedScope.launch {
+            runCatching {
+                context.dataStore.edit { prefs ->
+                    if (prefs[Keys.THEME_DEFAULT_SEEDED] != true) {
+                        if (prefs[Keys.THEME_COLOR_PRESET] == null) {
+                            prefs[Keys.THEME_COLOR_PRESET] = legacyAwareThemeDefault(prefs)
+                        }
+                        prefs[Keys.THEME_DEFAULT_SEEDED] = true
+                    }
+                }
+            }
+        }
+    }
+
     private fun mapPreferences(prefs: androidx.datastore.preferences.core.Preferences): BackupSettingsState {
         val modeName = prefs[Keys.NETWORK_POLICY] ?: NetworkPolicyMode.WIFI_AND_CELLULAR.name
         val networkMode = runCatching { NetworkPolicyMode.valueOf(modeName) }
@@ -375,7 +425,7 @@ class AppPreferencesRepository(private val context: Context) {
             forwardLogsToTelegram = prefs[Keys.FORWARD_LOGS_TO_TELEGRAM] ?: true,
             chunkSizeMiB = (prefs[Keys.CHUNK_SIZE_MIB] ?: 15).coerceIn(5, 19),
             darkThemeMode = prefs[Keys.DARK_THEME_MODE] ?: "DARK",
-            themeColorPreset = prefs[Keys.THEME_COLOR_PRESET] ?: "AURORA",
+            themeColorPreset = prefs[Keys.THEME_COLOR_PRESET] ?: legacyAwareThemeDefault(prefs),
             autoClearCacheInterval = cacheInterval,
             lastCacheClearedAt = prefs[Keys.LAST_CACHE_CLEARED_AT] ?: 0L,
             lastCatalogSnapshotAt = prefs[Keys.LAST_CATALOG_SNAPSHOT_AT] ?: 0L,
