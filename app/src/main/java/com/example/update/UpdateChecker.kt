@@ -153,6 +153,53 @@ object UpdateChecker {
         return latest.takeIf { isOfferable(it.version, current, prefs, now, ignoreDismissals) }
     }
 
+    /** Hasil cek manual dari tombol Pengaturan. */
+    sealed interface ManualCheckResult {
+        data class UpdateFound(val update: AvailableUpdate) : ManualCheckResult
+        data object UpToDate : ManualCheckResult
+        data object Failed : ManualCheckResult
+    }
+
+    /**
+     * Cek manual: paksa jaringan, abaikan hide/snooze (ketukan eksplisit).
+     * Beda dari [checkForUpdate], kegagalan dibedakan dari "sudah terbaru"
+     * agar UI bisa jujur. Cache versi lebih baru tetap ditawarkan saat
+     * jaringan gagal.
+     */
+    suspend fun manualCheck(
+        context: Context,
+        currentVersionName: String
+    ): ManualCheckResult {
+        val current = AppVersion.parse(currentVersionName)
+            ?: return ManualCheckResult.Failed
+        val store = context.applicationContext.updateCheckDataStore
+        val prefs = store.data.first()
+        val now = System.currentTimeMillis()
+        val fetched = fetchLatestStableRelease(currentVersionName)
+        store.edit { p ->
+            p[Keys.FAILURE_BACKOFF_UNTIL] = now + fetched.nextCheckDelayMs
+            fetched.update?.let { update ->
+                p[Keys.CACHED_VERSION] = update.version.displayName()
+                p[Keys.CACHED_NOTES] = update.releaseNotes
+                p[Keys.CACHED_DOWNLOAD_URL] = update.downloadUrl
+                p[Keys.CACHED_PAGE_URL] = update.releasePageUrl
+                update.apkUrl?.let { p[Keys.CACHED_APK_URL] = it }
+                    ?: p.remove(Keys.CACHED_APK_URL)
+                update.apkSha256?.let { p[Keys.CACHED_APK_SHA256] = it }
+                    ?: p.remove(Keys.CACHED_APK_SHA256)
+                p[Keys.CACHED_APK_SIZE] = update.apkSize
+            }
+        }
+        val latest = fetched.update ?: run {
+            val cached = cachedUpdate(prefs, current, now, ignoreDismissals = true)
+            return if (cached != null) ManualCheckResult.UpdateFound(cached)
+            else ManualCheckResult.Failed
+        }
+        return if (isOfferable(latest.version, current, prefs, now, ignoreDismissals = true)) {
+            ManualCheckResult.UpdateFound(latest)
+        } else ManualCheckResult.UpToDate
+    }
+
     /**
      * Pengguna menekan "Nanti". Tanpa centang: tidak ada yang disimpan,
      * popup muncul lagi saat aplikasi dibuka berikutnya. Dengan centang
