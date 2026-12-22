@@ -21,7 +21,13 @@ data class AvailableUpdate(
     val releaseNotes: String,
     /** URL unduhan APK langsung bila ada aset .apk, selain itu halaman rilis. */
     val downloadUrl: String,
-    val releasePageUrl: String
+    val releasePageUrl: String,
+    /** URL aset APK untuk unduhan in-app; null bila rilis tanpa APK. */
+    val apkUrl: String? = null,
+    /** SHA-256 aset dari digest GitHub, untuk verifikasi sebelum install. */
+    val apkSha256: String? = null,
+    /** Ukuran aset APK dalam byte; 0 bila tidak diketahui. */
+    val apkSize: Long = 0L
 )
 
 // DataStore kecil terpisah khusus status cek update, supaya integrasi tidak
@@ -79,6 +85,9 @@ object UpdateChecker {
         val CACHED_NOTES = stringPreferencesKey("cached_notes")
         val CACHED_DOWNLOAD_URL = stringPreferencesKey("cached_download_url")
         val CACHED_PAGE_URL = stringPreferencesKey("cached_page_url")
+        val CACHED_APK_URL = stringPreferencesKey("cached_apk_url")
+        val CACHED_APK_SHA256 = stringPreferencesKey("cached_apk_sha256")
+        val CACHED_APK_SIZE = longPreferencesKey("cached_apk_size")
     }
 
     // Klien sendiri yang ringan dan terpisah dari SharedTelegramHttp agar
@@ -122,6 +131,11 @@ object UpdateChecker {
                 p[Keys.CACHED_NOTES] = update.releaseNotes
                 p[Keys.CACHED_DOWNLOAD_URL] = update.downloadUrl
                 p[Keys.CACHED_PAGE_URL] = update.releasePageUrl
+                update.apkUrl?.let { p[Keys.CACHED_APK_URL] = it }
+                    ?: p.remove(Keys.CACHED_APK_URL)
+                update.apkSha256?.let { p[Keys.CACHED_APK_SHA256] = it }
+                    ?: p.remove(Keys.CACHED_APK_SHA256)
+                p[Keys.CACHED_APK_SIZE] = update.apkSize
             }
         }
         val latest = fetched.update ?: return cachedUpdate(store.data.first(), current, now)
@@ -185,7 +199,10 @@ object UpdateChecker {
             version = version,
             releaseNotes = prefs[Keys.CACHED_NOTES].orEmpty(),
             downloadUrl = prefs[Keys.CACHED_DOWNLOAD_URL] ?: pageUrl,
-            releasePageUrl = pageUrl
+            releasePageUrl = pageUrl,
+            apkUrl = prefs[Keys.CACHED_APK_URL],
+            apkSha256 = prefs[Keys.CACHED_APK_SHA256],
+            apkSize = prefs[Keys.CACHED_APK_SIZE] ?: 0L
         )
     }
 
@@ -239,28 +256,40 @@ object UpdateChecker {
             if (!version.isStable) return null
             val pageUrl = json.optString("html_url")
                 .ifBlank { "https://github.com/$OWNER/$REPO/releases" }
+            val apkAsset = findApkAsset(json)
             AvailableUpdate(
                 version = version,
                 releaseNotes = trimReleaseNotes(json.optString("body")),
-                downloadUrl = findApkDownloadUrl(json) ?: pageUrl,
-                releasePageUrl = pageUrl
+                downloadUrl = apkAsset?.url ?: pageUrl,
+                releasePageUrl = pageUrl,
+                apkUrl = apkAsset?.url,
+                apkSha256 = apkAsset?.sha256,
+                apkSize = apkAsset?.size ?: 0L
             )
         } catch (e: Exception) {
             null
         }
     }
 
-    private fun findApkDownloadUrl(json: JSONObject): String? {
+    private class ApkAsset(val url: String, val sha256: String?, val size: Long)
+
+    private fun findApkAsset(json: JSONObject): ApkAsset? {
         val assets = json.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name")
             // Nama aset berubah-ubah antar-rilis (app-release.apk,
-            // Telegram-Auto-Backup-v1.4.0-build155.apk); yang penting
-            // berakhiran .apk persis, bukan .apk.sha256.
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                return asset.optString("browser_download_url").ifBlank { null }
-            }
+            // keepbox-v1.8.0-build.215.apk); yang penting berakhiran .apk
+            // persis (bukan .apk.sha256) dan sudah selesai diunggah.
+            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            val state = asset.optString("state")
+            if (state.isNotBlank() && state != "uploaded") continue
+            val url = asset.optString("browser_download_url").ifBlank { continue }
+            val sha = asset.optString("digest")
+                .removePrefix("sha256:")
+                .lowercase()
+                .takeIf { it.length == 64 }
+            return ApkAsset(url, sha, asset.optLong("size", 0L))
         }
         return null
     }
