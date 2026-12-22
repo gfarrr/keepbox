@@ -603,28 +603,78 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         mediaDeleteConsentDeferred = null
     }
 
+    /** Hasil permintaan persetujuan hapus sistem; gagal tidak disamarkan jadi kosong. */
+    private sealed interface MediaDeleteConsentOutcome {
+        data class Granted(val consentedUris: Set<String>) : MediaDeleteConsentOutcome
+        data object Cancelled : MediaDeleteConsentOutcome
+        data class Failed(val message: String) : MediaDeleteConsentOutcome
+    }
+
     /**
      * Minta persetujuan sistem untuk menghapus media perangkat (satu dialog
-     * untuk satuan maupun batch). Mengembalikan URI yang disetujui sistem
-     * (sudah terhapus oleh sistem), atau null bila pengguna membatalkan.
+     * untuk satuan maupun batch). Sumber SAF/file diresolusi orchestrator ke
+     * padanan MediaStore-nya. Batal = Cancelled; exception
+     * createDeleteRequest = Failed dengan pesan jujur + log diagnostik,
+     * tidak pernah ditelan menjadi set kosong.
      */
     private suspend fun requestMediaDeleteConsent(
         targets: List<BackupItemEntity>,
         mode: DeleteCollectionMode
-    ): Set<String>? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
-        val mediaUris = locator.orchestrator.collectLocalSourceUrisForDelete(targets, mode)
-            .filter { it.authority == MediaStore.AUTHORITY }
-            .filter { locator.orchestrator.isLocalSourcePresent(it.toString()) }
-        if (mediaUris.isEmpty()) return emptySet()
-        val pendingIntent = runCatching {
-            MediaStore.createDeleteRequest(appContext.contentResolver, mediaUris)
-        }.getOrNull() ?: return emptySet()
+    ): MediaDeleteConsentOutcome {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return MediaDeleteConsentOutcome.Granted(emptySet())
+        }
+        val plan = locator.orchestrator.prepareMediaDeleteConsent(targets, mode)
+        if (plan.mediaUris.isEmpty()) {
+            // Tidak ada URI MediaStore yang perlu persetujuan (mis. SAF murni
+            // tanpa padanan galeri): lanjut ke hapus langsung di orchestrator,
+            // yang memverifikasi dan melaporkan penyebab spesifiknya.
+            locator.logger.log(
+                level = "WARN",
+                category = "CATALOG",
+                title = "Diagnostik Persetujuan Hapus",
+                message = "Dialog sistem tidak dibuat: terkumpul=${plan.collectedCount}, " +
+                    "belum teresolusi=${plan.unresolvedCount}. Lanjut hapus langsung terverifikasi."
+            )
+            return MediaDeleteConsentOutcome.Granted(emptySet())
+        }
+        val pendingIntent = try {
+            MediaStore.createDeleteRequest(appContext.contentResolver, plan.mediaUris)
+        } catch (e: Exception) {
+            locator.logger.log(
+                level = "ERROR",
+                category = "CATALOG",
+                title = "Diagnostik Persetujuan Hapus",
+                message = "createDeleteRequest gagal untuk ${plan.mediaUris.size} URI MediaStore " +
+                    "(terkumpul=${plan.collectedCount}, belum teresolusi=${plan.unresolvedCount}): " +
+                    "${e.javaClass.simpleName}: ${e.message ?: "-"}"
+            )
+            return MediaDeleteConsentOutcome.Failed(
+                tr(
+                    "Dialog hapus dari sistem gagal dibuat, jadi tidak ada yang diubah. Detailnya tercatat di log diagnostik.",
+                    "The system delete dialog could not be created, so nothing was changed. Details were recorded in the diagnostic log."
+                )
+            )
+        }
+        locator.logger.log(
+            level = "INFO",
+            category = "CATALOG",
+            title = "Diagnostik Persetujuan Hapus",
+            message = "Dialog sistem diluncurkan untuk ${plan.mediaUris.size} URI MediaStore " +
+                "(terkumpul=${plan.collectedCount}, belum teresolusi=${plan.unresolvedCount})."
+        )
         val deferred = CompletableDeferred<Boolean>()
         mediaDeleteConsentDeferred = deferred
         _pendingMediaDeleteIntentSender.value = pendingIntent.intentSender
         val granted = deferred.await()
-        return if (granted) mediaUris.map { it.toString() }.toSet() else null
+        if (!granted) return MediaDeleteConsentOutcome.Cancelled
+        val grantedMedia = plan.mediaUris.map { it.toString() }.toSet()
+        // Sertakan URI sumber asli yang padanan MediaStore-nya disetujui,
+        // agar orchestrator tahu file SAF/file itu sudah hilang.
+        val grantedSources = plan.sourceUriToMediaUri
+            .filterValues { it in grantedMedia }
+            .keys
+        return MediaDeleteConsentOutcome.Granted(grantedMedia + grantedSources)
     }
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
@@ -3012,11 +3062,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         val target = _itemPendingDelete.value ?: return
         _itemPendingDelete.value = null
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            // Persetujuan hapus sistem DULU; batal = tidak ada yang diubah.
-            val consented = requestMediaDeleteConsent(listOf(target), mode)
-            if (consented == null) {
-                postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
-                return@launch
+            // Persetujuan hapus sistem DULU; batal/gagal = tidak ada yang diubah.
+            val consented = when (val outcome = requestMediaDeleteConsent(listOf(target), mode)) {
+                is MediaDeleteConsentOutcome.Granted -> outcome.consentedUris
+                MediaDeleteConsentOutcome.Cancelled -> {
+                    postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
+                    return@launch
+                }
+                is MediaDeleteConsentOutcome.Failed -> {
+                    postMessage(outcome.message)
+                    return@launch
+                }
             }
             if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
                 if (_selectedDetailItem.value?.id == target.id) {
@@ -3108,11 +3164,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         _itemsPendingBatchDelete.value = emptyList()
         val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            // Satu dialog persetujuan sistem untuk seluruh batch; batal = utuh.
-            val consented = requestMediaDeleteConsent(targets, mode)
-            if (consented == null) {
-                postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
-                return@launch
+            // Satu dialog persetujuan sistem untuk seluruh batch; batal/gagal = utuh.
+            val consented = when (val outcome = requestMediaDeleteConsent(targets, mode)) {
+                is MediaDeleteConsentOutcome.Granted -> outcome.consentedUris
+                MediaDeleteConsentOutcome.Cancelled -> {
+                    postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
+                    return@launch
+                }
+                is MediaDeleteConsentOutcome.Failed -> {
+                    postMessage(outcome.message)
+                    return@launch
+                }
             }
             clearCollectionSelection()
             if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
