@@ -75,6 +75,7 @@ import com.example.ui.AppLanguageState
 import com.example.ui.BotConnectionSummary
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.frostedGlassSurface
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
@@ -365,6 +366,8 @@ fun HomeDashboardScreen(
                         icon = Icons.Default.CloudUpload,
                         label = tr("Pilih File", "Choose File"),
                         testTag = "btn_pick_files",
+                        // Duotone Senja Cyan: kiri cyan, kanan oranye.
+                        accent = if (glass.edgeShimmer) glass.accentViolet else glass.accentCyan,
                         onClick = onPickFilesForBackup
                     )
                 }
@@ -693,9 +696,14 @@ private fun BotStatusCapsule(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(CapsuleShape)
-            .background(glass.glassSurface)
-            .border(1.dp, glass.fieldBorder, CapsuleShape),
+            .frostedGlassSurface(
+                shape = CapsuleShape,
+                tint = glass.glassSurface,
+                shadowElevation = 3.dp,
+                highlight = glass.fieldBorder,
+                highlightBottom = glass.fieldBorder,
+                edgeShimmer = true
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         BotStatusHalf(
@@ -766,6 +774,7 @@ private fun RoundAction(
     icon: ImageVector,
     label: String,
     testTag: String,
+    accent: Color? = null,
     onClick: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
@@ -780,14 +789,20 @@ private fun RoundAction(
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(glass.glassSurface)
-                .border(1.dp, glass.fieldBorder, CircleShape),
+                .frostedGlassSurface(
+                    shape = CircleShape,
+                    tint = glass.glassSurface,
+                    shadowElevation = 3.dp,
+                    highlight = glass.fieldBorder,
+                    highlightBottom = glass.fieldBorder,
+                    edgeShimmer = true
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = glass.accentCyan,
+                tint = accent ?: glass.accentCyan,
                 modifier = Modifier.size(24.dp)
             )
         }
