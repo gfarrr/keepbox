@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,7 +78,9 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,6 +106,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.backup.BackupAndRestoreOrchestrator
+import com.example.backup.CatalogImportPreview
+import com.example.data.db.DeletedTombstoneEntity
 import com.example.data.db.MonitoredFolderEntity
 import com.example.data.prefs.AutoClearCacheInterval
 import com.example.data.prefs.BackupSettingsState
@@ -166,8 +173,14 @@ fun SettingsScreen(
     onAddSafFolder: () -> Unit,
     onReplaceSafFolder: (Long) -> Unit = {},
     onRemoveSafFolder: (Long) -> Unit,
-    onExportCatalog: () -> Unit,
+    onExportCatalog: (includeApiKeys: Boolean, includeBotTokens: Boolean) -> Unit,
     onImportCatalog: () -> Unit,
+    catalogImportPreview: CatalogImportPreview? = null,
+    onConfirmCatalogImport: (exactRestore: Boolean, keepCurrentConfig: Boolean) -> Unit = { _, _ -> },
+    onDismissCatalogImportPreview: () -> Unit = {},
+    deletedArchive: List<DeletedTombstoneEntity> = emptyList(),
+    onReviveDeletedFile: (String) -> Unit = {},
+    onRemoveDeletedArchive: (String) -> Unit = {},
     onSendSnapshotToTelegram: () -> Unit,
     onChangeThemeMode: (String) -> Unit,
     onChangeThemeColorPreset: (String) -> Unit = {},
@@ -213,6 +226,13 @@ fun SettingsScreen(
     // Sengaja remember (bukan rememberSaveable), mengikuti pola sub-layar
     // notifikasi: setelah proses mati pengguna kembali ke daftar menu.
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    // Dialog opsi ekspor indeks lengkap + konfirmasi impor.
+    var showCatalogExportOptions by remember { mutableStateOf(false) }
+    var archivePendingRemoval by remember { mutableStateOf<DeletedTombstoneEntity?>(null) }
+    var exportIncludeApiKeys by remember { mutableStateOf(false) }
+    var exportIncludeBotTokens by remember { mutableStateOf(false) }
+    var importExactRestore by remember { mutableStateOf(false) }
+    var importKeepCurrentConfig by remember { mutableStateOf(true) }
     // Bot Notifikasi bersifat opsional; bila konfigurasinya hilang saat
     // sub-halamannya terbuka, kembali ke daftar menu.
     val openCategory = selectedCategory?.takeUnless {
@@ -1279,12 +1299,12 @@ fun SettingsScreen(
                         LiquidSectionHeader(
                             icon = Icons.Default.Storage,
                             title = com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery"),
-                            subtitle = com.example.ui.tr("Cadangkan indeks file_id untuk ganti perangkat", "Back up the file_id index for switching devices"),
+                            subtitle = com.example.ui.tr("Indeks lengkap: file, folder, Love, pengaturan", "Complete index: files, folders, Love, settings"),
                             iconTint = glass.accentViolet
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = com.example.ui.tr("Telegram Bot API tidak mengizinkan bot membaca riwayat pesan lama secara bebas. Ekspor katalog atau kirim Snapshot Katalog ke tujuan Backup Bot agar indeks tetap aman.", "The Telegram Bot API does not let bots freely read old message history. Export the catalog or send a Catalog Snapshot to the Backup Bot destination to keep the index safe."),
+                            text = com.example.ui.tr("Ekspor JSON memuat katalog file, folder, Love, seluruh pengaturan, dan arsip file terhapus permanen. Impor bisa menggabung, atau Pulihkan Persis menyamakan katalog, folder, dan Love seperti perangkat asal. Snapshot ke Telegram tidak pernah memuat API key/token.", "The JSON export contains the file catalog, folders, Love, all settings, and the permanently-deleted archive. Import can merge, or Exact-Restore the catalog, folders, and Love like the source device. Telegram snapshots never contain API keys/tokens."),
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
@@ -1297,7 +1317,11 @@ fun SettingsScreen(
                             LiquidGlassButton(
                                 text = com.example.ui.tr("Ekspor JSON", "Export JSON"),
                                 icon = Icons.Default.Download,
-                                onClick = onExportCatalog,
+                                onClick = {
+                                    exportIncludeApiKeys = false
+                                    exportIncludeBotTokens = false
+                                    showCatalogExportOptions = true
+                                },
                                 modifier = Modifier.weight(1f),
                                 isPrimary = false,
                                 testTag = "btn_export_catalog"
@@ -1319,6 +1343,322 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             isPrimary = true,
                             testTag = "btn_snapshot_telegram"
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = com.example.ui.tr("File Terhapus", "Deleted Files"),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = glass.textPrimary
+                        )
+                        Text(
+                            text = com.example.ui.tr(
+                                "Arsip file yang dihapus permanen. Hidupkan memasukkan file lagi ke katalog selama datanya masih terjangkau di Telegram; JSON indeks lama tidak bisa menghidupkannya selama arsip ini ada.",
+                                "Archive of permanently deleted files. Revive puts a file back into the catalog while its data is still reachable on Telegram; old index JSON cannot resurrect it while this archive exists."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                        if (deletedArchive.isEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = com.example.ui.tr("Belum ada file terhapus permanen.", "No permanently deleted files yet."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.textSecondary
+                            )
+                        }
+                        deletedArchive.forEach { archived ->
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = archived.displayName.ifBlank {
+                                            com.example.ui.tr("File tanpa nama", "Unnamed file")
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = glass.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = BackupAndRestoreOrchestrator.formatBytes(archived.sizeBytes) +
+                                            " · " + com.example.ui.tr("dihapus", "deleted") + " " +
+                                            java.text.SimpleDateFormat(
+                                                "dd MMM yyyy HH:mm",
+                                                java.util.Locale.getDefault()
+                                            ).format(java.util.Date(archived.deletedAt)) +
+                                            if (archived.canRevive) "" else " · " + com.example.ui.tr(
+                                                "arsip lama, tidak bisa dihidupkan",
+                                                "old archive, cannot be revived"
+                                            ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = glass.textSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onReviveDeletedFile(archived.tombstoneKey) },
+                                    enabled = archived.canRevive,
+                                    modifier = Modifier.testTag("btn_revive_deleted_file")
+                                ) {
+                                    Text(
+                                        com.example.ui.tr("Hidupkan", "Revive"),
+                                        color = if (archived.canRevive) glass.accentCyan else glass.textSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { archivePendingRemoval = archived },
+                                    modifier = Modifier.testTag("btn_remove_deleted_archive")
+                                ) {
+                                    Text(
+                                        com.example.ui.tr("Hapus Arsip", "Remove Archive"),
+                                        color = glass.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    archivePendingRemoval?.let { archived ->
+                        AlertDialog(
+                            onDismissRequest = { archivePendingRemoval = null },
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = glass.dialogSurface,
+                            titleContentColor = glass.textPrimary,
+                            textContentColor = glass.textSecondary,
+                            title = { Text(com.example.ui.tr("Hapus Arsip Permanen?", "Permanently Remove Archive?")) },
+                            text = {
+                                Text(
+                                    com.example.ui.tr(
+                                        "Arsip ${archived.displayName} dibuang dari daftar File Terhapus. File ini tidak bisa dihidupkan lagi dari sini, dan JSON indeks lama bisa memunculkannya lagi bila diimpor.",
+                                        "The archive for ${archived.displayName} is removed from the Deleted Files list. It can no longer be revived from here, and an old index JSON can resurrect it if imported."
+                                    )
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        archivePendingRemoval = null
+                                        onRemoveDeletedArchive(archived.tombstoneKey)
+                                    },
+                                    modifier = Modifier.testTag("btn_confirm_remove_archive")
+                                ) {
+                                    Text(com.example.ui.tr("Hapus Arsip", "Remove Archive"), color = glass.accentCyan)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { archivePendingRemoval = null }) {
+                                    Text(com.example.ui.tr("Batal", "Cancel"))
+                                }
+                            }
+                        )
+                    }
+
+                    if (showCatalogExportOptions) {
+                        AlertDialog(
+                            onDismissRequest = { showCatalogExportOptions = false },
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = glass.dialogSurface,
+                            titleContentColor = glass.textPrimary,
+                            textContentColor = glass.textSecondary,
+                            title = { Text(com.example.ui.tr("Ekspor Indeks Lengkap", "Export Complete Index")) },
+                            text = {
+                                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                                    Text(
+                                        com.example.ui.tr(
+                                            "File JSON memuat katalog file, folder, Love, seluruh pengaturan, dan arsip file terhapus permanen.",
+                                            "The JSON file contains the file catalog, folders, Love, all settings, and the permanently-deleted archive."
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    SettingToggleRow(
+                                        title = com.example.ui.tr("Sertakan API key", "Include API keys"),
+                                        subtitle = com.example.ui.tr(
+                                            "Peringatan: API key AI tersimpan plaintext di file JSON. Siapa pun yang memegang file bisa memakainya.",
+                                            "Warning: AI API keys are stored in plaintext in the JSON file. Anyone holding the file can use them."
+                                        ),
+                                        checked = exportIncludeApiKeys,
+                                        onCheckedChange = { exportIncludeApiKeys = it },
+                                        toggleModifier = Modifier.testTag("toggle_export_api_keys")
+                                    )
+                                    SettingToggleRow(
+                                        title = com.example.ui.tr("Sertakan token bot", "Include bot tokens"),
+                                        subtitle = com.example.ui.tr(
+                                            "Peringatan: token Backup/Logging/Notifikasi Bot tersimpan plaintext. Siapa pun yang memegang file bisa mengendalikan bot kamu.",
+                                            "Warning: Backup/Logging/Notification bot tokens are stored in plaintext. Anyone holding the file can control your bots."
+                                        ),
+                                        checked = exportIncludeBotTokens,
+                                        onCheckedChange = { exportIncludeBotTokens = it },
+                                        toggleModifier = Modifier.testTag("toggle_export_bot_tokens")
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showCatalogExportOptions = false
+                                        onExportCatalog(exportIncludeApiKeys, exportIncludeBotTokens)
+                                    },
+                                    modifier = Modifier.testTag("btn_confirm_export_catalog")
+                                ) {
+                                    Text(com.example.ui.tr("Ekspor", "Export"), color = glass.accentCyan)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showCatalogExportOptions = false }) {
+                                    Text(com.example.ui.tr("Batal", "Cancel"))
+                                }
+                            }
+                        )
+                    }
+
+                    catalogImportPreview?.let { preview ->
+                        LaunchedEffect(preview) {
+                            importExactRestore = false
+                            importKeepCurrentConfig = preview.destinationConfigured
+                        }
+                        AlertDialog(
+                            onDismissRequest = onDismissCatalogImportPreview,
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = glass.dialogSurface,
+                            titleContentColor = glass.textPrimary,
+                            textContentColor = glass.textSecondary,
+                            title = { Text(com.example.ui.tr("Impor Indeks", "Import Index")) },
+                            text = {
+                                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                                    Text(
+                                        com.example.ui.tr(
+                                            "Isi file: ${preview.itemCount} file, ${preview.folderCount} folder, ${preview.favoriteCount} Love, ${preview.tombstoneCount} arsip terhapus permanen" +
+                                                (if (preview.hasSettings) ", pengaturan lengkap" else "") +
+                                                (if (preview.hasApiKeys) ", API key" else "") +
+                                                (if (preview.hasBotTokens) ", token bot" else "") + ".",
+                                            "File contents: ${preview.itemCount} files, ${preview.folderCount} folders, ${preview.favoriteCount} Love, ${preview.tombstoneCount} permanently-deleted records" +
+                                                (if (preview.hasSettings) ", complete settings" else "") +
+                                                (if (preview.hasApiKeys) ", API keys" else "") +
+                                                (if (preview.hasBotTokens) ", bot tokens" else "") + "."
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable { importExactRestore = false },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = !importExactRestore,
+                                            onClick = { importExactRestore = false },
+                                            modifier = Modifier.testTag("radio_import_merge")
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(com.example.ui.tr("Gabung", "Merge"), style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                                            Text(
+                                                com.example.ui.tr(
+                                                    "Tambahkan isi file ke perangkat ini. File terhapus permanen di arsip tetap terhapus.",
+                                                    "Add the file contents to this device. Permanently deleted files in the archive stay deleted."
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable(enabled = preview.exactAvailable) { importExactRestore = true },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = importExactRestore && preview.exactAvailable,
+                                            onClick = { if (preview.exactAvailable) importExactRestore = true },
+                                            enabled = preview.exactAvailable,
+                                            modifier = Modifier.testTag("radio_import_exact")
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(com.example.ui.tr("Pulihkan Persis", "Exact Restore"), style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
+                                            Text(
+                                                when {
+                                                    !preview.exactAvailable -> com.example.ui.tr(
+                                                        "Hanya untuk indeks schema v2. File ini schema v${preview.schemaVersion}, jadi hanya bisa mode Gabung.",
+                                                        "Only for schema v2 indexes. This file is schema v${preview.schemaVersion}, so Merge is the only mode."
+                                                    )
+                                                    importKeepCurrentConfig -> com.example.ui.tr(
+                                                        "Katalog, folder, dan Love disamakan seperti perangkat asal, tetapi konfigurasi dan tampilan perangkat ini dipertahankan (jadi tidak 100%). Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
+                                                        "Catalog, folders, and Love are made like the source device, but this device's configuration and appearance are kept (so not 100%). About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
+                                                    )
+                                                    else -> com.example.ui.tr(
+                                                        "Perangkat ini dibuat 100% seperti perangkat asal: katalog, folder, Love, pengaturan, dan tampilan. Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
+                                                        "This device is made 100% like the source device: catalog, folders, Love, settings, and appearance. About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
+                                                    )
+                                                },
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                    if (preview.exactAvailable && preview.exactSkippedActiveEstimate > 0) {
+                                        Text(
+                                            com.example.ui.tr(
+                                                "${preview.exactSkippedActiveEstimate} item antrean/transfer aktif tidak dibuang mode Persis (tidak dibatalkan) dan tetap ada setelah impor.",
+                                                "${preview.exactSkippedActiveEstimate} queued/active transfer items are not removed by Exact mode (not cancelled) and remain after import."
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (preview.blockedByLocalTombstoneCount > 0) {
+                                        Text(
+                                            com.example.ui.tr(
+                                                "${preview.blockedByLocalTombstoneCount} file di JSON ada di arsip terhapus permanen perangkat ini dan tidak akan dihidupkan lagi.",
+                                                "${preview.blockedByLocalTombstoneCount} files in the JSON are in this device's permanently-deleted archive and will not be resurrected."
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        com.example.ui.tr(
+                                            "Yang tidak ikut berpindah: sampul/cover dan file hasil restore di perangkat asal, izin folder SAF (pilih ulang), dan status verifikasi bot (bot hasil impor wajib diverifikasi ulang).",
+                                            "What does not transfer: covers and restored files from the source device, SAF folder permissions (re-pick them), and bot verification status (imported bots must be re-verified)."
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    SettingToggleRow(
+                                        title = com.example.ui.tr("Pertahankan konfigurasi sekarang", "Keep current configuration"),
+                                        subtitle = com.example.ui.tr(
+                                            "Pengaturan, bot, dan API key perangkat ini tidak ditimpa file. Katalog, folder, Love, dan arsip terhapus tetap diterapkan.",
+                                            "This device's settings, bots, and API keys are not overwritten by the file. Catalog, folders, Love, and the deleted archive still apply."
+                                        ),
+                                        checked = importKeepCurrentConfig,
+                                        onCheckedChange = { importKeepCurrentConfig = it },
+                                        toggleModifier = Modifier.testTag("toggle_import_keep_config")
+                                    )
+                                    if (preview.watchedFolderNames.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            com.example.ui.tr(
+                                                "Folder pantauan SAF (${preview.watchedFolderNames.joinToString(", ")}) izinnya tidak bisa berpindah; pilih ulang foldernya di Pengaturan setelah impor.",
+                                                "Watched SAF folders (${preview.watchedFolderNames.joinToString(", ")}) permissions cannot transfer; re-pick them in Settings after importing."
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        onConfirmCatalogImport(importExactRestore && preview.exactAvailable, importKeepCurrentConfig)
+                                    },
+                                    modifier = Modifier.testTag("btn_confirm_import_catalog")
+                                ) {
+                                    Text(
+                                        if (importExactRestore && preview.exactAvailable) com.example.ui.tr("Pulihkan Persis", "Exact Restore")
+                                        else com.example.ui.tr("Gabung", "Merge"),
+                                        color = glass.accentCyan
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = onDismissCatalogImportPreview) {
+                                    Text(com.example.ui.tr("Batal", "Cancel"))
+                                }
+                            }
                         )
                     }
                 }
