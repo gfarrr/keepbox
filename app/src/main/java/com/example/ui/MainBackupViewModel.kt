@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -41,6 +42,7 @@ import com.example.worker.BackupForegroundService
 import com.example.worker.BackupSyncWorker
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -588,6 +590,42 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _itemsPendingBatchDelete = MutableStateFlow<List<BackupItemEntity>>(emptyList())
     val itemsPendingBatchDelete: StateFlow<List<BackupItemEntity>> = _itemsPendingBatchDelete.asStateFlow()
+
+    // Dialog persetujuan hapus MediaStore dari sistem (Android 11+).
+    // MainActivity mengamati ini dan meluncurkan IntentSender-nya.
+    private val _pendingMediaDeleteIntentSender = MutableStateFlow<IntentSender?>(null)
+    val pendingMediaDeleteIntentSender: StateFlow<IntentSender?> = _pendingMediaDeleteIntentSender.asStateFlow()
+    private var mediaDeleteConsentDeferred: CompletableDeferred<Boolean>? = null
+
+    fun onMediaDeleteConsentResult(granted: Boolean) {
+        _pendingMediaDeleteIntentSender.value = null
+        mediaDeleteConsentDeferred?.complete(granted)
+        mediaDeleteConsentDeferred = null
+    }
+
+    /**
+     * Minta persetujuan sistem untuk menghapus media perangkat (satu dialog
+     * untuk satuan maupun batch). Mengembalikan URI yang disetujui sistem
+     * (sudah terhapus oleh sistem), atau null bila pengguna membatalkan.
+     */
+    private suspend fun requestMediaDeleteConsent(
+        targets: List<BackupItemEntity>,
+        mode: DeleteCollectionMode
+    ): Set<String>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
+        val mediaUris = locator.orchestrator.collectLocalSourceUrisForDelete(targets, mode)
+            .filter { it.authority == MediaStore.AUTHORITY }
+            .filter { locator.orchestrator.isLocalSourcePresent(it.toString()) }
+        if (mediaUris.isEmpty()) return emptySet()
+        val pendingIntent = runCatching {
+            MediaStore.createDeleteRequest(appContext.contentResolver, mediaUris)
+        }.getOrNull() ?: return emptySet()
+        val deferred = CompletableDeferred<Boolean>()
+        mediaDeleteConsentDeferred = deferred
+        _pendingMediaDeleteIntentSender.value = pendingIntent.intentSender
+        val granted = deferred.await()
+        return if (granted) mediaUris.map { it.toString() }.toSet() else null
+    }
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -2973,23 +3011,26 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val target = _itemPendingDelete.value ?: return
         _itemPendingDelete.value = null
-        if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
-            if (_selectedDetailItem.value?.id == target.id) {
-                closeItemDetail()
-            }
-            if (_nonAudioMediaPreview.value?.item?.id == target.id) {
-                closeInAppMediaPreview()
-            }
-            if (locator.isMusicEngineInitialized) {
-                locator.musicEngine.handleItemDeleted(target.id)
-            }
-        }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val matchingCandidateUris = removeMatchingCandidatesImmediately(listOf(target))
-            if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE && matchingCandidateUris.isNotEmpty()) {
-                locator.preferences.markUrisDeletedFromCollection(matchingCandidateUris)
+            // Persetujuan hapus sistem DULU; batal = tidak ada yang diubah.
+            val consented = requestMediaDeleteConsent(listOf(target), mode)
+            if (consented == null) {
+                postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
+                return@launch
             }
-            val res = locator.orchestrator.deleteCollectionItem(target, mode)
+            if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
+                if (_selectedDetailItem.value?.id == target.id) {
+                    closeItemDetail()
+                }
+                if (_nonAudioMediaPreview.value?.item?.id == target.id) {
+                    closeInAppMediaPreview()
+                }
+                if (locator.isMusicEngineInitialized) {
+                    locator.musicEngine.handleItemDeleted(target.id)
+                }
+            }
+            removeMatchingCandidatesImmediately(listOf(target))
+            val res = locator.orchestrator.deleteCollectionItem(target, mode, consented)
             res.onSuccess { outcome ->
                 if (!outcome.deletedFromCollection && _selectedDetailItem.value?.id == target.id) {
                     _selectedDetailItem.value = locator.dao.getItemById(target.id)
@@ -3065,23 +3106,29 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         val targets = _itemsPendingBatchDelete.value
         if (targets.isEmpty()) return
         _itemsPendingBatchDelete.value = emptyList()
-        clearCollectionSelection()
         val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
-        if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
-            if (_selectedDetailItem.value?.id in targetIds) {
-                closeItemDetail()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            // Satu dialog persetujuan sistem untuk seluruh batch; batal = utuh.
+            val consented = requestMediaDeleteConsent(targets, mode)
+            if (consented == null) {
+                postMessage(tr("Penghapusan dibatalkan, tidak ada yang diubah.", "Deletion cancelled, nothing was changed."))
+                return@launch
             }
-            if (_nonAudioMediaPreview.value?.item?.id in targetIds) {
-                closeInAppMediaPreview()
-            }
-            if (locator.isMusicEngineInitialized) {
-                targetIds.forEach { deletedId ->
-                    locator.musicEngine.handleItemDeleted(deletedId)
+            clearCollectionSelection()
+            if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
+                if (_selectedDetailItem.value?.id in targetIds) {
+                    closeItemDetail()
+                }
+                if (_nonAudioMediaPreview.value?.item?.id in targetIds) {
+                    closeInAppMediaPreview()
+                }
+                if (locator.isMusicEngineInitialized) {
+                    targetIds.forEach { deletedId ->
+                        locator.musicEngine.handleItemDeleted(deletedId)
+                    }
                 }
             }
-        }
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val matchingCandidateUris = if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
+            if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE) {
                 removeMatchingCandidatesImmediately(targets)
             } else {
                 removeMatchingCandidatesImmediately(
@@ -3090,10 +3137,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 )
             }
-            if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE && matchingCandidateUris.isNotEmpty()) {
-                locator.preferences.markUrisDeletedFromCollection(matchingCandidateUris)
-            }
-            val res = locator.orchestrator.deleteMultipleCollectionItems(targets, mode)
+            val res = locator.orchestrator.deleteMultipleCollectionItems(targets, mode, consented)
             res.onSuccess { outcome ->
                 if (outcome.deletedFromCollectionCount == 0) {
                     val detailId = _selectedDetailItem.value?.id
