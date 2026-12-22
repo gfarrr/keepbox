@@ -101,6 +101,8 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UpdateCheckHost
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.theme.TelegramAutoBackupTheme
+import com.example.update.UpdateDownloader
+import com.example.update.UpdateNotificationWorker
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -162,6 +164,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleMusicNotificationIntent(intent)
+        // Cek update latar belakang tiap 12 jam (WorkManager, policy KEEP:
+        // panggilan berulang tidak menggeser jadwal). Worker terpisah,
+        // tidak menyentuh mesin backup/latar belakang yang sudah terbukti.
+        runCatching { UpdateNotificationWorker.schedule(applicationContext) }
         // Beta.15: penanda waktu frame pertama untuk log startup.
         window.decorView.post {
             com.example.logging.AnrGuard.markStartup(this, "FIRST_FRAME")
@@ -172,6 +178,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleMusicNotificationIntent(intent)
+        // Ketukan notifikasi update saat app sudah terbuka: tampilkan
+        // popup yang sudah dimuat. Bila belum dimuat, UpdateCheckHost
+        // membaca extra ini pada komposisi berikutnya.
+        if (intent.getBooleanExtra(UpdateNotificationWorker.EXTRA_OPEN_UPDATE, false)) {
+            UpdateDownloader.showDialog()
+        }
     }
 
     private fun handleMusicNotificationIntent(targetIntent: Intent?) {
