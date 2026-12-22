@@ -150,10 +150,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val activeTransfers by backupViewModel.activeTransfersMap.collectAsStateWithLifecycle()
             TelegramAutoBackupTheme(
                 themeMode = settings.darkThemeMode,
                 colorPresetName = settings.themeColorPreset,
-                isLowEndDevice = isLowEndDevice
+                isLowEndDevice = isLowEndDevice,
+                backupActive = activeTransfers.isNotEmpty()
             ) {
                 TelegramAutoBackupApp(viewModel = backupViewModel)
                 UpdateCheckHost()
