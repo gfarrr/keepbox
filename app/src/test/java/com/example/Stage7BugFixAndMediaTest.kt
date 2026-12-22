@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -417,6 +419,9 @@ class Stage7BugFixAndMediaTest {
         // State 1: Lagu DENGAN lirik -> tombol kecil & panel lirik muncul, dapat disembunyikan & dimunculkan lagi
         composeTestRule.setContent {
             TelegramAutoBackupTheme {
+                var showLyrics by androidx.compose.runtime.remember {
+                    androidx.compose.runtime.mutableStateOf(true)
+                }
                 InAppMusicPlayerView(
                     state = InAppMediaPreviewState(
                         item = baseItem,
@@ -424,7 +429,9 @@ class Stage7BugFixAndMediaTest {
                         audioTitle = "Melodi Senja",
                         audioArtist = "Musisi Uji",
                         audioLyrics = "[00:01.00] Langit sore berwarna jingga\n[00:04.00] Nada mengalun perlahan"
-                    )
+                    ),
+                    showLyrics = showLyrics,
+                    onShowLyricsChange = { showLyrics = it }
                 )
             }
         }
@@ -479,7 +486,8 @@ class Stage7BugFixAndMediaTest {
         }
 
         composeTestRule.onNodeWithTag("in_app_music_player").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("btn_toggle_music_lyrics").assertDoesNotExist()
+        // Tombol Lirik selalu tampil tapi nonaktif tanpa lirik.
+        composeTestRule.onNodeWithTag("btn_toggle_music_lyrics").assertIsDisplayed()
         composeTestRule.onNodeWithTag("music_lyrics_panel").assertDoesNotExist()
     }
 
