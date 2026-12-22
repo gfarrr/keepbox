@@ -1,6 +1,6 @@
 ## Catatan Rilis
 
-### v1.9.0-beta.4 (Build 233)
+### v1.9.0-beta.4 (Build 234)
 
 - Equalizer: slider berubah langsung saat digeser, rentang ±12 dB langkah 0,5 dB, preset lebih lembut termasuk Hipdut, dan Penguat Suara −10 sampai +10 dB di Pengaturan.
 - Preview lirik di sampul sinkron dengan sapuan, geser tutup tidak lagi nyangkut, perpindahan Lirik dan Antrian lebih halus.
