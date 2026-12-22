@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.1 (Build 229)
+
+- **Pemutar musik baru:** tampilan bersih dengan sampul persegi besar, glow kaca mengikuti warna sampul lagu, tombol Lirik dan Antrian, preview lirik satu baris, halaman lirik dan panel antrian.
+- Geser ke bawah untuk menutup pemutar mengikuti jari, animasi buka-tutup lebih mulus.
+
+
 ### v1.8.3 (Build 228)
 
 - **Notifikasi pembaruan:** Keepbox kini memeriksa versi resmi baru di latar belakang setiap 12 jam dan menampilkan notifikasi sekali untuk setiap versi baru. Ketuk notifikasi untuk membuka popup pembaruan. Dapat dimatikan di Pengaturan → Pembaruan.
