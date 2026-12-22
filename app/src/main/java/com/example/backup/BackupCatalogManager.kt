@@ -321,6 +321,7 @@ class BackupCatalogManager(
         put("eqBandLevelsMb", JSONArray(s.eqBandLevelsMb))
         put("eqBassBoostMb", s.eqBassBoostMb)
         put("eqTrebleBoostMb", s.eqTrebleBoostMb)
+        put("eqPreampGainMb", s.eqPreampGainMb)
         put("appLanguage", s.appLanguage)
         put("lyricsTargetLanguage", s.lyricsTargetLanguage)
         put("lyricsTranslationSource", s.lyricsTranslationSource)
@@ -342,7 +343,12 @@ class BackupCatalogManager(
         }
         val bandsArr = obj.optJSONArray("eqBandLevelsMb")
         val bands = if (bandsArr != null) {
-            (0 until bandsArr.length()).map { bandsArr.optInt(it, 0).coerceIn(-1500, 1500) }
+            (0 until bandsArr.length()).map {
+                // ±15 dB di sini hanya agar tuple preset lama (+14 dB)
+                // masih dikenali normalisasi; hasil akhir di-clamp ±12 dB
+                // saat diterapkan ke prefs/mesin.
+                bandsArr.optInt(it, 0).coerceIn(-1500, 1500)
+            }
         } else {
             listOf(0, 0, 0, 0, 0)
         }
@@ -383,6 +389,8 @@ class BackupCatalogManager(
             eqBandLevelsMb = (bands + List(5) { 0 }).take(5),
             eqBassBoostMb = obj.optInt("eqBassBoostMb", 0).coerceIn(0, 1200),
             eqTrebleBoostMb = obj.optInt("eqTrebleBoostMb", 0).coerceIn(0, 1200),
+            // JSON lama tanpa kunci ini memakai bawaan kompensasi +3 dB.
+            eqPreampGainMb = obj.optInt("eqPreampGainMb", 300).coerceIn(-1000, 1000),
             appLanguage = obj.optString("appLanguage", "id").ifBlank { "id" },
             lyricsTargetLanguage = obj.optString("lyricsTargetLanguage", "id").ifBlank { "id" },
             lyricsTranslationSource = if (obj.optString("lyricsTranslationSource", "mymemory") == "ai") "ai" else "mymemory",
