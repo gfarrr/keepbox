@@ -214,6 +214,11 @@ data class BackupSettingsState(
     // mengubah boost tidak menulis ulang band/preset, dan sebaliknya.
     val eqBassBoostMb: Int = 0,
     val eqTrebleBoostMb: Int = 0,
+    // Penguat suara (preamp) khusus saat EQ menyala, -1000..+1000 mB
+    // (-10..+10 dB). Bawaan +3 dB untuk mengompensasi penurunan headroom
+    // maksimum mesin EQ agar suara tidak terasa mengecil. Berdiri sendiri
+    // dari preset/band dan Bass/Treble Boost.
+    val eqPreampGainMb: Int = 300,
     val appLanguage: String = "id",
     val lyricsTargetLanguage: String = "id",
     // Terjemahan lirik AI (opsional, kunci milik pengguna di vault terenkripsi).
@@ -320,6 +325,7 @@ class AppPreferencesRepository(private val context: Context) {
         val EQ_BANDS = stringPreferencesKey("eq_bands_mb_v1")
         val EQ_BASS_BOOST = intPreferencesKey("eq_bass_boost_mb_v1")
         val EQ_TREBLE_BOOST = intPreferencesKey("eq_treble_boost_mb_v1")
+        val EQ_PREAMP_GAIN = intPreferencesKey("eq_preamp_gain_mb_v1")
         val APP_LANGUAGE = stringPreferencesKey("app_language_v1")
         val LYRICS_TARGET_LANGUAGE = stringPreferencesKey("lyrics_target_language_v1")
         val LYRICS_TRANSLATION_SOURCE = stringPreferencesKey("lyrics_translation_source_v1")
@@ -336,16 +342,22 @@ class AppPreferencesRepository(private val context: Context) {
             stringPreferencesKey("mediastore_checkpoint_v3_${volumeName.lowercase()}")
     }
 
-    // Beta.3: preset lama (beta.2) terlalu tajam. Bila level tersimpan persis
-    // tuple preset lama untuk preset yang sama, pakai nilai normal barunya
-    // tanpa perlu pengguna mengetuk ulang preset; level CUSTOM tidak diubah.
+    // Preset lama terlalu tajam. Bila level tersimpan persis tuple preset
+    // lama (generasi beta.2 maupun generasi +6 dB) untuk preset yang sama,
+    // pakai kurva lembut barunya tanpa perlu pengguna mengetuk ulang
+    // preset; level CUSTOM tidak diubah (hanya di-clamp ±12 dB di pemanggil).
     private fun normalizeLegacyEqPreset(preset: String, bands: List<Int>): List<Int> =
         when (preset to bands) {
-            "BASS" to listOf(1400, 1000, 200, -400, -500) -> listOf(600, 400, 0, -200, -300)
-            "TREBLE" to listOf(-500, -300, 0, 900, 1400) -> listOf(-300, -200, 0, 400, 600)
-            "VOKAL" to listOf(-600, -200, 900, 1000, 200) -> listOf(-300, -100, 500, 600, 100)
-            "POP" to listOf(700, 400, 600, 700, 800) -> listOf(400, 100, 200, 400, 500)
-            "ROCK" to listOf(1100, 600, -300, 700, 1200) -> listOf(600, 300, -200, 400, 600)
+            "BASS" to listOf(1400, 1000, 200, -400, -500),
+            "BASS" to listOf(600, 400, 0, -200, -300) -> listOf(550, 350, -50, -200, -300)
+            "TREBLE" to listOf(-500, -300, 0, 900, 1400),
+            "TREBLE" to listOf(-300, -200, 0, 400, 600) -> listOf(-300, -150, 0, 300, 500)
+            "VOKAL" to listOf(-600, -200, 900, 1000, 200),
+            "VOKAL" to listOf(-300, -100, 500, 600, 100) -> listOf(-300, -100, 400, 500, 50)
+            "POP" to listOf(700, 400, 600, 700, 800),
+            "POP" to listOf(400, 100, 200, 400, 500) -> listOf(300, 50, 150, 300, 400)
+            "ROCK" to listOf(1100, 600, -300, 700, 1200),
+            "ROCK" to listOf(600, 300, -200, 400, 600) -> listOf(500, 200, -200, 300, 500)
             else -> bands
         }
 
@@ -441,14 +453,17 @@ class AppPreferencesRepository(private val context: Context) {
             notificationEmergencyStopped = prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] ?: false,
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             eqPreset = prefs[Keys.EQ_PRESET] ?: "FLAT",
+            // Normalisasi preset lama SEBELUM clamp ±12 dB agar tuple lama
+            // (+14 dB) masih dikenali; CUSTOM lama di-clamp sesudahnya.
             eqBandLevelsMb = normalizeLegacyEqPreset(
                 prefs[Keys.EQ_PRESET] ?: "FLAT",
                 (prefs[Keys.EQ_BANDS] ?: "0,0,0,0,0").split(",")
-                    .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1500, 1500) }
+                    .mapNotNull { it.trim().toIntOrNull() }
                     .let { if (it.size == 5) it else listOf(0, 0, 0, 0, 0) }
-            ),
+            ).map { it.coerceIn(-1200, 1200) },
             eqBassBoostMb = (prefs[Keys.EQ_BASS_BOOST] ?: 0).coerceIn(0, 1200),
             eqTrebleBoostMb = (prefs[Keys.EQ_TREBLE_BOOST] ?: 0).coerceIn(0, 1200),
+            eqPreampGainMb = (prefs[Keys.EQ_PREAMP_GAIN] ?: 300).coerceIn(-1000, 1000),
             appLanguage = prefs[Keys.APP_LANGUAGE] ?: "id",
             lyricsTargetLanguage = prefs[Keys.LYRICS_TARGET_LANGUAGE] ?: "id",
             lyricsTranslationSource = prefs[Keys.LYRICS_TRANSLATION_SOURCE] ?: "mymemory",
@@ -622,7 +637,7 @@ class AppPreferencesRepository(private val context: Context) {
     // Hanya menulis saklar/preset/band. Key boost sengaja tidak disentuh
     // agar preset & slider band tidak pernah mengubah Bass/Treble Boost.
     suspend fun setEqSettings(enabled: Boolean, preset: String, bandLevelsMb: List<Int>) {
-        val bands = (bandLevelsMb + List(5) { 0 }).take(5).map { it.coerceIn(-1500, 1500) }
+        val bands = (bandLevelsMb + List(5) { 0 }).take(5).map { it.coerceIn(-1200, 1200) }
         latestCachedSnapshot = latestCachedSnapshot.copy(
             eqEnabled = enabled, eqPreset = preset, eqBandLevelsMb = bands
         )
@@ -656,6 +671,21 @@ class AppPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.EQ_ENABLED] = true
             prefs[Keys.EQ_TREBLE_BOOST] = clamped
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
+    // Hanya menulis penguat suara + menyalakan saklar master (pola yang
+    // sama dengan Bass/Treble Boost agar langsung terdengar). Preset,
+    // band, dan kedua boost tidak disentuh sama sekali.
+    suspend fun setEqPreampGain(preampGainMb: Int) {
+        val clamped = preampGainMb.coerceIn(-1000, 1000)
+        latestCachedSnapshot = latestCachedSnapshot.copy(
+            eqEnabled = true, eqPreampGainMb = clamped
+        )
+        context.dataStore.edit { prefs ->
+            prefs[Keys.EQ_ENABLED] = true
+            prefs[Keys.EQ_PREAMP_GAIN] = clamped
             latestCachedSnapshot = mapPreferences(prefs)
         }
     }
@@ -786,10 +816,14 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.NOTIFICATION_EMERGENCY_STOPPED] = imported.notificationEmergencyStopped
             prefs[Keys.EQ_ENABLED] = imported.eqEnabled
             prefs[Keys.EQ_PRESET] = imported.eqPreset
+            // Tulis apa adanya (maks ±15 dB dari JSON) agar normalisasi
+            // preset lama di mapPreferences mengenali tuple +14 dB;
+            // snapshot hasil mapPreferences sudah ternormalisasi/ter-clamp.
             prefs[Keys.EQ_BANDS] = (imported.eqBandLevelsMb + List(5) { 0 }).take(5)
                 .map { it.coerceIn(-1500, 1500) }.joinToString(",")
             prefs[Keys.EQ_BASS_BOOST] = imported.eqBassBoostMb.coerceIn(0, 1200)
             prefs[Keys.EQ_TREBLE_BOOST] = imported.eqTrebleBoostMb.coerceIn(0, 1200)
+            prefs[Keys.EQ_PREAMP_GAIN] = imported.eqPreampGainMb.coerceIn(-1000, 1000)
             prefs[Keys.APP_LANGUAGE] = imported.appLanguage
             prefs[Keys.LYRICS_TARGET_LANGUAGE] = imported.lyricsTargetLanguage
             prefs[Keys.LYRICS_TRANSLATION_SOURCE] = if (imported.lyricsTranslationSource == "ai") "ai" else "mymemory"
