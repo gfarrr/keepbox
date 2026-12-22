@@ -1,6 +1,6 @@
 ## Catatan Rilis
 
-### v1.8.2-beta.3 (Build 224)
+### v1.8.2 (Build 225)
 
 - **Tema Senja Cyan:** tema dua warna baru cyan dan oranye senja, menjadi bawaan pemasangan baru. Pengguna lama tetap memakai tema pilihannya, dan enam tema sebelumnya tetap tersedia.
 - Kilau cahaya berjalan pelan menyusuri tepi kaca pada kartu utama, tombol, dan navigasi bawah. Lebih hidup saat backup berjalan, tenang saat siaga.
