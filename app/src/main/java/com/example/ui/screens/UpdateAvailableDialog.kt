@@ -477,9 +477,21 @@ fun UpdateCheckHost() {
 
     LaunchedEffect(Unit) {
         UpdateDownloader.clearCache(context)
-        delay(2_500)
+        // Dibuka dari notifikasi update: tawaran ditampilkan walau hari
+        // ini sempat disembunyikan, karena ketukan itu pilihan pengguna.
+        val fromNotification = (context as? android.app.Activity)?.intent
+            ?.getBooleanExtra(
+                com.example.update.UpdateNotificationWorker.EXTRA_OPEN_UPDATE,
+                false
+            ) == true
+        delay(if (fromNotification) 600 else 2_500)
         val found = runCatching {
-            UpdateChecker.checkForUpdate(context, BuildConfig.VERSION_NAME)
+            UpdateChecker.checkForUpdate(
+                context,
+                BuildConfig.VERSION_NAME,
+                force = fromNotification,
+                ignoreDismissals = fromNotification
+            )
         }.getOrNull()
         if (found != null) UpdateDownloader.offerUpdate(found)
     }
