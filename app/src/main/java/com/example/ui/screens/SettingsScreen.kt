@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -126,6 +127,7 @@ import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidColorPreset
 import com.example.ui.theme.LocalLiquidGlassColors
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private val OptionTileShape14 = RoundedCornerShape(14.dp)
 private val CalloutShape14 = RoundedCornerShape(14.dp)
@@ -186,6 +188,7 @@ fun SettingsScreen(
     onChangeEqSettings: (Boolean, String, List<Int>) -> Unit = { _, _, _ -> },
     onChangeEqBassBoost: (Int) -> Unit = {},
     onChangeEqTrebleBoost: (Int) -> Unit = {},
+    onChangeEqPreampGain: (Int) -> Unit = {},
     onChangeAppLanguage: (String) -> Unit = {},
     onChangeCollectionHiddenMenus: (Set<String>) -> Unit = {},
     onChangeLyricsTargetLanguage: (String) -> Unit = {},
@@ -376,7 +379,11 @@ fun SettingsScreen(
                         subtitle = if (settings.eqEnabled) {
                             val boostSuffix = listOfNotNull(
                                 if (settings.eqBassBoostMb > 0) "Bass +${settings.eqBassBoostMb / 100}" else null,
-                                if (settings.eqTrebleBoostMb > 0) "Treble +${settings.eqTrebleBoostMb / 100}" else null
+                                if (settings.eqTrebleBoostMb > 0) "Treble +${settings.eqTrebleBoostMb / 100}" else null,
+                                if (settings.eqPreampGainMb != 0) com.example.ui.tr(
+                                    "Penguat ${if (settings.eqPreampGainMb > 0) "+" else ""}${settings.eqPreampGainMb / 100} dB",
+                                    "Boost ${if (settings.eqPreampGainMb > 0) "+" else ""}${settings.eqPreampGainMb / 100} dB"
+                                ) else null
                             ).joinToString(" · ").let { if (it.isEmpty()) "" else " · $it" }
                             com.example.ui.tr(
                                 "Aktif · ${eqPresetDisplayName(settings.eqPreset)}$boostSuffix",
@@ -1776,6 +1783,50 @@ fun SettingsScreen(
                             iconTint = glass.accentCyan
                         )
                         Spacer(modifier = Modifier.height(12.dp))
+                        // Slider live: nilai diterapkan ke mesin selagi jari
+                        // menggeser (throttle 50 ms), bukan menunggu dilepas,
+                        // agar perubahan langsung terdengar saat mencari nada.
+                        // State lokal tidak di-key ke settings agar tidak
+                        // melompat balik oleh emisi prefs di tengah geseran;
+                        // sinkronisasi dari luar hanya saat tidak digeser.
+                        val eqLiveThrottle = remember { EqLiveThrottle() }
+                        var draggingEqSlider by remember { mutableStateOf<String?>(null) }
+                        var localBassDb by remember {
+                            mutableStateOf((settings.eqBassBoostMb / 100f).coerceIn(0f, 12f))
+                        }
+                        var localTrebleDb by remember {
+                            mutableStateOf((settings.eqTrebleBoostMb / 100f).coerceIn(0f, 12f))
+                        }
+                        var localPreampDb by remember {
+                            mutableStateOf((settings.eqPreampGainMb / 100f).coerceIn(-10f, 10f))
+                        }
+                        var localBandLevelsDb by remember {
+                            mutableStateOf(
+                                (settings.eqBandLevelsMb + List(5) { 0 }).take(5)
+                                    .map { (it / 100f).coerceIn(-12f, 12f) }
+                            )
+                        }
+                        LaunchedEffect(settings.eqBassBoostMb) {
+                            if (draggingEqSlider != "bass") {
+                                localBassDb = (settings.eqBassBoostMb / 100f).coerceIn(0f, 12f)
+                            }
+                        }
+                        LaunchedEffect(settings.eqTrebleBoostMb) {
+                            if (draggingEqSlider != "treble") {
+                                localTrebleDb = (settings.eqTrebleBoostMb / 100f).coerceIn(0f, 12f)
+                            }
+                        }
+                        LaunchedEffect(settings.eqPreampGainMb) {
+                            if (draggingEqSlider != "preamp") {
+                                localPreampDb = (settings.eqPreampGainMb / 100f).coerceIn(-10f, 10f)
+                            }
+                        }
+                        LaunchedEffect(settings.eqBandLevelsMb) {
+                            if (draggingEqSlider?.startsWith("band") != true) {
+                                localBandLevelsDb = (settings.eqBandLevelsMb + List(5) { 0 }).take(5)
+                                    .map { (it / 100f).coerceIn(-12f, 12f) }
+                            }
+                        }
                         SettingToggleRow(
                             title = com.example.ui.tr("Aktifkan Equalizer", "Enable Equalizer"),
                             subtitle = com.example.ui.tr("Berlaku untuk musik yang diputar di Keepbox. Bass Boost dan Treble Boost berdiri sendiri: mengubahnya tidak mengubah preset/slider band, dan sebaliknya. Semuanya ikut mati saat equalizer dimatikan.", "Applies to music played in Keepbox. Bass Boost and Treble Boost are independent: changing them does not change the preset/band sliders, and vice versa. Everything turns off with the equalizer."),
@@ -1785,16 +1836,18 @@ fun SettingsScreen(
                             }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        // Preset moderat (maks +6 dB): karakter tetap terasa
-                        // tanpa cempreng/kasar seperti preset lama (+14 dB).
+                        // Preset lembut (puncak ≤ +6 dB, langkah 0,5 dB):
+                        // karakter terasa tanpa cempreng/kasar. Hipdut:
+                        // bass nendang + vokal maju + kilau secukupnya.
                         val presets = remember {
                             listOf(
                                 "FLAT" to listOf(0, 0, 0, 0, 0),
-                                "BASS" to listOf(600, 400, 0, -200, -300),
-                                "TREBLE" to listOf(-300, -200, 0, 400, 600),
-                                "VOKAL" to listOf(-300, -100, 500, 600, 100),
-                                "POP" to listOf(400, 100, 200, 400, 500),
-                                "ROCK" to listOf(600, 300, -200, 400, 600)
+                                "HIPDUT" to listOf(600, 400, -100, 350, 450),
+                                "BASS" to listOf(550, 350, -50, -200, -300),
+                                "TREBLE" to listOf(-300, -150, 0, 300, 500),
+                                "VOKAL" to listOf(-300, -100, 400, 500, 50),
+                                "POP" to listOf(300, 50, 150, 300, 400),
+                                "ROCK" to listOf(500, 200, -200, 300, 500)
                             )
                         }
                         Text("Preset", style = MaterialTheme.typography.titleSmall, color = glass.textPrimary)
@@ -1807,7 +1860,10 @@ fun SettingsScreen(
                                 LiquidOptionChip(
                                     label = eqPresetDisplayName(name),
                                     selected = settings.eqPreset == name,
-                                    onClick = { onChangeEqSettings(true, name, levels) },
+                                    onClick = {
+                                        localBandLevelsDb = levels.map { it / 100f }
+                                        onChangeEqSettings(true, name, levels)
+                                    },
                                     testTag = "eq_preset_${name.lowercase()}"
                                 )
                             }
@@ -1823,11 +1879,6 @@ fun SettingsScreen(
                             color = glass.textSecondary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        var localBassDb by remember(settings.eqBassBoostMb) {
-                            mutableStateOf(
-                                (settings.eqBassBoostMb / 100f).coerceIn(0f, 12f)
-                            )
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -1838,16 +1889,23 @@ fun SettingsScreen(
                                 color = glass.textPrimary
                             )
                             Text(
-                                "${if (localBassDb > 0) "+" else ""}${localBassDb.toInt()} dB",
+                                formatEqDb(localBassDb),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = glass.textSecondary
                             )
                         }
                         Slider(
                             value = localBassDb,
-                            onValueChange = { value -> localBassDb = value },
+                            onValueChange = { value ->
+                                draggingEqSlider = "bass"
+                                localBassDb = value
+                                if (eqLiveThrottle.shouldApply()) {
+                                    onChangeEqBassBoost((value * 100).roundToInt())
+                                }
+                            },
                             onValueChangeFinished = {
-                                onChangeEqBassBoost((localBassDb * 100).toInt())
+                                draggingEqSlider = null
+                                onChangeEqBassBoost((localBassDb * 100).roundToInt())
                             },
                             valueRange = 0f..12f,
                             steps = 11,
@@ -1857,11 +1915,6 @@ fun SettingsScreen(
                             ),
                             modifier = Modifier.testTag("eq_bass_boost")
                         )
-                        var localTrebleDb by remember(settings.eqTrebleBoostMb) {
-                            mutableStateOf(
-                                (settings.eqTrebleBoostMb / 100f).coerceIn(0f, 12f)
-                            )
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -1872,16 +1925,23 @@ fun SettingsScreen(
                                 color = glass.textPrimary
                             )
                             Text(
-                                "${if (localTrebleDb > 0) "+" else ""}${localTrebleDb.toInt()} dB",
+                                formatEqDb(localTrebleDb),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = glass.textSecondary
                             )
                         }
                         Slider(
                             value = localTrebleDb,
-                            onValueChange = { value -> localTrebleDb = value },
+                            onValueChange = { value ->
+                                draggingEqSlider = "treble"
+                                localTrebleDb = value
+                                if (eqLiveThrottle.shouldApply()) {
+                                    onChangeEqTrebleBoost((value * 100).roundToInt())
+                                }
+                            },
                             onValueChangeFinished = {
-                                onChangeEqTrebleBoost((localTrebleDb * 100).toInt())
+                                draggingEqSlider = null
+                                onChangeEqTrebleBoost((localTrebleDb * 100).roundToInt())
                             },
                             valueRange = 0f..12f,
                             steps = 11,
@@ -1891,34 +1951,94 @@ fun SettingsScreen(
                             ),
                             modifier = Modifier.testTag("eq_treble_boost")
                         )
+                        // Penguat suara (preamp/trim) -10..+10 dB, hanya
+                        // berlaku saat EQ menyala. Bawaan +3 dB
+                        // mengompensasi headroom EQ. Berdiri sendiri dari
+                        // preset/band dan Bass/Treble Boost; mesin membatasi
+                        // total stack +9 dB per region agar tidak pecah.
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                com.example.ui.tr("Penguat Suara", "Volume Boost"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = glass.textPrimary
+                            )
+                            Text(
+                                formatEqDb(localPreampDb),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = glass.textSecondary
+                            )
+                        }
+                        Text(
+                            com.example.ui.tr(
+                                "Mengembalikan volume yang hilang saat equalizer menyala. Hanya berlaku saat equalizer aktif; terlalu tinggi bisa membuat suara pecah, jadi dibatasi otomatis bila band/boost sudah tinggi.",
+                                "Restores volume lost while the equalizer is on. Applies only while the equalizer is active; too much can distort, so it is limited automatically when bands/boosts are already high."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                        Slider(
+                            value = localPreampDb,
+                            onValueChange = { value ->
+                                draggingEqSlider = "preamp"
+                                localPreampDb = value
+                                if (eqLiveThrottle.shouldApply()) {
+                                    onChangeEqPreampGain((value * 100).roundToInt())
+                                }
+                            },
+                            onValueChangeFinished = {
+                                draggingEqSlider = null
+                                onChangeEqPreampGain((localPreampDb * 100).roundToInt())
+                            },
+                            valueRange = -10f..10f,
+                            steps = 19,
+                            colors = SliderDefaults.colors(
+                                thumbColor = glass.accentCyan,
+                                activeTrackColor = glass.accentCyan
+                            ),
+                            modifier = Modifier.testTag("eq_preamp_gain")
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
                         val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", com.example.ui.tr("3,6 kHz", "3.6 kHz"), "14 kHz")
                         bandLabels.forEachIndexed { index, label ->
-                            var localDb by remember(index, settings.eqBandLevelsMb.getOrElse(index) { 0 }) {
-                                mutableStateOf(settings.eqBandLevelsMb.getOrElse(index) { 0 } / 100f)
-                            }
-                            val levelDb = localDb
+                            val levelDb = localBandLevelsDb.getOrElse(index) { 0f }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(label, style = MaterialTheme.typography.bodyMedium, color = glass.textPrimary)
                                 Text(
-                                    "${if (levelDb > 0) "+" else ""}${levelDb.toInt()} dB",
+                                    formatEqDb(levelDb),
                                     style = MaterialTheme.typography.bodyMedium, color = glass.textSecondary
                                 )
                             }
                             Slider(
                                 value = levelDb,
-                                onValueChange = { value -> localDb = value },
-                                onValueChangeFinished = {
-                                    val newLevels = settings.eqBandLevelsMb.toMutableList()
-                                    while (newLevels.size < 5) newLevels.add(0)
-                                    newLevels[index] = (localDb * 100).toInt()
-                                    onChangeEqSettings(true, "CUSTOM", newLevels)
+                                onValueChange = { value ->
+                                    draggingEqSlider = "band$index"
+                                    val newLevelsDb = localBandLevelsDb.toMutableList()
+                                    while (newLevelsDb.size < 5) newLevelsDb.add(0f)
+                                    newLevelsDb[index] = value
+                                    localBandLevelsDb = newLevelsDb
+                                    if (eqLiveThrottle.shouldApply()) {
+                                        onChangeEqSettings(
+                                            true, "CUSTOM",
+                                            newLevelsDb.map { (it * 100).roundToInt() }
+                                        )
+                                    }
                                 },
-                                valueRange = -15f..15f,
-                                steps = 29,
+                                onValueChangeFinished = {
+                                    draggingEqSlider = null
+                                    onChangeEqSettings(
+                                        true, "CUSTOM",
+                                        localBandLevelsDb.map { (it * 100).roundToInt() }
+                                    )
+                                },
+                                valueRange = -12f..12f,
+                                steps = 47,
                                 colors = SliderDefaults.colors(
                                     thumbColor = glass.accentCyan,
                                     activeTrackColor = glass.accentCyan
@@ -2617,6 +2737,30 @@ private fun botStatusLabel(status: BotConfigStatus): String = when (status) {
     BotConfigStatus.GAGAL -> com.example.ui.tr("GAGAL", "FAILED")
 }
 
+
+/** Throttle penerapan live slider EQ: maksimal sekali per 50 ms. */
+private class EqLiveThrottle {
+    private var lastApplyMs: Long = 0L
+    fun shouldApply(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastApplyMs < 50L) return false
+        lastApplyMs = now
+        return true
+    }
+}
+
+/** Format dB langkah 0,5: "+1,5 dB" / "-3 dB" / "0 dB". */
+private fun formatEqDb(valueDb: Float): String {
+    val rounded = (valueDb * 2).roundToInt() / 2f
+    val sign = if (rounded > 0f) "+" else ""
+    val text = if (rounded % 1f == 0f) {
+        rounded.toInt().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.1f", rounded).replace('.', ',')
+    }
+    return "$sign$text dB"
+}
+
 private fun eqPresetDisplayName(preset: String): String = when (preset) {
     "FLAT" -> "Flat"
     "BASS" -> "Bass"
@@ -2624,6 +2768,7 @@ private fun eqPresetDisplayName(preset: String): String = when (preset) {
     "VOKAL" -> com.example.ui.tr("Vokal", "Vocal")
     "POP" -> "Pop"
     "ROCK" -> "Rock"
+    "HIPDUT" -> "Hipdut"
     "CUSTOM" -> com.example.ui.tr("Kustom", "Custom")
     else -> preset.lowercase().replaceFirstChar { it.uppercase() }
 }

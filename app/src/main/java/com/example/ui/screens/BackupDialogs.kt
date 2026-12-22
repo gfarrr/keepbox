@@ -418,39 +418,104 @@ fun InAppMediaPreviewDialog(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val playerDensity = LocalDensity.current
     val closeThresholdPx = with(playerDensity) { 140.dp.toPx() }
+    // Satu job drag + satu job settle. Dulu tiap event drag meluncurkan
+    // coroutine snapTo sendiri: snap yang antre bisa jalan SETELAH
+    // settle mulai, membatalkan animateTo-nya (Animatable: snap
+    // membatalkan animasi berjalan) dan offset nyangkut di tengah
+    // tanpa dismiss/pulang (video Far 18-22 dtk). Sekarang amount
+    // diakumulasi dan dikuras satu job; settle membatalkan drag,
+    // drag baru membatalkan settle (interupsi aman, settle ulang
+    // saat jari lepas).
+    var swipeDragJob by remember { mutableStateOf<Job?>(null) }
+    var swipeSettleJob by remember { mutableStateOf<Job?>(null) }
+    var pendingSwipeDragPx by remember { mutableFloatStateOf(0f) }
+    var swipeDismissSent by remember { mutableStateOf(false) }
+    var swipeSettlingClose by remember { mutableStateOf(false) }
+    LaunchedEffect(playerOpen) { if (playerOpen) swipeDismissSent = false }
     fun swipeDragBy(amount: Float) {
-        if (!isAudioOverlay) return
-        playerDragScope.launch {
-            playerHeldOffset.snapTo((playerHeldOffset.value + amount).coerceAtLeast(0f))
+        if (!isAudioOverlay || swipeDismissSent) return
+        swipeSettleJob?.cancel()
+        swipeSettleJob = null
+        swipeSettlingClose = false
+        closingBySwipe = false
+        pendingSwipeDragPx += amount
+        if (swipeDragJob?.isActive == true) return
+        swipeDragJob = playerDragScope.launch {
+            while (pendingSwipeDragPx != 0f) {
+                val amt = pendingSwipeDragPx
+                pendingSwipeDragPx = 0f
+                playerHeldOffset.snapTo(
+                    (playerHeldOffset.value + amt).coerceAtLeast(0f)
+                )
+            }
         }
     }
     fun settleSwipe(velocityPxPerSec: Float = 0f) {
-        if (!isAudioOverlay) return
+        if (!isAudioOverlay || swipeDismissSent) return
+        // Amount drag yang belum sempat dikuras ikut dihitung dan
+        // diterapkan dulu, agar keputusan tutup/pulang memakai
+        // posisi jari terakhir, bukan posisi sebelum antrean snap.
+        val effectiveOffset = (playerHeldOffset.value + pendingSwipeDragPx)
+            .coerceAtLeast(0f)
+        pendingSwipeDragPx = 0f
+        swipeDragJob?.cancel()
+        swipeDragJob = null
+        swipeSettleJob?.cancel()
         val flingClose = velocityPxPerSec > 1_100f &&
-            playerHeldOffset.value > with(playerDensity) { 36.dp.toPx() }
+            effectiveOffset > with(playerDensity) { 36.dp.toPx() }
         val shouldClose = flingClose ||
-            (playerHeldOffset.value > closeThresholdPx && velocityPxPerSec > -900f)
-        playerDragScope.launch {
+            (effectiveOffset > closeThresholdPx && velocityPxPerSec > -900f)
+        // Settle kedua (mis. onPreFling lalu onDragEnd) tidak boleh
+        // membatalkan tutup yang sudah berjalan jadi pulang.
+        if (!shouldClose && swipeSettlingClose &&
+            swipeSettleJob?.isActive == true
+        ) return
+        if (!shouldClose && effectiveOffset <= 0f) return
+        swipeSettlingClose = shouldClose
+        // Ambang spring dalam px: default 0,01px membuat ekor spring
+        // kritis merayap sangat lama sebelum dismiss/pulang terasa
+        // selesai. 1,5px tidak terlihat, settle tuntas ~0,45 dtk.
+        val settleSpring = spring(
+            dampingRatio = 1.0f,
+            stiffness = 195f,
+            visibilityThreshold = 1.5f
+        )
+        swipeSettleJob = playerDragScope.launch {
+            playerHeldOffset.snapTo(effectiveOffset)
             if (shouldClose) {
                 // Jangan tunggu sampai luar layar penuh (mini lalu
                 // muncul telat dan terasa aneh): cukup geser ~62%
                 // dengan kecepatan jari, konten ikut memudar, lalu
                 // dismiss menyerahkan ke fade keluar + mini yang
-                // sama seperti tutup biasa.
-                playerHeldOffset.animateTo(
-                    playerHeightPx * 0.62f,
-                    spring(dampingRatio = 1.0f, stiffness = 195f),
-                    initialVelocity = velocityPxPerSec.coerceAtLeast(0f)
-                )
+                // sama seperti tutup biasa. Timeout jaga-jaga:
+                // settle tidak boleh nyangkut apa pun sebabnya.
+                val target = (playerHeightPx.coerceAtLeast(closeThresholdPx * 2f) * 0.62f)
+                    .coerceAtLeast(effectiveOffset)
+                val finished = kotlinx.coroutines.withTimeoutOrNull(900L) {
+                    playerHeldOffset.animateTo(
+                        target,
+                        settleSpring,
+                        initialVelocity = velocityPxPerSec.coerceAtLeast(0f)
+                    )
+                    true
+                }
+                if (finished == null) playerHeldOffset.snapTo(target)
                 closingBySwipe = true
                 withFrameNanos { }
-                latestOnDismiss()
-            } else if (playerHeldOffset.value > 0f) {
-                playerHeldOffset.animateTo(
-                    0f,
-                    spring(dampingRatio = 1.0f, stiffness = 195f),
-                    initialVelocity = velocityPxPerSec
-                )
+                if (!swipeDismissSent) {
+                    swipeDismissSent = true
+                    latestOnDismiss()
+                }
+            } else {
+                val finished = kotlinx.coroutines.withTimeoutOrNull(900L) {
+                    playerHeldOffset.animateTo(
+                        0f,
+                        settleSpring,
+                        initialVelocity = velocityPxPerSec
+                    )
+                    true
+                }
+                if (finished == null) playerHeldOffset.snapTo(0f)
             }
         }
     }
@@ -495,7 +560,11 @@ fun InAppMediaPreviewDialog(
             val velocityTracker =
                 androidx.compose.ui.input.pointer.util.VelocityTracker()
             detectVerticalDragGestures(
-                onDragStart = { velocityTracker.resetTracking() },
+                onDragStart = {
+                    velocityTracker.resetTracking()
+                    swipeSettleJob?.cancel()
+                    swipeSettleJob = null
+                },
                 onVerticalDrag = { change, dragAmount ->
                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                     if (dragAmount > 0f || playerHeldOffset.value > 0f) {
@@ -2201,31 +2270,89 @@ fun InAppMusicPlayerView(
             tween(durationMillis = 250)
         )
     }
-    var controlsHeightDp by remember { mutableStateOf(220.dp) }
+    var controlsHeightDp by remember { mutableStateOf(260.dp) }
+    // Ruang bawah area konten dikunci ke tinggi kontrol terbesar
+    // yang pernah terukur: pindah Sampul/Lirik/Antrian dan preview
+    // lirik muncul/hilang tidak mengubah ukuran area konten
+    // (dulu padding dianimasikan 280ms = relayout LazyColumn dan
+    // sampul tiap frame, terasa kendat-kendut di Vivo).
+    var controlsReserveDp by remember { mutableStateOf(260.dp) }
     val playerViewDensity = LocalDensity.current
-    val currentLyric = remember(lyricLines, currentPosMs, durationMs) {
-        if (!hasSyncedLyrics) null else {
-            val phase = resolveLyricPlaybackPhase(lyricLines, currentPosMs, durationMs)
-            val idx = phase.activeLineIndex
-            val line = lyricLines.getOrNull(idx)
-            if (line == null || line.text.isBlank() || isInstrumentalCueText(line.text)) {
-                null
-            } else idx to line
-        }
-    }
-    // Jam eksak preview sampul: dibaca di fase draw sapuan, jadi
-    // sapuan karaoke mulus per frame tanpa rekomposisi.
-    val previewExactPosMs = remember(itemId) {
+    // SATU jam eksak untuk preview sampul DAN halaman lirik.
+    // Dulu baris preview dipilih dari ticker posisi 150ms sedangkan
+    // sapuannya membaca jam eksak per frame: baris bisa telat ganti
+    // sampai ~150ms+ setelah sapuan selesai, atau sapuan jalan di
+    // baris yang belum berganti (laporan Far: kadang cepat, kadang
+    // ketinggalan). Sekarang indeks baris diturunkan dari jam eksak
+    // yang sama persis dengan yang dibaca sapuan, jadi ganti baris
+    // dan sapuan selalu sejalan; ticker 150ms hanya untuk seekbar.
+    val lyricExactPosMs = remember(itemId) {
         mutableDoubleStateOf(currentPosMs.toDouble())
     }
-    val previewVisible = !lyricsMode && !showQueue && currentLyric != null
-    LaunchedEffect(itemId, effectiveIsPlaying, previewVisible, isUserSeeking) {
-        if (!previewVisible) return@LaunchedEffect
-        if (isUserSeeking || !effectiveIsPlaying) {
-            previewExactPosMs.doubleValue =
-                (if (isUserSeeking) seekSliderMs.toLong() else currentPosMs).toDouble()
-            return@LaunchedEffect
+    val lyricClockMs = remember(itemId) { mutableLongStateOf(currentPosMs) }
+    val currentLyric by remember(lyricLines, hasSyncedLyrics, durationMs, lyricClockMs) {
+        derivedStateOf {
+            if (!hasSyncedLyrics) null else {
+                val phase = resolveLyricPlaybackPhase(
+                    lyricLines, lyricClockMs.longValue, durationMs
+                )
+                val idx = phase.activeLineIndex
+                val line = lyricLines.getOrNull(idx)
+                if (line == null || line.text.isBlank() ||
+                    isInstrumentalCueText(line.text)
+                ) {
+                    null
+                } else idx to line
+            }
         }
+    }
+    // Jam jalan di sampul + lirik (antrian tidak perlu), mulai
+    // selalu snap ke posisi ExoPlayer/target seek agar balik dari
+    // antrian atau habis seek tidak membawa sisa jam lama.
+    val lyricClockActive = hasSyncedLyrics && !showQueue
+    DisposableEffect(exoPlayer, itemId, lyricClockActive) {
+        if (!lyricClockActive) {
+            onDispose { }
+        } else {
+            val syncListener = object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    lyricExactPosMs.doubleValue = pos.toDouble()
+                    lyricClockMs.longValue = pos
+                }
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (pos > 0L || playing) {
+                        lyricExactPosMs.doubleValue = pos.toDouble()
+                        lyricClockMs.longValue = pos
+                    }
+                }
+            }
+            exoPlayer.addListener(syncListener)
+            onDispose { exoPlayer.removeListener(syncListener) }
+        }
+    }
+    LaunchedEffect(
+        itemId, lyricClockActive, effectiveIsPlaying,
+        isUserSeeking, seekSyncVersion,
+        // Selagi seekbar digeser, jam mengikuti jari seketika.
+        if (isUserSeeking) seekSliderMs else 0f
+    ) {
+        if (!lyricClockActive) return@LaunchedEffect
+        val seekLanding = lastSeekTargetMs >= 0L &&
+            android.os.SystemClock.elapsedRealtime() - lastSeekAtMs < 700L
+        val startMs = when {
+            isUserSeeking -> seekSliderMs.toLong().coerceAtLeast(0L)
+            seekLanding -> lastSeekTargetMs
+            else -> exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+        lyricExactPosMs.doubleValue = startMs.toDouble()
+        lyricClockMs.longValue = startMs
+        if (isUserSeeking || !effectiveIsPlaying) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (isActive) {
             withFrameNanos { frameNanos ->
@@ -2234,13 +2361,19 @@ fun InAppMusicPlayerView(
                     frameNanos - lastFrameNanos
                 } else 0L
                 lastFrameNanos = frameNanos
-                previewExactPosMs.doubleValue = advanceSmoothLyricExactClockMs(
+                val nextExact = advanceSmoothLyricExactClockMs(
                     exoPosMs = exoPos,
-                    prevExactMs = previewExactPosMs.doubleValue,
+                    prevExactMs = lyricExactPosMs.doubleValue,
                     frameDeltaNanos = delta,
-                    playbackSpeed = exoPlayer.playbackParameters.speed.coerceIn(0.25f, 3.0f),
+                    playbackSpeed = exoPlayer.playbackParameters.speed
+                        .coerceIn(0.25f, 3.0f),
                     isExoActivelyPlaying = exoPlayer.isPlaying
                 )
+                lyricExactPosMs.doubleValue = nextExact
+                val roundedMs = nextExact.toLong()
+                if (roundedMs != lyricClockMs.longValue) {
+                    lyricClockMs.longValue = roundedMs
+                }
             }
         }
     }
@@ -2259,10 +2392,12 @@ fun InAppMusicPlayerView(
         Brush.horizontalGradient(listOf(animatedAccent, animatedGlowRight))
     }
 
-    // Transisi Sampul/Lirik/Antrian: halaman masuk fade+naik halus
-    // (satu komposisi, tanpa crossfade dua lapis yang meng-ghost
-    // sampul shared-element), padding bawah dianimasikan agar
-    // area konten tidak lompat ukuran.
+    // Transisi Sampul/Lirik/Antrian: satu komposisi, fade alpha
+    // saja (tanpa scale/geser pada LazyColumn, tanpa crossfade dua
+    // lapis yang meng-ghost sampul shared-element, tanpa animasi
+    // padding yang me-relayout tiap frame). Morfosis sampul
+    // shared-element besar<->header adalah satu-satunya gerakan
+    // posisi, jadi tidak ada dua animasi berebut.
     val playerPageKey = when {
         showQueue -> 2
         lyricsMode -> 1
@@ -2274,14 +2409,10 @@ fun InAppMusicPlayerView(
         if (playerPageKey != lastPlayerPageKey) {
             lastPlayerPageKey = playerPageKey
             pageEnter.snapTo(0f)
-            pageEnter.animateTo(1f, tween(durationMillis = 280))
+            pageEnter.animateTo(1f, tween(durationMillis = 180))
         }
     }
-    val animatedContentBottomPadding by animateDpAsState(
-        targetValue = if (lyricsMode) 0.dp else controlsHeightDp + 8.dp,
-        animationSpec = tween(durationMillis = 280),
-        label = "player_content_bottom_padding"
-    )
+
     val queueListState = rememberLazyListState()
     var queueWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(showQueue, currentIndex, itemId) {
@@ -2306,19 +2437,17 @@ fun InAppMusicPlayerView(
       Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = animatedContentBottomPadding)
+            .padding(bottom = controlsReserveDp + 8.dp)
       ) {
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val v = pageEnter.value
-                    alpha = 0.25f + 0.75f * v
-                    translationY = (1f - v) * 20.dp.toPx()
-                    val s = 0.985f + 0.015f * v
-                    scaleX = s
-                    scaleY = s
+                    // Alpha saja: scale/translation pada daftar
+                    // besar mahal dan bertabrakan dengan morfosis
+                    // sampul shared-element.
+                    alpha = 0.35f + 0.65f * pageEnter.value
                 }
         ) {
             val playerMaxWidth = maxWidth
@@ -2327,16 +2456,40 @@ fun InAppMusicPlayerView(
                 showQueue -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().then(swipeDownModifier),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = tr("Antrian", "Queue") +
-                                    (queuePositionLabel?.let { " • $it" } ?: ""),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = glass.textPrimary
+                            // Sampul shared-element mendarat di
+                            // header Antrian (sama seperti header
+                            // Lirik), bukan ghost terbang ke mini
+                            // yang sedang tersembunyi.
+                            MusicArtworkBox(
+                                coverBitmap = coverBitmap,
+                                displayName = state.item.displayName,
+                                badgeText = descriptor.badgeText,
+                                coverSize = 62.dp,
+                                compact = true,
+                                accentCyan = animatedAccent,
+                                modifier = coverSharedModifier
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("Antrian", "Queue") +
+                                        (queuePositionLabel?.let { " • $it" } ?: ""),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = glass.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glass.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (onStopPlayback != null) {
                                 IconButton(
                                     onClick = onStopPlayback,
@@ -2544,12 +2697,14 @@ fun InAppMusicPlayerView(
                                 fallbackPosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs,
                                 durationMs = durationMs,
                                 seekSyncVersion = seekSyncVersion,
+                                lyricExactPosMs = lyricExactPosMs,
+                                lyricClockMs = lyricClockMs,
                                 onLineClickSeek = { targetMs -> performSeekAndBump(targetMs) },
                                 panelBrush = panelBrush,
                                 panelBorderColor = panelBorderColor,
                                 panelAccentColor = animatedAccent,
                                 nestedScrollConnection = nestedScrollConnection,
-                                bottomContentPadding = controlsHeightDp + 8.dp,
+                                bottomContentPadding = 8.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                             }
@@ -2739,6 +2894,9 @@ fun InAppMusicPlayerView(
                     if (kotlin.math.abs(measured.value - controlsHeightDp.value) > 1f) {
                         controlsHeightDp = measured
                     }
+                    if (measured.value > controlsReserveDp.value) {
+                        controlsReserveDp = measured
+                    }
                 }
                 .graphicsLayer {
                     alpha = controlsAlpha.value
@@ -2774,10 +2932,17 @@ fun InAppMusicPlayerView(
             val effectivePosMs = if (isUserSeeking) seekSliderMs.toLong() else currentPosMs
             val sliderMax = if (durationMs > 0L) durationMs.toFloat() else 0f
 
+            // Slot preview tinggi tetap + fade saja: expand/shrink
+            // mengubah tinggi kontrol dan area sampul tiap baris
+            // muncul/hilang atau pindah halaman (kendat-kendut).
+            Box(
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                contentAlignment = Alignment.Center
+            ) {
             AnimatedVisibility(
                 visible = !lyricsMode && !showQueue && currentLyric != null,
-                enter = fadeIn(tween(220)) + expandVertically(tween(260)),
-                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
             ) {
                 val lyric = currentLyric
                 if (lyric != null) {
@@ -2802,7 +2967,7 @@ fun InAppMusicPlayerView(
                             text = lyricLine.text,
                             line = lyricLine,
                             nextLineTimestampMs = nextTs,
-                            exactPosMsProvider = { previewExactPosMs.doubleValue },
+                            exactPosMsProvider = { lyricExactPosMs.doubleValue },
                             activeColor = animatedAccent,
                             upcomingColor = glass.textPrimary.copy(alpha = 0.38f),
                             textStyle = MaterialTheme.typography.bodyMedium
@@ -2813,15 +2978,15 @@ fun InAppMusicPlayerView(
                         )
                         AnimatedVisibility(
                             visible = previewTranslation != null,
-                            enter = fadeIn(tween(220)) + expandVertically(tween(260)),
-                            exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(140))
                         ) {
                             if (previewTranslation != null) {
                                 SweptTranslationText(
                                     text = previewTranslation,
                                     line = lyricLine,
                                     nextLineTimestampMs = nextTs,
-                                    exactPosMsProvider = { previewExactPosMs.doubleValue },
+                                    exactPosMsProvider = { lyricExactPosMs.doubleValue },
                                     activeColor = animatedAccent.copy(alpha = 0.85f),
                                     upcomingColor = glass.textSecondary.copy(alpha = 0.55f),
                                     textStyle = MaterialTheme.typography.bodySmall,
@@ -2835,6 +3000,7 @@ fun InAppMusicPlayerView(
                 }
             }
 
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3703,6 +3869,10 @@ private fun MusicLyricsPanel(
     fallbackPosMs: Long,
     durationMs: Long = 0L,
     seekSyncVersion: Int,
+    // Jam eksak bersama preview sampul: satu sumber, tidak ada
+    // dua jam yang bisa beda fase saat pindah halaman.
+    lyricExactPosMs: androidx.compose.runtime.MutableDoubleState,
+    lyricClockMs: androidx.compose.runtime.MutableLongState,
     onLineClickSeek: (Long) -> Unit,
     panelBrush: Brush? = null,
     panelBorderColor: Color? = null,
@@ -3753,98 +3923,16 @@ private fun MusicLyricsPanel(
     val isUserDraggingLyrics by lyricsListState.interactionSource.collectIsDraggedAsState()
     var isUserTouchingLyrics by remember(itemId) { mutableStateOf(false) }
     val isUserManuallyControlling = isUserTouchingLyrics || isUserDraggingLyrics
-    val lyricClockMsState = remember(itemId) { mutableLongStateOf(fallbackPosMs) }
-    val lyricClockExactMsState = remember(itemId) { mutableDoubleStateOf(fallbackPosMs.toDouble()) }
-
-    // Dengarkan loncatan posisi / play-pause ExoPlayer langsung tanpa delay polling 200-450ms
-    DisposableEffect(exoPlayer, itemId, hasSyncedLyrics) {
-        if (!hasSyncedLyrics) {
-            onDispose { }
-        } else {
-            val syncListener = object : Player.Listener {
-                override fun onPositionDiscontinuity(
-                    oldPosition: Player.PositionInfo,
-                    newPosition: Player.PositionInfo,
-                    reason: Int
-                ) {
-                    val p = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    lyricClockExactMsState.doubleValue = p.toDouble()
-                    lyricClockMsState.longValue = p
-                }
-
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    val p = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    if (p > 0L || playing) {
-                        lyricClockExactMsState.doubleValue = p.toDouble()
-                        lyricClockMsState.longValue = p
-                    }
-                }
-            }
-            exoPlayer.addListener(syncListener)
-            onDispose {
-                exoPlayer.removeListener(syncListener)
-            }
-        }
-    }
-
-    // Saat dijeda atau user menggeser seekbar, sinkronkan posisi lirik seketika
-    LaunchedEffect(itemId, fallbackPosMs, isUserSeeking, seekSyncVersion, isPlaying) {
-        if (!hasSyncedLyrics) return@LaunchedEffect
-        if (isUserSeeking || !isPlaying) {
-            val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val synced = if (isUserSeeking || fallbackPosMs > 0L || exoPos <= 0L) fallbackPosMs else exoPos
-            lyricClockExactMsState.doubleValue = synced.toDouble()
-            lyricClockMsState.longValue = synced
-        }
-    }
-
-    // Jam vsync sub-milidetik dengan phase-lock halus agar sapuan word-by-word 60/90/120fps tidak tersendat oleh interval tick AudioTrack ExoPlayer
-    LaunchedEffect(itemId, seekSyncVersion, isPlaying, isUserSeeking) {
-        if (!hasSyncedLyrics || isUserSeeking) return@LaunchedEffect
-        val initialExoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val startMs = if (initialExoPos > 0L) initialExoPos else fallbackPosMs
-        lyricClockExactMsState.doubleValue = startMs.toDouble()
-        lyricClockMsState.longValue = startMs
-
-        if (!isPlaying) return@LaunchedEffect
-
-        var lastFrameNanos = 0L
-        while (isActive && isPlaying) {
-            withFrameNanos { frameNanos ->
-                val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val speed = exoPlayer.playbackParameters.speed.coerceIn(0.25f, 3.0f)
-                val actPlaying = exoPlayer.isPlaying
-                val deltaNanos = if (lastFrameNanos > 0L && frameNanos > lastFrameNanos) {
-                    frameNanos - lastFrameNanos
-                } else {
-                    0L
-                }
-                lastFrameNanos = frameNanos
-
-                val nextExact = advanceSmoothLyricExactClockMs(
-                    exoPosMs = exoPos,
-                    prevExactMs = lyricClockExactMsState.doubleValue,
-                    frameDeltaNanos = deltaNanos,
-                    playbackSpeed = speed,
-                    isExoActivelyPlaying = actPlaying
-                )
-                lyricClockExactMsState.doubleValue = nextExact
-                val roundedMs = nextExact.toLong()
-                if (roundedMs != lyricClockMsState.longValue) {
-                    lyricClockMsState.longValue = roundedMs
-                }
-            }
-        }
-    }
-
-    val lyricPhase by remember(lyricLines, hasSyncedLyrics, durationMs) {
+    // Jam eksak milik induk (lyricExactPosMs/lyricClockMs), sama
+    // persis dengan preview sampul; panel hanya membaca.
+    val lyricPhase by remember(lyricLines, hasSyncedLyrics, durationMs, lyricClockMs) {
         derivedStateOf {
             if (!hasSyncedLyrics) {
                 LyricPlaybackPhase(activeLineIndex = -1)
             } else {
                 resolveLyricPlaybackPhase(
                     lyricLines = lyricLines,
-                    posMs = lyricClockMsState.longValue,
+                    posMs = lyricClockMs.longValue,
                     durationMs = durationMs
                 )
             }
@@ -4040,7 +4128,7 @@ private fun MusicLyricsPanel(
                             ElrcKaraokeFlowRow(
                                 line = line,
                                 nextLineTimestampMs = nextLineTimestamp,
-                                exactPosMsProvider = { lyricClockExactMsState.doubleValue },
+                                exactPosMsProvider = { lyricExactPosMs.doubleValue },
                                 activeCyan = lyricCyan,
                                 lyricStyle = activeLyricStyle
                             )
@@ -4061,7 +4149,7 @@ private fun MusicLyricsPanel(
                                     text = translation,
                                     line = line,
                                     nextLineTimestampMs = nextLineTimestamp,
-                                    exactPosMsProvider = { lyricClockExactMsState.doubleValue },
+                                    exactPosMsProvider = { lyricExactPosMs.doubleValue },
                                     activeColor = lyricCyan.copy(alpha = 0.85f),
                                     upcomingColor = glass.textSecondary.copy(alpha = 0.65f),
                                     textStyle = inactiveLyricStyle.copy(fontSize = 14.sp),
