@@ -2547,6 +2547,7 @@ private fun eqPresetDisplayName(preset: String): String = when (preset) {
 }
 
 private fun colorPresetDisplayName(preset: LiquidColorPreset): String = when (preset) {
+    LiquidColorPreset.SENJA_CYAN -> com.example.ui.tr("Senja Cyan", "Cyan Sunset")
     LiquidColorPreset.AURORA -> "Aurora"
     LiquidColorPreset.EMERALD_GOLD -> com.example.ui.tr("Zamrud", "Emerald")
     LiquidColorPreset.ROSE_VIOLET -> "Sakura"
@@ -2556,6 +2557,7 @@ private fun colorPresetDisplayName(preset: LiquidColorPreset): String = when (pr
 }
 
 private fun colorPresetPairLabel(preset: LiquidColorPreset): String = when (preset) {
+    LiquidColorPreset.SENJA_CYAN -> com.example.ui.tr("Cyan • Oranye", "Cyan • Orange")
     LiquidColorPreset.AURORA -> com.example.ui.tr("Ungu • Hijau", "Purple • Green")
     LiquidColorPreset.EMERALD_GOLD -> com.example.ui.tr("Hijau • Emas", "Green • Gold")
     LiquidColorPreset.ROSE_VIOLET -> com.example.ui.tr("Mawar • Ungu", "Rose • Purple")
