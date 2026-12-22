@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.2 (Build 231)
+
+- Geser ke bawah untuk menutup pemutar mengikuti kecepatan jari dan menyatu dengan animasi tutup biasa.
+- Preview lirik di sampul depan kini tersapu karaoke dan menampilkan terjemahan bila aktif.
+- Perpindahan Sampul, Lirik, dan Antrian beranimasi halus.
+- Antrian langsung menampilkan lagu yang diputar dan urutan acak sebenarnya saat shuffle menyala.
+
+
 ### v1.9.0-beta.1 (Build 230)
 
 - **Pemutar musik baru:** tampilan bersih dengan sampul persegi besar, glow kaca mengikuti warna sampul lagu, tombol Lirik dan Antrian, preview lirik satu baris, halaman lirik dan panel antrian.
