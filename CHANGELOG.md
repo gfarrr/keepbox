@@ -1,5 +1,14 @@
 ## Catatan Rilis
 
+### v1.8.1 (Build 221)
+
+- **Hapus File Perangkat Diperbaiki:** Hapus Permanen dan Hapus di HP Saja kini benar-benar menghapus file dari perangkat melalui dialog persetujuan sistem Android, termasuk file dari folder pantauan SAF. Membatalkan dialog membatalkan seluruh penghapusan, dan pesan hasil kini jujur.
+- **Indeks Lengkap:** ekspor indeks JSON kini membawa folder, Love, seluruh pengaturan dan tampilan, serta arsip file terhapus. Opsi menyertakan API key dan token bot tersedia dengan peringatan, keduanya mati secara bawaan dan tidak pernah masuk snapshot otomatis.
+- **Pulihkan Persis:** mode impor baru membuat katalog, folder, Love, dan tampilan perangkat tujuan sama seperti saat indeks dibuat, dengan ringkasan konfirmasi sebelum berjalan. Opsi pertahankan konfigurasi sekarang menjaga pengaturan perangkat tujuan.
+- **File Terhapus Tidak Hidup Lagi:** file yang dihapus permanen dicatat di arsip, sehingga indeks lama tidak bisa memunculkannya kembali. File terhapus bisa dihidupkan kembali dari Pengaturan bila masih tersedia di Telegram.
+- **Pembaruan Langsung di Aplikasi:** popup pembaruan baru dengan unduhan APK langsung di dalam Keepbox, progres garis tipis, bisa dilanjutkan bila terputus, terverifikasi SHA-256, lalu langsung memasang. Ikon kaca di pojok kanan atas Beranda muncul hanya saat pembaruan tersedia atau sedang diunduh.
+
+
 ### v1.8.1-beta.4 (Build 220)
 
 - **Pembaruan Langsung di Aplikasi:** popup pembaruan baru dengan unduhan APK langsung di dalam Keepbox, progres garis tipis, bisa dilanjutkan bila terputus, terverifikasi SHA-256, lalu langsung memasang. Ikon kaca di pojok kanan atas Beranda muncul hanya saat pembaruan tersedia atau sedang diunduh.
