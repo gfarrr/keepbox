@@ -2211,6 +2211,8 @@ fun InAppMusicPlayerView(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+            val playerMaxWidth = maxWidth
+            val playerMaxHeight = maxHeight
             when {
                 showQueue -> {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -2470,7 +2472,7 @@ fun InAppMusicPlayerView(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        val coverSide = minOf(maxWidth, maxHeight * 0.62f)
+                        val coverSide = minOf(playerMaxWidth, playerMaxHeight * 0.62f)
                         Box(
                             modifier = coverSharedModifier
                                 .size(coverSide)
