@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.8.1-beta.4 (Build 220)
+
+- **Pembaruan Langsung di Aplikasi:** popup pembaruan baru dengan unduhan APK langsung di dalam Keepbox, progres garis tipis, bisa dilanjutkan bila terputus, terverifikasi SHA-256, lalu langsung memasang. Ikon kaca di pojok kanan atas Beranda muncul hanya saat pembaruan tersedia atau sedang diunduh.
+- Daftar File Terhapus kini menampilkan 20 teratas dengan tombol Lihat Semua agar halaman tetap ringan.
+
+
 ### v1.8.1-beta.3 (Build 219)
 
 - **Indeks Lengkap:** ekspor indeks JSON kini membawa folder, Love, seluruh pengaturan dan tampilan, serta arsip file terhapus. Opsi menyertakan API key dan token bot tersedia dengan peringatan, keduanya mati secara bawaan dan tidak pernah masuk snapshot otomatis.
