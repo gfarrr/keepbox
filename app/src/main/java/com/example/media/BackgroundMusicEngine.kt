@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -283,8 +284,8 @@ class BackgroundMusicEngine(
     fun getExistingExoPlayer(): ExoPlayer? = sharedExoPlayer
 
     // Equalizer musik: setelan hanya dari Pengaturan, diterapkan ke sesi audio player.
-    // Level disimpan dalam milliBel (100 mB = 1 dB), rentang UI/prefs ±1500 mB
-    // (±15 dB) agar seluruh rentang band perangkat terpakai; perangkat yang
+    // Level disimpan dalam milliBel (100 mB = 1 dB), rentang UI/prefs ±1200 mB
+    // (±12 dB, langkah 0,5 dB); nilai lama di luar itu di-clamp. Perangkat yang
     // rentangnya lebih sempit tetap aman karena level di-coerce ke bandLevelRange.
     @Volatile private var eqEnabled: Boolean = false
     @Volatile private var eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0)
@@ -292,21 +293,27 @@ class BackgroundMusicEngine(
     // hanya digabung saat menghitung level efektif di mesin ini.
     @Volatile private var eqBassBoostMb: Int = 0
     @Volatile private var eqTrebleBoostMb: Int = 0
+    // Penguat suara (preamp) -1000..+1000 mB, hanya berlaku saat EQ
+    // menyala. Berdiri sendiri dari band dan Bass/Treble Boost.
+    @Volatile private var eqPreampGainMb: Int = 300
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var equalizerSessionId: Int = 0
 
     fun applyEqualizerSettings(
         enabled: Boolean,
         bandLevelsMb: List<Int>,
         bassBoostMb: Int,
-        trebleBoostMb: Int
+        trebleBoostMb: Int,
+        preampGainMb: Int = 300
     ) {
         eqEnabled = enabled
         eqBandLevelsMb = (bandLevelsMb + List(5) { 0 }).take(5)
-            .map { it.coerceIn(-1500, 1500) }
+            .map { it.coerceIn(-1200, 1200) }
         eqBassBoostMb = bassBoostMb.coerceIn(0, 1200)
         eqTrebleBoostMb = trebleBoostMb.coerceIn(0, 1200)
+        eqPreampGainMb = preampGainMb.coerceIn(-1000, 1000)
         sharedExoPlayer?.let { attachEqualizer(it) }
     }
 
@@ -319,24 +326,43 @@ class BackgroundMusicEngine(
      * (+ lapisan Bass Boost hanya sebagai fallback bila efek BassBoost
      * perangkat tidak tersedia/tidak mendukung strength). Level tersimpan
      * dan tampilan slider tidak berubah.
+     *
+     * Total stack (band + boost) dibatasi +9 dB per region/titik band:
+     * menumpuk band +12 dB dengan boost +12 dB tidak lagi menghasilkan
+     * +24 dB yang kasar/pecah, melainkan berhenti di +9 dB. Batas bawah
+     * tidak diubah (cut tetap bebas sampai -12 dB).
      */
     private fun effectiveBandLevelsMb(includeBassFallback: Boolean): List<Double> =
         eqBandLevelsMb.mapIndexed { index, levelMb ->
-            levelMb +
+            (levelMb +
                 trebleBoostWeights[index] * eqTrebleBoostMb +
-                if (includeBassFallback) bassBoostWeights[index] * eqBassBoostMb else 0.0
+                if (includeBassFallback) bassBoostWeights[index] * effectiveBassBoostMb() else 0.0)
+                .coerceAtMost(900.0)
         }
 
     /**
+     * Kontribusi Bass Boost yang benar-benar boleh ditumpuk di region
+     * rendah: band 60 Hz yang sudah tinggi menyisakan ruang lebih sedikit
+     * agar total stack region rendah tetap ≤ +9 dB, baik Bass Boost
+     * diterapkan lewat efek BassBoost perangkat maupun fallback band.
+     * Setelan slider Bass Boost sendiri tidak diubah.
+     */
+    private fun effectiveBassBoostMb(): Int {
+        val roomMb = (900 - (eqBandLevelsMb.getOrElse(0) { 0 })).coerceIn(0, 1200)
+        return minOf(eqBassBoostMb, roomMb)
+    }
+
+    /**
      * Kekuatan BassBoost (0..1000) HANYA dari setelan Bass Boost tersendiri
-     * (0..1200 mB), tidak lagi dari band rendah: preset/slider band tidak
-     * mengubahnya, dan menggeser Bass Boost tidak mengubah band. Plafon 850
+     * (0..1200 mB, dibatasi ruang stack region rendah +9 dB), tidak lagi
+     * dari band rendah: preset/slider band tidak mengubah setelannya, dan
+     * menggeser Bass Boost tidak mengubah band. Plafon 850
      * (bukan 1000) agar ujung atasnya tidak terlalu kasar. Virtualizer
      * sengaja tidak dipakai: hasilnya sangat tergantung speaker/headphone
      * dan mudah membuat vokal terdengar kosong di speaker ponsel.
      */
     private fun bassBoostStrength(): Short =
-        (eqBassBoostMb * 850 / 1200).toShort()
+        (effectiveBassBoostMb() * 850 / 1200).toShort()
 
     /**
      * Headroom lembut anti-distorsi: boost besar diturunkan sebagian lewat
@@ -344,35 +370,70 @@ class BackgroundMusicEngine(
      * keras/berkarakter, bukan sekadar lebih pelan). Dihitung dari level
      * efektif tertinggi termasuk kontribusi Bass/Treble Boost (kontribusi
      * bass dihitung dengan bobot fallback sebagai perkiraan konservatif,
-     * baik efek BassBoost perangkat dipakai maupun tidak). Efektif
-     * ≤ +6 dB (semua preset bawaan) tanpa penurunan; maksimum -3 dB.
+     * baik efek BassBoost perangkat dipakai maupun tidak). Rumus bumbu
+     * BitChord: puncak efektif ≤ +3 dB tanpa penurunan; di atas itu
+     * headroom = setengah kelebihannya (puncak +6 dB → -1,5 dB, puncak
+     * stack maksimum +9 dB → -3 dB). Penguat suara pengguna (bawaan
+     * +3 dB) mengompensasi penurunan ini sebagai trim terpisah.
      * Equalizer mati = volume kembali 1f persis seperti semula.
      */
     private fun eqHeadroomVolume(): Float {
         if (!eqEnabled) return 1f
         val maxBoostDb = (effectiveBandLevelsMb(includeBassFallback = true)
             .maxOrNull() ?: 0.0).coerceAtLeast(0.0).toFloat() / 100f
-        val headroomDb = ((maxBoostDb - 6f).coerceAtLeast(0f) * 0.3f).coerceAtMost(3f)
+        val headroomDb = ((maxBoostDb - 3f).coerceAtLeast(0f) * 0.5f).coerceAtMost(3f)
         return Math.pow(10.0, -headroomDb / 20.0).toFloat()
+    }
+
+    /**
+     * Gain preamp efektif (mB) yang benar-benar diterapkan. EQ mati = 0.
+     * Gain negatif selalu aman dan diterapkan penuh. Gain positif dibatasi
+     * otomatis agar puncak perkiraan (level band efektif tertinggi
+     * termasuk kontribusi Bass/Treble Boost + preamp) tidak melewati
+     * +9 dB, sehingga slider +10 dB tidak membuat suara pecah saat band/
+     * boost sudah dinaikkan tinggi. Bawaan +3 dB tetap terasa penuh pada
+     * preset bawaan (puncak ≤ +6 dB, termasuk Hipdut).
+     */
+    private fun effectivePreampGainMb(): Int {
+        if (!eqEnabled) return 0
+        val requestedMb = eqPreampGainMb.coerceIn(-1000, 1000)
+        if (requestedMb <= 0) return requestedMb
+        val maxBandDb = (effectiveBandLevelsMb(includeBassFallback = true)
+            .maxOrNull() ?: 0.0).toFloat() / 100f
+        val safeCapDb = (9f - maxBandDb).coerceIn(0f, 10f)
+        return minOf(requestedMb, (safeCapDb * 100f).toInt())
     }
 
     private fun attachEqualizer(player: ExoPlayer) {
         runCatching {
             // Headroom/restore volume berlaku walau sesi audio belum terbentuk.
-            player.volume = eqHeadroomVolume()
+            // Gain preamp negatif diterapkan lewat volume player (pasti
+            // didukung semua perangkat); gain positif lewat LoudnessEnhancer
+            // di bawah karena volume player tidak bisa melewati 1f.
+            val preampMb = effectivePreampGainMb()
+            player.volume = eqHeadroomVolume() * if (preampMb < 0) {
+                Math.pow(10.0, preampMb / 2000.0).toFloat()
+            } else {
+                1f
+            }
             val sessionId = player.audioSessionId
             if (sessionId == 0) return
             if (equalizer == null || equalizerSessionId != sessionId) {
                 runCatching { equalizer?.release() }
                 runCatching { bassBoost?.release() }
+                runCatching { loudnessEnhancer?.release() }
                 equalizer = null
                 bassBoost = null
+                loudnessEnhancer = null
                 // Prioritas 0 = tertinggi: efek ini yang menang bila ada
                 // aplikasi/efek lain yang berebut sesi audio yang sama.
                 equalizer = Equalizer(0, sessionId)
                 // BassBoost opsional per perangkat: kegagalannya tidak boleh
                 // menggagalkan equalizer utama.
                 bassBoost = runCatching { BassBoost(0, sessionId) }.getOrNull()
+                // Preamp opsional per perangkat: kegagalannya tidak boleh
+                // menggagalkan equalizer utama.
+                loudnessEnhancer = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
                 equalizerSessionId = sessionId
             }
             val eq = equalizer ?: return
@@ -421,6 +482,14 @@ class BackgroundMusicEngine(
                 } else {
                     bass.enabled = false
                 }
+            }
+            // Preamp hanya saat EQ menyala; EQ mati gain kembali 0 dan
+            // efek dimatikan, volume player dipulihkan eqHeadroomVolume().
+            runCatching {
+                val enhancer = loudnessEnhancer ?: return@runCatching
+                val gainMb = effectivePreampGainMb().coerceAtLeast(0)
+                enhancer.setTargetGain(gainMb)
+                enhancer.enabled = eqEnabled && gainMb > 0
             }
         }
     }
