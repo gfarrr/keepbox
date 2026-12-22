@@ -291,8 +291,13 @@ fun Modifier.frostedGlassSurface(
                 startX = sweepStart,
                 endX = sweepStart + sweepWidth
             )
-            drawOutline(
-                outline = outline,
+            val rimPath = when (outline) {
+                is androidx.compose.ui.graphics.Outline.Rectangle -> androidx.compose.ui.graphics.Path().apply { addRect(outline.rect) }
+                is androidx.compose.ui.graphics.Outline.Rounded -> androidx.compose.ui.graphics.Path().apply { addRoundRect(outline.roundRect) }
+                is androidx.compose.ui.graphics.Outline.Generic -> outline.path
+            }
+            drawPath(
+                path = rimPath,
                 brush = rimBrush,
                 alpha = shimmerStrength * envelope,
                 style = Stroke(width = strokeWidth)
