@@ -24,6 +24,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import com.example.data.db.BackupCategory
 import com.example.data.db.BackupDao
+import com.example.data.db.toDeletedTombstone
 import com.example.data.db.BackupItemEntity
 import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionBackupBadgeState
@@ -7374,6 +7375,23 @@ class BackupAndRestoreOrchestrator(
                         clearActiveTransfer(itemToDelete.id)
                     }
 
+                    // Arsip tombstone: penghapusan permanen dicatat agar
+                    // JSON indeks lama tidak menghidupkan file ini lagi.
+                    runCatching {
+                        // Arsip menyimpan bagian Telegram agar file bisa
+                        // dihidupkan lagi (Hidupkan File Lama) selama
+                        // file_id masih terjangkau, walau pesannya dihapus.
+                        val partsByItem = allParts.groupBy { it.itemId }
+                        val tombstones = (matchingDbItems.values + effectiveItem)
+                            .mapNotNull { item ->
+                                item.toDeletedTombstone(partsByItem[item.id].orEmpty())
+                            }
+                            .groupBy { it.tombstoneKey }
+                            .values
+                            .map { group -> group.maxByOrNull { it.partsJson.length }!! }
+                        if (tombstones.isNotEmpty()) dao.upsertDeletedTombstones(tombstones)
+                    }
+
                     if (dbIdsToDelete.isNotEmpty()) {
                         dbIdsToDelete.chunked(200).forEach { chunk ->
                             dao.deletePartsForItemIds(chunk)
@@ -7674,6 +7692,18 @@ class BackupAndRestoreOrchestrator(
 
                     // Hapus entitas Room DB TERLEBIH DAHULU sebelum pembersihan jaringan Telegram
                     // agar daftar Koleksi langsung bersih tanpa jeda/terangkut lama.
+                    runCatching {
+                        val partsByItem = allParts.groupBy { it.itemId }
+                        val tombstones = (matchingDbItems.values + keptTargets)
+                            .mapNotNull { item ->
+                                item.toDeletedTombstone(partsByItem[item.id].orEmpty())
+                            }
+                            .groupBy { it.tombstoneKey }
+                            .values
+                            .map { group -> group.maxByOrNull { it.partsJson.length }!! }
+                        if (tombstones.isNotEmpty()) dao.upsertDeletedTombstones(tombstones)
+                    }
+
                     if (dbIdsToDelete.isNotEmpty()) {
                         dbIdsToDelete.chunked(200).forEach { chunk ->
                             dao.deletePartsForItemIds(chunk)
