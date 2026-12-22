@@ -518,7 +518,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     // Mode lirik dan status terjemahan diingat selama sesi musik yang
     // sama: tutup-buka player penuh dan ganti lagu tidak meresetnya.
     // Direset saat sesi dihentikan / sesi baru dimulai dari kosong.
-    private val _musicShowLyrics = MutableStateFlow(true)
+    private val _musicShowLyrics = MutableStateFlow(false)
     val musicShowLyrics: StateFlow<Boolean> = _musicShowLyrics.asStateFlow()
     private val _musicShowTranslation = MutableStateFlow(false)
     val musicShowTranslation: StateFlow<Boolean> = _musicShowTranslation.asStateFlow()
@@ -532,7 +532,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun resetMusicLyricsUiState() {
-        _musicShowLyrics.value = true
+        _musicShowLyrics.value = false
         _musicShowTranslation.value = false
     }
 
@@ -2774,6 +2774,14 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun toggleMusicAutoAdvance() {
         if (locator.isMusicEngineInitialized) {
             locator.musicEngine.toggleAutoAdvance()
+        }
+    }
+
+    fun playMusicQueueItem(item: com.example.data.db.BackupItemEntity) {
+        if (_pendingMusicSeed.value != null) return
+        if (locator.isMusicEngineInitialized) {
+            val queue = locator.musicEngine.musicState.value.queue
+            locator.musicEngine.playTrack(item = item, queue = queue.ifEmpty { listOf(item) })
         }
     }
 
