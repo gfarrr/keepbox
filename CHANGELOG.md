@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.9 (Build 241)
+
+- Perpindahan Sampul, Lirik, dan Antrian kembali ke fondasi beta.5 yang terbukti stabil: satu halaman, fade sederhana, sampul besar di Sampul dan thumbnail di header Lirik/Antrian. Memperbaiki isi halaman yang hilang pada beta.8.
+- Geser tutup, thumbnail sampul Antrian, dan panel Lirik/Antrian yang mengisi penuh tetap dipertahankan.
+
 ### v1.9.0-beta.8 (Build 240)
 
 - Memperbaiki halaman Lirik dan Antrian yang tidak bisa dibuka pada beta.7.
