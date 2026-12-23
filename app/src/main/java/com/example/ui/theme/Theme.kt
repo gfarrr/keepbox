@@ -612,23 +612,30 @@ fun TelegramAutoBackupTheme(
     // cahaya berjalan pelan menyusuri tepi kaca ~7 detik (lebih hidup
     // saat backup jalan), tanpa rotasi cepat. Tema lain / mode
     // low-end: kekuatan 0, tidak ada draw ekstra.
-    val shimmerTransition = rememberInfiniteTransition(label = "edgeShimmer")
-    val shimmerPhase = shimmerTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (backupActive) 4500 else 7000,
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "edgeShimmerPhase"
-    )
     val shimmerStrength = when {
         !glassColors.edgeShimmer || isLowEndDevice -> 0f
         backupActive -> 1.0f
         else -> 0.85f
+    }
+    // Transisi tak hingga hanya dibuat saat shimmer benar-benar jalan;
+    // kekuatan 0 (tema lain / low-end / Mode Performa) tidak membuang
+    // frame GPU untuk animasi yang tidak terlihat.
+    val shimmerPhase: State<Float> = if (shimmerStrength > 0f) {
+        val shimmerTransition = rememberInfiniteTransition(label = "edgeShimmer")
+        shimmerTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (backupActive) 4500 else 7000,
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "edgeShimmerPhase"
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
     }
 
     CompositionLocalProvider(
