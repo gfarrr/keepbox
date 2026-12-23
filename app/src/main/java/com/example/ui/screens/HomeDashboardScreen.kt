@@ -49,6 +49,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ import com.example.ui.components.frostedGlassSurface
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.theme.LocalLowEndRenderMode
 import com.example.ui.tr
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -480,8 +482,10 @@ private fun SiagaOrb(
     queuedCount: Int
 ) {
     val glass = LocalLiquidGlassColors.current
-    val transition = rememberInfiniteTransition(label = "siagaOrb")
-    val spin = transition.animateFloat(
+    // Mode Performa / low-end: orb diam, tanpa animasi tak hingga.
+    val performanceMode = LocalLowEndRenderMode.current
+    val transition = if (performanceMode) null else rememberInfiniteTransition(label = "siagaOrb")
+    val spin = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -489,8 +493,8 @@ private fun SiagaOrb(
             repeatMode = RepeatMode.Restart
         ),
         label = "orbSpin"
-    )
-    val breathe = transition.animateFloat(
+    ) ?: remember { mutableFloatStateOf(0f) }
+    val breathe = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -498,8 +502,8 @@ private fun SiagaOrb(
             repeatMode = RepeatMode.Reverse
         ),
         label = "orbBreathe"
-    )
-    val particlePhase = transition.animateFloat(
+    ) ?: remember { mutableFloatStateOf(0.5f) }
+    val particlePhase = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -507,7 +511,7 @@ private fun SiagaOrb(
             repeatMode = RepeatMode.Restart
         ),
         label = "orbParticles"
-    )
+    ) ?: remember { mutableFloatStateOf(0f) }
     val accent = glass.accentCyan
     val violet = glass.accentViolet
     val auraAlpha = when {
