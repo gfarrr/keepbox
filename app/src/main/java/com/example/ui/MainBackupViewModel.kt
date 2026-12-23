@@ -4180,6 +4180,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setPerformanceModeEnabled(enabled: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setPerformanceModeEnabled(enabled)
+        }
+    }
+
     fun clearPreviewCacheManual() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val (deletedCount, freedBytes) = locator.orchestrator.clearPreviewCacheNow(isAutoTriggered = false)
