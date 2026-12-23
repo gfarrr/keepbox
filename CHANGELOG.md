@@ -1,5 +1,16 @@
 ## Catatan Rilis
 
+### v1.9.0 (Build 249)
+
+- **Pemutar musik baru:** tampilan bersih yang menonjolkan sampul persegi 1:1 tanpa distorsi, dengan rim dan glow Liquid Glass yang mengikuti warna sampul lagu. Judul, artis, format file, bar progres gradien, dan kontrol putar tersusun rapi; lirik tidak ditampilkan secara bawaan.
+- **Preview lirik sinkron:** satu baris lirik di halaman Sampul tersapu per kata dengan timing yang sama persis seperti halaman lirik, termasuk terjemahan bila aktif. Ketuk preview untuk membuka lirik penuh.
+- **Halaman lirik:** baris aktif terang dengan sapuan karaoke, terjemahan di bawah baris, ketuk baris untuk melompat ke posisi tersebut, dan gulir otomatis mengikuti lagu. Kontrol menyembunyi otomatis saat lagu diputar dan muncul kembali dengan ketukan tanpa membuat lirik melompat. Tombol Lirik selalu bisa dibuka; lagu tanpa lirik menampilkan penjelasan yang jelas.
+- **Antrian sebenarnya:** panel Antrian menampilkan urutan putar yang sebenarnya, termasuk urutan acak saat shuffle menyala, mengikuti lagu yang sedang diputar, dan menampilkan thumbnail sampul tiap lagu. Lagu tanpa sampul memakai ikon musik.
+- **Gerakan sampul mulus:** sampul berpindah antara Sampul, Lirik, dan Antrian sebagai satu elemen yang meluncur kontinu mengecil dan membesar ke header, dengan ukuran yang pas dan isi halaman muncul setelah sampul hampir mendarat.
+- **Geser tutup:** geser ke bawah untuk menutup pemutar mengikuti jari dalam satu gerakan kontinu, menyatu dengan animasi tutup biasa dan mini player. Sentuhan tak terlihat setelah pemutar ditutup tidak lagi menggeser posisi lagu.
+- **Equalizer lebih hidup:** slider EQ berubah langsung saat digeser, rentang ±12 dB dengan langkah 0,5 dB, preset lebih lembut termasuk Hipdut, serta Penguat Suara −10 sampai +10 dB di Pengaturan → Equalizer Musik.
+- **Mode Performa:** pilihan baru di Pengaturan → Tampilan Liquid Glass, mati secara bawaan. Saat aktif, efek kaca, shimmer Senja Cyan, dan animasi orb Beranda diringankan serta thumbnail diperkecil agar lebih enteng di perangkat lemah. Saat mati, tampilan penuh seperti sebelumnya. Hanya visual; backup dan data tidak berubah.
+
 ### v1.9.0-beta.16 (Build 248)
 
 - Memperbaiki ukuran sampul pemutar musik yang membesar kelewat besar lalu menyusut mendadak saat kembali ke Sampul: ukuran tujuan kini dihitung dari area yang stabil di semua halaman, dengan penyesuaian halus bila target terkoreksi di tengah gerakan. Isi dan judul halaman kini muncul setelah sampul hampir mendarat, sehingga tidak tertutup atau dobel. Kontrol, geser tutup, Mode Performa, dan perbaikan sentuhan beta.14 tidak berubah.
