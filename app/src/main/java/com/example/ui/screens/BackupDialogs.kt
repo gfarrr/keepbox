@@ -16,6 +16,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector4D
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -264,6 +265,11 @@ private val rectConverter: TwoWayConverter<Rect, AnimationVector4D> =
             Rect(vector.v1, vector.v2, vector.v3, vector.v4)
         }
     )
+
+// Kurva meluncur cepat lalu mendarat lembut (referensi Far,
+// rasa Apple Music): dipakai bersama oleh morfosis sampul DAN
+// fade halaman agar keduanya mulai dan selesai di saat yang sama.
+private val PlayerSmoothEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 fun formatMediaDurationMinutes(positionMs: Long, durationMs: Long): String {
     return tr("${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} menit", "${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} min")
@@ -2431,24 +2437,34 @@ fun InAppMusicPlayerView(
         Brush.horizontalGradient(listOf(animatedAccent, animatedGlowRight))
     }
 
-    // Transisi Sampul/Lirik/Antrian: satu komposisi, fade alpha
-    // saja (tanpa scale/geser pada LazyColumn, tanpa crossfade dua
-    // lapis yang meng-ghost sampul shared-element, tanpa animasi
-    // padding yang me-relayout tiap frame). Morfosis sampul
-    // shared-element besar<->header adalah satu-satunya gerakan
-    // posisi, jadi tidak ada dua animasi berebut.
+    // Transisi Sampul/Lirik/Antrian: SATU gerakan sinkron.
+    // Beta.6 rusak karena halaman berganti seketika (fade mulai
+    // dari alpha 0,45 di effect setelah frame pertama) sedangkan
+    // target sampul baru diketahui setelah layout placeholder
+    // lalu spring lambat menyusul: halaman selalu muncul sebelum
+    // sampul pindah, sampul tertinggal melayang dan judul dobel.
+    // Sekarang halaman baru TIDAK digambar (alpha 0, sinkron saat
+    // komposisi) sampai placeholder halaman itu terukur; saat itu
+    // fade halaman dan morfosis sampul dimulai dari effect yang
+    // sama, durasi dan kurva yang sama, selesai bersamaan.
     val playerPageKey = when {
         showQueue -> 2
         lyricsMode -> 1
         else -> 0
     }
     val pageEnter = remember { Animatable(1f) }
-    var lastPlayerPageKey by remember { mutableIntStateOf(playerPageKey) }
-    LaunchedEffect(playerPageKey) {
-        if (playerPageKey != lastPlayerPageKey) {
-            lastPlayerPageKey = playerPageKey
-            pageEnter.snapTo(0f)
-            pageEnter.animateTo(1f, tween(durationMillis = 260))
+    var pageTransitionStartedForKey by remember {
+        mutableIntStateOf(playerPageKey)
+    }
+    // Alpha halaman: selama transisi halaman ini belum dimulai,
+    // halaman baru tidak terlihat sama sekali. Dibaca di fase
+    // draw (graphicsLayer) agar fade tidak me-recompose pemutar
+    // tiap frame di Vivo.
+    val pageContentAlpha: () -> Float = {
+        if (playerPageKey != pageTransitionStartedForKey) {
+            0f
+        } else {
+            pageEnter.value
         }
     }
 
@@ -2476,7 +2492,19 @@ fun InAppMusicPlayerView(
       Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = controlsReserveDp + 8.dp)
+            // Sampul: ruang bawah dikunci setinggi kontrol agar
+            // sampul+judul tidak tertutup kontrol. Lirik/Antrian:
+            // panel mengisi penuh sampai bawah dan kontrol melayang
+            // di atasnya (isi panel diberi padding bawah setinggi
+            // kontrol), jadi saat kontrol auto-hide tidak ada
+            // lubang kosong dan panel tidak lompat.
+            .padding(
+                bottom = if (lyricsMode || showQueue) {
+                    8.dp
+                } else {
+                    controlsReserveDp + 8.dp
+                }
+            )
       ) {
         // Morfosis sampul Sampul<->header Lirik/Antrian (beta.6,
         // referensi video editan Far): SATU elemen sampul yang
@@ -2495,31 +2523,62 @@ fun InAppMusicPlayerView(
         // di callback bisa memakai asal lama (nol) di frame
         // pertama dan sampul mendarat di tempat salah.
         var pageAreaOrigin by remember { mutableStateOf<Offset?>(null) }
+        // Info placeholder ditandai kunci halamannya: transisi
+        // hanya dimulai dari pengukuran placeholder halaman yang
+        // sedang aktif, bukan sisa halaman sebelumnya. Penanda ini
+        // juga membuat Lirik<->Antrian (kotak header sama persis)
+        // tetap terdeteksi sebagai perpindahan halaman.
         var coverPlaceholderInfo by remember {
-            mutableStateOf<Pair<Offset, Size>?>(null)
+            mutableStateOf<Triple<Int, Offset, Size>?>(null)
         }
-        LaunchedEffect(coverPlaceholderInfo, pageAreaOrigin) {
+        LaunchedEffect(coverPlaceholderInfo, pageAreaOrigin, playerPageKey) {
             val info = coverPlaceholderInfo ?: return@LaunchedEffect
+            if (info.first != playerPageKey) return@LaunchedEffect
             val origin = pageAreaOrigin ?: return@LaunchedEffect
-            val target = Rect(info.first - origin, info.second)
+            val target = Rect(info.second - origin, info.third)
             if (target.width <= 0f || target.height <= 0f) return@LaunchedEffect
+            val transitionSpec = tween<Rect>(
+                durationMillis = 380,
+                easing = PlayerSmoothEase
+            )
             if (!coverRectPlaced) {
                 coverRectPlaced = true
+                pageTransitionStartedForKey = playerPageKey
                 coverRectAnim.snapTo(target)
+            } else if (playerPageKey != pageTransitionStartedForKey) {
+                // Perpindahan halaman: fade halaman dan morfosis
+                // sampul dimulai bersama dari sini, durasi+kurva
+                // sama, selesai bersamaan. Sebelum titik ini
+                // halaman baru alpha 0, jadi tidak pernah muncul
+                // mendahului sampul.
+                // Snap dulu baru gerbang dibuka, agar tidak ada
+                // satu frame halaman tampil penuh sebelum fade.
+                pageEnter.snapTo(0f)
+                pageTransitionStartedForKey = playerPageKey
+                launch {
+                    pageEnter.animateTo(
+                        1f,
+                        tween(durationMillis = 380, easing = PlayerSmoothEase)
+                    )
+                }
+                coverRectAnim.animateTo(target, transitionSpec)
             } else if (target != coverRectAnim.targetValue) {
-                coverRectAnim.animateTo(
-                    target,
-                    spring(dampingRatio = 1.0f, stiffness = 195f)
-                )
+                // Bukan perpindahan halaman (mis. ruang kontrol
+                // berubah ukuran): sampul menyesuaikan saja.
+                coverRectAnim.animateTo(target, transitionSpec)
             }
         }
+        val placeholderPageKey = playerPageKey
         val coverPlaceholderModifier = Modifier.onGloballyPositioned { coords ->
             val rootPos = coords.positionInRoot()
-            coverPlaceholderInfo = Offset(
-                kotlin.math.round(rootPos.x),
-                kotlin.math.round(rootPos.y)
-            ) to
+            coverPlaceholderInfo = Triple(
+                placeholderPageKey,
+                Offset(
+                    kotlin.math.round(rootPos.x),
+                    kotlin.math.round(rootPos.y)
+                ),
                 Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+            )
         }
         BoxWithConstraints(
             modifier = Modifier
@@ -2535,13 +2594,23 @@ fun InAppMusicPlayerView(
         ) {
             val playerMaxWidth = maxWidth
             val playerMaxHeight = maxHeight
+            // Tinggi area sampul besar selalu dihitung seperti mode
+            // Sampul (di atas kontrol), walau panel Lirik/Antrian
+            // kini mengisi penuh: ukuran sampul besar tidak berubah
+            // hanya karena halaman berganti.
+            val coverAreaHeight = if (lyricsMode || showQueue) {
+                (playerMaxHeight - controlsReserveDp).coerceAtLeast(0.dp)
+            } else {
+                playerMaxHeight
+            }
             // Konten halaman saja yang memudar; sampul morfosis di
-            // lapisan atas tidak ikut alpha ini.
+            // lapisan atas tidak ikut alpha ini. Alpha 0 sampai
+            // transisi halaman ini dimulai bersama morfosis.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = 0.45f + 0.55f * pageEnter.value
+                        alpha = pageContentAlpha()
                     }
             ) {
             when {
@@ -2605,6 +2674,12 @@ fun InAppMusicPlayerView(
                                 .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
                                 .padding(8.dp)
                                 .testTag("music_queue_panel"),
+                            // Panel penuh sampai bawah; baris terakhir
+                            // bisa digeser naik melewati kontrol yang
+                            // melayang di atas panel.
+                            contentPadding = PaddingValues(
+                                bottom = controlsHeightDp + 16.dp
+                            ),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             itemsIndexed(queue, key = { _, q -> q.id }) { index, qItem ->
@@ -2795,7 +2870,11 @@ fun InAppMusicPlayerView(
                                 panelBorderColor = panelBorderColor,
                                 panelAccentColor = animatedAccent,
                                 nestedScrollConnection = nestedScrollConnection,
-                                bottomContentPadding = 8.dp,
+                                // Panel penuh sampai bawah; baris
+                                // terakhir bisa digeser naik melewati
+                                // kontrol melayang, dan saat kontrol
+                                // auto-hide tidak ada lubang kosong.
+                                bottomContentPadding = controlsHeightDp + 16.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                             }
@@ -2881,7 +2960,7 @@ fun InAppMusicPlayerView(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        val coverSide = minOf(playerMaxWidth, playerMaxHeight * 0.62f)
+                        val coverSide = minOf(playerMaxWidth, coverAreaHeight * 0.62f)
                         // Placeholder kosong seukuran sampul besar;
                         // sampul asli digambar lapisan morfosis.
                         Box(
@@ -2954,9 +3033,9 @@ fun InAppMusicPlayerView(
                     if (showQueue || lyricsMode) {
                         Rect(6.dp.toPx(), 0f, 68.dp.toPx(), 62.dp.toPx())
                     } else {
-                        val side = minOf(playerMaxWidth, playerMaxHeight * 0.62f)
+                        val side = minOf(playerMaxWidth, coverAreaHeight * 0.62f)
                         val x = ((playerMaxWidth - side) / 2).toPx()
-                        val y = ((playerMaxHeight - side - 150.dp) / 2)
+                        val y = ((coverAreaHeight - side - 150.dp) / 2)
                             .coerceAtLeast(0.dp).toPx()
                         Rect(x, y, x + side.toPx(), y + side.toPx())
                     }
@@ -2964,7 +3043,7 @@ fun InAppMusicPlayerView(
             }
             val morphFrac = with(playerViewDensity) {
                 val smallPx = 62.dp.toPx()
-                val bigPx = minOf(playerMaxWidth, playerMaxHeight * 0.62f).toPx()
+                val bigPx = minOf(playerMaxWidth, coverAreaHeight * 0.62f).toPx()
                 if (bigPx > smallPx) {
                     ((morphRect.width - smallPx) / (bigPx - smallPx)).coerceIn(0f, 1f)
                 } else 1f
@@ -3096,7 +3175,13 @@ fun InAppMusicPlayerView(
             // mengubah tinggi kontrol dan area sampul tiap baris
             // muncul/hilang atau pindah halaman (kendat-kendut).
             Box(
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    // Preview ikut gerbang transisi halaman: tidak
+                    // muncul mendahului sampul saat balik ke Sampul,
+                    // tidak tumpang tindih baris halaman lirik.
+                    .graphicsLayer { alpha = pageContentAlpha() },
                 contentAlignment = Alignment.Center
             ) {
             if (!lyricsMode && !showQueue && currentLyric != null) {
