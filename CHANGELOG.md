@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.12 (Build 244)
+
+- Perpindahan Sampul, Lirik, dan Antrian kini memakai transisi halaman sungguhan: sampul besar dan thumbnail header selalu terpasangkan, sehingga sampul mengecil dan membesar halus secara konsisten, tidak lagi kadang loncat. Halaman lama memudar cepat dan halaman baru memudar masuk; kontrol, geser tutup, dan terbang sampul dari mini player tidak berubah.
+
 ### v1.9.0-beta.11 (Build 243)
 
 - Animasi perpindahan Sampul, Lirik, dan Antrian kini konsisten: setiap halaman memudar masuk dari frame pertama dan selalu mulai dari awal, termasuk setelah buka-tutup cepat, di mode biasa maupun Mode Performa.
