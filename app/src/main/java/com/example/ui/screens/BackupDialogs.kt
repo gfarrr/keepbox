@@ -4458,7 +4458,7 @@ private fun DrawScope.drawSequentialKaraokeSweep(
                 tokenWidthPx = if (textWidth > 0f) textWidth else size.width,
                 activeColor = activeColor,
                 upcomingColor = upcomingColor,
-                startXOffsetPx = if (textWidth > 0f) only.left else 0f
+                startXOffsetPx = if (textWidth > 0f) (only?.left ?: 0f) else 0f
             ),
             blendMode = BlendMode.SrcIn
         )
