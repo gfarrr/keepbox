@@ -1,6 +1,6 @@
 ## Catatan Rilis
 
-### v1.9.0-beta.5 (Build 235)
+### v1.9.0-beta.5 (Build 236)
 
 - Preview lirik di sampul kini tersapu per kata dengan timing yang sama persis seperti halaman lirik.
 - Geser ke bawah untuk menutup pemutar menjadi satu gerakan kontinu tanpa jeda dan tanpa bayangan sampul tertinggal.
