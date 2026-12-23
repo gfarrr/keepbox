@@ -339,7 +339,7 @@ fun InAppMediaPreviewDialog(
             defaultBackdropBottomArgb = glass.bgBottom.toArgb()
         )
     }
-    val backdropAnimMillis = 450
+    val backdropAnimMillis = 400
     // Backdrop selalu pekat penuh: versi tembus pandang membuat halaman
     // Koleksi/navigasi di belakang dialog foto-vidio tetap terbaca di
     // tepi atas dan bawah layar.
@@ -363,12 +363,12 @@ fun InAppMediaPreviewDialog(
     } else glass.accentViolet
     val animatedGlowLeft by animateColorAsState(
         targetValue = glowLeftTarget,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 400),
         label = "cover_glow_left"
     )
     val animatedGlowRight by animateColorAsState(
         targetValue = glowRightTarget,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 400),
         label = "cover_glow_right"
     )
     val cardAccentGlow = if (resolvedAudioUi != null && activeAudioPalette?.isFromCover == true) {
@@ -483,28 +483,48 @@ fun InAppMediaPreviewDialog(
         swipeSettleJob = playerDragScope.launch {
             playerHeldOffset.snapTo(effectiveOffset)
             if (shouldClose) {
-                // Jangan tunggu sampai luar layar penuh (mini lalu
-                // muncul telat dan terasa aneh): cukup geser ~62%
-                // dengan kecepatan jari, konten ikut memudar, lalu
-                // dismiss menyerahkan ke fade keluar + mini yang
-                // sama seperti tutup biasa. Timeout jaga-jaga:
-                // settle tidak boleh nyangkut apa pun sebabnya.
-                val target = (playerHeightPx.coerceAtLeast(closeThresholdPx * 2f) * 0.62f)
-                    .coerceAtLeast(effectiveOffset)
-                val finished = kotlinx.coroutines.withTimeoutOrNull(900L) {
+                // Satu gerakan kontinu (beta.5): dulu settle spring
+                // lambat ke 62% layar BERHENTI dulu, baru dismiss +
+                // fade keluar spring lagi — dua tahap itu terasa diam
+                // <1 detik dengan ghost cover (tes Far). Sekarang
+                // offset meluncur terus sampai bawah layar dengan
+                // spring lebih kencang, dismiss dikirim di tengah
+                // jalan (~42%) dan luncuran BERLANJUT selama fade
+                // keluar pendek, jadi tidak ada jeda tahap. Timeout
+                // jaga-jaga: settle tidak boleh nyangkut.
+                val fullHeight = playerHeightPx.coerceAtLeast(closeThresholdPx * 2f)
+                val dismissAt = maxOf(fullHeight * 0.42f, effectiveOffset)
+                val closeSpring = spring(
+                    dampingRatio = 1.0f,
+                    stiffness = 300f,
+                    visibilityThreshold = 1.5f
+                )
+                val slideJob = launch {
                     playerHeldOffset.animateTo(
-                        target,
-                        settleSpring,
+                        fullHeight,
+                        closeSpring,
                         initialVelocity = velocityPxPerSec.coerceAtLeast(0f)
                     )
-                    true
                 }
-                if (finished == null) playerHeldOffset.snapTo(target)
+                val waitStartMs = android.os.SystemClock.elapsedRealtime()
+                while (playerHeldOffset.value < dismissAt &&
+                    android.os.SystemClock.elapsedRealtime() - waitStartMs < 500L
+                ) {
+                    withFrameNanos { }
+                }
                 closingBySwipe = true
                 withFrameNanos { }
                 if (!swipeDismissSent) {
                     swipeDismissSent = true
                     latestOnDismiss()
+                }
+                val finished = kotlinx.coroutines.withTimeoutOrNull(900L) {
+                    slideJob.join()
+                    true
+                }
+                if (finished == null) {
+                    slideJob.cancel()
+                    playerHeldOffset.snapTo(fullHeight)
                 }
             } else {
                 val finished = kotlinx.coroutines.withTimeoutOrNull(900L) {
@@ -625,7 +645,7 @@ fun InAppMediaPreviewDialog(
                         translationY = playerHeldOffset.value
                         // Konten ikut memudar+mengecil sedikit saat
                         // digeser tutup, menyatu dengan fade keluar.
-                        alpha = 1f - frac * 0.55f
+                        alpha = 1f - frac * 0.85f
                         val s = 1f - frac * 0.02f
                         scaleX = s
                         scaleY = s
@@ -1801,7 +1821,7 @@ fun InAppMusicPlayerView(
         defaultBackdropTopArgb = glass.bgTop.toArgb(),
         defaultBackdropBottomArgb = glass.bgBottom.toArgb()
     )
-    val colorAnimMillis = 420
+    val colorAnimMillis = 400
     val animatedPanelTop by animateColorAsState(
         targetValue = Color(resolvedUi.panelTopArgb),
         animationSpec = tween(durationMillis = colorAnimMillis),
@@ -2381,7 +2401,7 @@ fun InAppMusicPlayerView(
         targetValue = if (activePalette.isFromCover) {
             Color(activePalette.notificationColorArgb)
         } else glass.accentViolet,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 400),
         label = "player_glow_right"
     )
     // Rim + glow sisi sampul mengikuti palet lagu (kiri aksen,
@@ -2409,7 +2429,7 @@ fun InAppMusicPlayerView(
         if (playerPageKey != lastPlayerPageKey) {
             lastPlayerPageKey = playerPageKey
             pageEnter.snapTo(0f)
-            pageEnter.animateTo(1f, tween(durationMillis = 180))
+            pageEnter.animateTo(1f, tween(durationMillis = 140))
         }
     }
 
@@ -2447,7 +2467,7 @@ fun InAppMusicPlayerView(
                     // Alpha saja: scale/translation pada daftar
                     // besar mahal dan bertabrakan dengan morfosis
                     // sampul shared-element.
-                    alpha = 0.35f + 0.65f * pageEnter.value
+                    alpha = 0.88f + 0.12f * pageEnter.value
                 }
         ) {
             val playerMaxWidth = maxWidth
@@ -2957,21 +2977,42 @@ fun InAppMusicPlayerView(
                             .padding(vertical = 6.dp, horizontal = 8.dp)
                             .testTag("music_lyric_preview")
                     ) {
-                        // Sapuan karaoke yang sama seperti halaman
-                        // lirik, bukan teks diam.
-                        SweptTranslationText(
-                            text = lyricLine.text,
-                            line = lyricLine,
-                            nextLineTimestampMs = nextTs,
-                            exactPosMsProvider = { lyricExactPosMs.doubleValue },
-                            activeColor = animatedAccent,
-                            upcomingColor = glass.textPrimary.copy(alpha = 0.38f),
-                            textStyle = MaterialTheme.typography.bodyMedium
-                                .copy(fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
+                        // Word-timed: mesin per-token yang sama persis
+                        // dengan halaman lirik (ElrcKaraokeFlowRow),
+                        // terpusat satu baris. Dulu preview menyapu
+                        // selebar kotak dengan progres rata-rata token,
+                        // jadi kadang lebih cepat/kadang lebih lambat
+                        // dari halaman lirik (tes beta.4). Line-timed
+                        // tetap SweptTranslationText 1 baris ellipsize,
+                        // brush-nya kini dipetakan ke lebar teks asli.
+                        if (lyricLine.segments.isNotEmpty() &&
+                            lyricLine.text.length <= 52
+                        ) {
+                            ElrcKaraokeFlowRow(
+                                line = lyricLine,
+                                nextLineTimestampMs = nextTs,
+                                exactPosMsProvider = { lyricExactPosMs.doubleValue },
+                                activeCyan = animatedAccent,
+                                lyricStyle = MaterialTheme.typography.bodyMedium
+                                    .copy(fontWeight = FontWeight.SemiBold),
+                                centeredSingleLine = true,
+                                upcomingColorOverride = glass.textPrimary.copy(alpha = 0.38f)
+                            )
+                        } else {
+                            SweptTranslationText(
+                                text = lyricLine.text,
+                                line = lyricLine,
+                                nextLineTimestampMs = nextTs,
+                                exactPosMsProvider = { lyricExactPosMs.doubleValue },
+                                activeColor = animatedAccent,
+                                upcomingColor = glass.textPrimary.copy(alpha = 0.38f),
+                                textStyle = MaterialTheme.typography.bodyMedium
+                                    .copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
                         AnimatedVisibility(
                             visible = previewTranslation != null,
                             enter = fadeIn(tween(180)),
@@ -4405,12 +4446,19 @@ private fun DrawScope.drawSequentialKaraokeSweep(
     }
     val totalWeight = lines?.sumOf { it.weight.toDouble() }?.toFloat() ?: 0f
     if (lines == null || lines.size <= 1 || totalWeight <= 0f) {
+        // Satu baris: sapuan dipetakan ke left/right teks sebenarnya,
+        // bukan selebar kotak. Teks terpusat lebih sempit dari kotaknya;
+        // memetakan ke kotak membuat sapuan telat mulai lalu ngebut
+        // (preview sampul tidak sinkron dengan halaman lirik, beta.4).
+        val only = lines?.firstOrNull()
+        val textWidth = only?.let { (it.right - it.left).coerceAtLeast(0f) } ?: 0f
         drawRect(
             brush = buildKaraokeSweepBrush(
                 wipeProgress = p,
-                tokenWidthPx = size.width,
+                tokenWidthPx = if (textWidth > 0f) textWidth else size.width,
                 activeColor = activeColor,
-                upcomingColor = upcomingColor
+                upcomingColor = upcomingColor,
+                startXOffsetPx = if (textWidth > 0f) only.left else 0f
             ),
             blendMode = BlendMode.SrcIn
         )
@@ -4543,7 +4591,9 @@ private fun ElrcKaraokeFlowRow(
     nextLineTimestampMs: Long?,
     exactPosMsProvider: () -> Double,
     activeCyan: Color,
-    lyricStyle: TextStyle
+    lyricStyle: TextStyle,
+    centeredSingleLine: Boolean = false,
+    upcomingColorOverride: Color? = null
 ) {
     val glass = LocalLiquidGlassColors.current
     val resolvedTokens = remember(line, nextLineTimestampMs) {
@@ -4552,15 +4602,20 @@ private fun ElrcKaraokeFlowRow(
     val wordGroups = remember(resolvedTokens) {
         groupElrcTokensByWord(resolvedTokens)
     }
-    val upcomingColor = remember(glass.isDark, glass.textPrimary) {
+    val upcomingColor = upcomingColorOverride ?: remember(glass.isDark, glass.textPrimary) {
         if (glass.isDark) Color.White.copy(alpha = 0.30f) else glass.textPrimary.copy(alpha = 0.36f)
     }
 
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (centeredSingleLine) {
+                    Modifier.heightIn(max = 30.dp).clip(RoundedCornerShape(0.dp))
+                } else Modifier
+            )
             .testTag("elrc_active_line_flow_row"),
-        horizontalArrangement = Arrangement.Start,
+        horizontalArrangement = if (centeredSingleLine) Arrangement.Center else Arrangement.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         wordGroups.forEach { group ->
