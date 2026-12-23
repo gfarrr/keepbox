@@ -732,11 +732,11 @@ private fun AppBottomBarHost(
             visible = hasActiveMusicSession && !isMediaPreviewOpen,
             enter = fadeIn(
                 animationSpec = tween(
-                    durationMillis = if (wasMediaPreviewOpen) 200 else 90,
+                    durationMillis = if (wasMediaPreviewOpen) 240 else 90,
                     // Setelah player penuh ditutup, mini player menunggu
                     // overlay hampir hilang dulu agar tidak terlihat dobel
                     // menembus animasi keluar (ghosting di video Far).
-                    delayMillis = if (wasMediaPreviewOpen) 140 else 0
+                    delayMillis = if (wasMediaPreviewOpen) 30 else 0
                 )
             ),
             exit = fadeOut(
@@ -1196,7 +1196,7 @@ private fun AppModalsHost(
                 .graphicsLayer {
                     // Backdrop ikut memudar mengikuti swipe-down
                     // player, mengungkap halaman belakang.
-                    alpha = (1f - playerHeldOffset.value / playerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    alpha = (1f - playerHeldOffset.value / playerHeightPx.coerceAtLeast(1f) * 1.15f).coerceIn(0f, 1f)
                 }
                 .background(
                     Brush.verticalGradient(
@@ -1221,7 +1221,7 @@ private fun AppModalsHost(
         enter = fadeIn(animationSpec = spring(dampingRatio = 1.0f, stiffness = 195f)),
         exit = fadeOut(
             animationSpec = if (closingBySwipeOffset) {
-                tween(durationMillis = 170)
+                tween(durationMillis = 220)
             } else {
                 spring(dampingRatio = 1.0f, stiffness = 195f)
             }
