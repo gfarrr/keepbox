@@ -639,6 +639,22 @@ fun InAppMediaPreviewDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    // Exit dimulai: telan semua sentuhan di overlay
+                    // yang sedang memudar agar tidak menekan kontrol
+                    // tak terlihat (bar progres dll.) maupun halaman
+                    // di belakangnya.
+                    if (isAudioOverlay && !playerOpen) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                        .changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    } else Modifier
+                )
                 .onSizeChanged {
                     playerHeightPx = it.height.toFloat().coerceAtLeast(1f)
                     onPlayerHeightChanged(playerHeightPx)
@@ -1812,6 +1828,9 @@ fun InAppMusicPlayerView(
     val itemId = state.item.id
     val isManagedByBackgroundEngine = sharedPlayer != null
     val latestOnSeekRequest by rememberUpdatedState(onSeekRequestToFraction)
+    // Player mulai ditutup (exit AnimatedVisibility masih jalan):
+    // overlay tak terlihat tidak boleh lagi menerima seek/sentuhan.
+    val latestPlayerOpen by rememberUpdatedState(playerOpen)
     val descriptor = remember(state.item.displayName, state.item.mimeType) {
         UniversalFileFormatResolver.resolve(state.item.displayName, state.item.mimeType)
     }
@@ -1981,6 +2000,10 @@ fun InAppMusicPlayerView(
     }
 
     fun performMusicSeek(targetMsLong: Long) {
+        // Selama animasi keluar overlay masih hidup ~0,5 dtk tapi
+        // sudah tak terlihat; ketukan di bekas bar progres tidak
+        // boleh menggeser lagu (bug tes Far beta.13).
+        if (!latestPlayerOpen) return
         val maxDur = if (durationMs > 0L) durationMs else (currentPosMs + 60_000L).coerceAtLeast(10_000L)
         // Jangan seek persis ke durasi: ExoPlayer langsung STATE_ENDED
         // dan lagu terasa berhenti sendiri saat +10 ditekan beruntun
