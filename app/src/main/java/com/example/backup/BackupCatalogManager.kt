@@ -330,6 +330,7 @@ class BackupCatalogManager(
         put("lyricsAiBaseUrl", s.lyricsAiBaseUrl)
         put("lyricsAiTemperature", s.lyricsAiTemperature.toDouble())
         put("collectionHiddenMenus", JSONArray(s.collectionHiddenMenus.toList()))
+        put("performanceModeEnabled", s.performanceModeEnabled)
     }
 
     private fun settingsFromJson(obj: JSONObject): BackupSettingsState {
@@ -398,7 +399,9 @@ class BackupCatalogManager(
             lyricsAiModel = obj.optString("lyricsAiModel", ""),
             lyricsAiBaseUrl = obj.optString("lyricsAiBaseUrl", ""),
             lyricsAiTemperature = obj.optDouble("lyricsAiTemperature", 0.3).toFloat().coerceIn(0f, 2f),
-            collectionHiddenMenus = stringSet("collectionHiddenMenus")
+            collectionHiddenMenus = stringSet("collectionHiddenMenus"),
+            // JSON lama tanpa kunci ini: Mode Performa mati (bawaan).
+            performanceModeEnabled = obj.optBoolean("performanceModeEnabled", false)
         )
     }
 
