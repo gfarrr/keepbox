@@ -2443,25 +2443,27 @@ fun InAppMusicPlayerView(
     // target sampul baru diketahui setelah layout placeholder
     // lalu spring lambat menyusul: halaman selalu muncul sebelum
     // sampul pindah, sampul tertinggal melayang dan judul dobel.
-    // Sekarang halaman baru TIDAK digambar (alpha 0, sinkron saat
-    // komposisi) sampai placeholder halaman itu terukur; saat itu
-    // fade halaman dan morfosis sampul dimulai dari effect yang
-    // sama, durasi dan kurva yang sama, selesai bersamaan.
+    // Beta.7 rusak karena fade dimiliki effect ber-kunci
+    // pengukuran layout: pengukuran berubah, effect batal, alpha
+    // membeku di 0 dan Lirik/Antrian tidak pernah terlihat.
+    // Beta.8 (opsi 1): target header dihitung langsung (62dp,
+    // padding 6dp), fade+morfosis dimulai effect ber-kunci
+    // HANYA kunci halaman; pengukuran placeholder hanya
+    // mengoreksi target sampul, tidak pernah memiliki fade.
     val playerPageKey = when {
         showQueue -> 2
         lyricsMode -> 1
         else -> 0
     }
     val pageEnter = remember { Animatable(1f) }
-    var pageTransitionStartedForKey by remember {
+    var pageFadeStartedForKey by remember {
         mutableIntStateOf(playerPageKey)
     }
-    // Alpha halaman: selama transisi halaman ini belum dimulai,
-    // halaman baru tidak terlihat sama sekali. Dibaca di fase
-    // draw (graphicsLayer) agar fade tidak me-recompose pemutar
-    // tiap frame di Vivo.
+    // Alpha halaman: 0 hanya sampai effect kunci-halaman jalan
+    // (selalu jalan tiap ganti halaman, tidak tergantung layout),
+    // lalu pageEnter naik ke 1. Dibaca di fase draw.
     val pageContentAlpha: () -> Float = {
-        if (playerPageKey != pageTransitionStartedForKey) {
+        if (playerPageKey != pageFadeStartedForKey) {
             0f
         } else {
             pageEnter.value
@@ -2531,41 +2533,24 @@ fun InAppMusicPlayerView(
         var coverPlaceholderInfo by remember {
             mutableStateOf<Triple<Int, Offset, Size>?>(null)
         }
-        LaunchedEffect(coverPlaceholderInfo, pageAreaOrigin, playerPageKey) {
+        // Pengukuran placeholder HANYA mengoreksi target sampul.
+        // Effect ini boleh batal/ulang saat layout berubah; fade
+        // halaman tidak tinggal di sini lagi (beta.7: fade batal
+        // di sini dan alpha membeku 0 selamanya).
+        LaunchedEffect(coverPlaceholderInfo, pageAreaOrigin) {
             val info = coverPlaceholderInfo ?: return@LaunchedEffect
             if (info.first != playerPageKey) return@LaunchedEffect
             val origin = pageAreaOrigin ?: return@LaunchedEffect
             val target = Rect(info.second - origin, info.third)
             if (target.width <= 0f || target.height <= 0f) return@LaunchedEffect
-            val transitionSpec = tween<Rect>(
-                durationMillis = 380,
-                easing = PlayerSmoothEase
-            )
             if (!coverRectPlaced) {
                 coverRectPlaced = true
-                pageTransitionStartedForKey = playerPageKey
                 coverRectAnim.snapTo(target)
-            } else if (playerPageKey != pageTransitionStartedForKey) {
-                // Perpindahan halaman: fade halaman dan morfosis
-                // sampul dimulai bersama dari sini, durasi+kurva
-                // sama, selesai bersamaan. Sebelum titik ini
-                // halaman baru alpha 0, jadi tidak pernah muncul
-                // mendahului sampul.
-                // Snap dulu baru gerbang dibuka, agar tidak ada
-                // satu frame halaman tampil penuh sebelum fade.
-                pageEnter.snapTo(0f)
-                pageTransitionStartedForKey = playerPageKey
-                launch {
-                    pageEnter.animateTo(
-                        1f,
-                        tween(durationMillis = 380, easing = PlayerSmoothEase)
-                    )
-                }
-                coverRectAnim.animateTo(target, transitionSpec)
             } else if (target != coverRectAnim.targetValue) {
-                // Bukan perpindahan halaman (mis. ruang kontrol
-                // berubah ukuran): sampul menyesuaikan saja.
-                coverRectAnim.animateTo(target, transitionSpec)
+                coverRectAnim.animateTo(
+                    target,
+                    tween<Rect>(durationMillis = 380, easing = PlayerSmoothEase)
+                )
             }
         }
         val placeholderPageKey = playerPageKey
@@ -2602,6 +2587,43 @@ fun InAppMusicPlayerView(
                 (playerMaxHeight - controlsReserveDp).coerceAtLeast(0.dp)
             } else {
                 playerMaxHeight
+            }
+            // Satu gerakan sinkron, dimulai saat kunci halaman
+            // berubah: target sampul dihitung langsung (header
+            // 62dp di padding 6dp; sampul besar dari ukuran area),
+            // fade dan morfosis jalan bersama 380ms SmoothEase.
+            // Effect ber-kunci HANYA playerPageKey: perubahan
+            // pengukuran layout tidak bisa membatalkannya, jadi
+            // alpha halaman selalu sampai 1.
+            LaunchedEffect(playerPageKey) {
+                if (playerPageKey == pageFadeStartedForKey) {
+                    return@LaunchedEffect
+                }
+                val target = with(playerViewDensity) {
+                    if (playerPageKey == 0) {
+                        val side = minOf(playerMaxWidth, coverAreaHeight * 0.62f)
+                        val x = ((playerMaxWidth - side) / 2).toPx()
+                        val y = ((coverAreaHeight - side - 150.dp) / 2)
+                            .coerceAtLeast(0.dp).toPx()
+                        Rect(x, y, x + side.toPx(), y + side.toPx())
+                    } else {
+                        Rect(6.dp.toPx(), 0f, 68.dp.toPx(), 62.dp.toPx())
+                    }
+                }
+                pageEnter.snapTo(0f)
+                pageFadeStartedForKey = playerPageKey
+                launch {
+                    pageEnter.animateTo(
+                        1f,
+                        tween(durationMillis = 380, easing = PlayerSmoothEase)
+                    )
+                }
+                if (coverRectPlaced) {
+                    coverRectAnim.animateTo(
+                        target,
+                        tween<Rect>(durationMillis = 380, easing = PlayerSmoothEase)
+                    )
+                }
             }
             // Konten halaman saja yang memudar; sampul morfosis di
             // lapisan atas tidak ikut alpha ini. Alpha 0 sampai
