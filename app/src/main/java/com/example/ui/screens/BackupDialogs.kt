@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -2420,39 +2419,27 @@ fun InAppMusicPlayerView(
 
     // Transisi Sampul/Lirik/Antrian: fondasi beta.5 yang
     // terbukti jalan di perangkat Far. Satu komposisi halaman,
-    // fade alpha saja, tanpa gerbang, tanpa morfosis rect,
-    // tanpa pengukuran placeholder (beta.6 dobel/tertinggal,
-    // beta.7 halaman tidak bisa dibuka, beta.8 isi halaman
-    // hilang). Sampul besar terkomposisi di halaman Sampul,
-    // thumbnail header di Lirik/Antrian, keduanya
-    // shared-element mini<->player seperti beta.5.
-    //
-    // Beta.11 (audit animasi kadang hilang): Animatable lahir
-    // per halaman. Halaman baru mulai di alpha awal pada frame
-    // pertamanya (bukan tampil penuh dulu baru snap turun),
-    // alpha bergerak 0.35->1 agar benar-benar terlihat, dan
-    // tidak ada guard lastPlayerPageKey yang bisa nyangkut
-    // setelah buka-tutup cepat: kunci berubah = Animatable
-    // baru = animasi halaman terakhir selalu mulai dari awal.
-    // Halaman pertama saat player dibuka lahir di 1 (tanpa
-    // fade) lewat penanda sekali pakai di bawah; penanda itu
-    // tidak pernah menolak animasi halaman berikutnya.
+    // fade alpha saja 380ms SmoothEase, tanpa gerbang, tanpa
+    // morfosis rect, tanpa pengukuran placeholder (beta.6
+    // dobel/tertinggal, beta.7 halaman tidak bisa dibuka,
+    // beta.8 isi halaman hilang). Sampul besar terkomposisi di
+    // halaman Sampul, thumbnail header di Lirik/Antrian, keduanya
+    // shared-element mini<->player seperti beta.5. Alpha selalu
+    // berakhir di 1: effect ber-kunci hanya kunci halaman.
     val playerPageKey = when {
         showQueue -> 2
         lyricsMode -> 1
         else -> 0
     }
-    val initialPageEnterDone = remember { object { var done = false } }
-    val pageEnter = remember(playerPageKey) {
-        Animatable(if (initialPageEnterDone.done) 0f else 1f)
-    }
-    LaunchedEffect(pageEnter) {
-        if (!initialPageEnterDone.done) {
-            initialPageEnterDone.done = true
-        } else {
+    val pageEnter = remember { Animatable(1f) }
+    var lastPlayerPageKey by remember { mutableIntStateOf(playerPageKey) }
+    LaunchedEffect(playerPageKey) {
+        if (playerPageKey != lastPlayerPageKey) {
+            lastPlayerPageKey = playerPageKey
+            pageEnter.snapTo(0f)
             pageEnter.animateTo(
                 1f,
-                tween(durationMillis = 300, easing = PlayerSmoothEase)
+                tween(durationMillis = 380, easing = PlayerSmoothEase)
             )
         }
     }
@@ -2499,50 +2486,16 @@ fun InAppMusicPlayerView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    // Alpha saja (beta.5): scale/translation pada
+                    // daftar besar mahal di Vivo Far.
+                    alpha = 0.88f + 0.12f * pageEnter.value
+                }
         ) {
             val playerMaxWidth = maxWidth
             val playerMaxHeight = maxHeight
-            // Beta.12: AnimatedContent membungkus area halaman agar
-            // halaman lama+baru hidup bersamaan selama transisi;
-            // shared-element cover besar<->thumbnail header jadi
-            // selalu terpasangkan (sebelumnya when biasa: kadang
-            // mengecil halus, kadang loncat). Fade saja, tanpa
-            // SizeTransform (ukuran area tetap); fade-out lama
-            // 120ms agar judul dobel tidak lama terlihat, fade-in
-            // 300ms SmoothEase. Fade pageEnter beta.11 dilepas dari
-            // area halaman agar tidak dobel fade; preview lirik di
-            // kontrol tetap memakai pageEnter. Isi halaman dipilih
-            // dari kunci target AnimatedContent, bukan boolean
-            // saat ini, agar halaman keluar tetap menggambar
-            // dirinya sendiri selama fade-out.
-            AnimatedContent(
-                targetState = playerPageKey,
-                transitionSpec = {
-                    ContentTransform(
-                        targetContentEnter = fadeIn(
-                            animationSpec = tween(
-                                durationMillis = 300,
-                                easing = PlayerSmoothEase
-                            )
-                        ),
-                        initialContentExit = fadeOut(
-                            animationSpec = tween(durationMillis = 120)
-                        ),
-                        sizeTransform = null
-                    )
-                },
-                label = "music_player_page"
-            ) { page ->
-            // Antrian yang sedang fade-out tidak boleh memakai
-            // queueListState yang sama dengan Antrian masuk
-            // (toggle cepat keluar-masuk): satu LazyListState
-            // tidak bisa menempel di dua LazyColumn sekaligus.
-            val exitingQueueListState = rememberLazyListState()
-            val pageQueueListState =
-                if (page == playerPageKey) queueListState
-                else exitingQueueListState
-            when (page) {
-                2 -> {
+            when {
+                showQueue -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
@@ -2593,7 +2546,7 @@ fun InAppMusicPlayerView(
                         }
                         Spacer(Modifier.height(8.dp))
                         LazyColumn(
-                            state = pageQueueListState,
+                            state = queueListState,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -2672,7 +2625,7 @@ fun InAppMusicPlayerView(
                     }
                 }
 
-                1 -> {
+                lyricsMode -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
@@ -2983,7 +2936,6 @@ fun InAppMusicPlayerView(
                     }
                 }
             }
-            }
         }
 
       }
@@ -3042,7 +2994,7 @@ fun InAppMusicPlayerView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .graphicsLayer { alpha = 0.35f + 0.65f * pageEnter.value },
+                    .graphicsLayer { alpha = pageEnter.value },
                 contentAlignment = Alignment.Center
             ) {
             if (!lyricsMode && !showQueue && currentLyric != null) {
