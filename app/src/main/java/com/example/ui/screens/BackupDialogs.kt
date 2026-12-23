@@ -144,6 +144,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -164,7 +165,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -493,10 +496,10 @@ fun InAppMediaPreviewDialog(
                 // keluar pendek, jadi tidak ada jeda tahap. Timeout
                 // jaga-jaga: settle tidak boleh nyangkut.
                 val fullHeight = playerHeightPx.coerceAtLeast(closeThresholdPx * 2f)
-                val dismissAt = maxOf(fullHeight * 0.42f, effectiveOffset)
+                val dismissAt = maxOf(fullHeight * 0.36f, effectiveOffset)
                 val closeSpring = spring(
                     dampingRatio = 1.0f,
-                    stiffness = 300f,
+                    stiffness = 260f,
                     visibilityThreshold = 1.5f
                 )
                 val slideJob = launch {
@@ -645,7 +648,7 @@ fun InAppMediaPreviewDialog(
                         translationY = playerHeldOffset.value
                         // Konten ikut memudar+mengecil sedikit saat
                         // digeser tutup, menyatu dengan fade keluar.
-                        alpha = 1f - frac * 0.85f
+                        alpha = (1f - frac * 1.15f).coerceIn(0f, 1f)
                         val s = 1f - frac * 0.02f
                         scaleX = s
                         scaleY = s
@@ -2429,7 +2432,7 @@ fun InAppMusicPlayerView(
         if (playerPageKey != lastPlayerPageKey) {
             lastPlayerPageKey = playerPageKey
             pageEnter.snapTo(0f)
-            pageEnter.animateTo(1f, tween(durationMillis = 140))
+            pageEnter.animateTo(1f, tween(durationMillis = 260))
         }
     }
 
@@ -2459,19 +2462,72 @@ fun InAppMusicPlayerView(
             .fillMaxSize()
             .padding(bottom = controlsReserveDp + 8.dp)
       ) {
+        // Morfosis sampul Sampul<->header Lirik/Antrian (beta.6,
+        // referensi video editan Far): SATU elemen sampul yang
+        // selalu hidup di lapisan atas area halaman, meluncur
+        // kontinu antara kotak sampul besar dan kotak header
+        // kecil yang diukur dari placeholder layout asli. Dulu
+        // sampul shared-element dirender di overlay sehingga
+        // lolos dari fade halaman dan terlihat sebagai bayangan
+        // besar di atas Lirik/Antrian. Konten halaman memudar di
+        // bawahnya, judul hanya satu, kontrol diam.
+        val coverRectAnim = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
+        var coverRectPlaced by remember { mutableStateOf(false) }
+        // Posisi placeholder dan asal area halaman disimpan
+        // terpisah lalu digabung di effect: urutan callback
+        // layout anak/induk tidak dijamin, menghitung langsung
+        // di callback bisa memakai asal lama (nol) di frame
+        // pertama dan sampul mendarat di tempat salah.
+        var pageAreaOrigin by remember { mutableStateOf<Offset?>(null) }
+        var coverPlaceholderInfo by remember {
+            mutableStateOf<Pair<Offset, Size>?>(null)
+        }
+        LaunchedEffect(coverPlaceholderInfo, pageAreaOrigin) {
+            val info = coverPlaceholderInfo ?: return@LaunchedEffect
+            val origin = pageAreaOrigin ?: return@LaunchedEffect
+            val target = Rect(info.first - origin, info.second)
+            if (target.width <= 0f || target.height <= 0f) return@LaunchedEffect
+            if (!coverRectPlaced) {
+                coverRectPlaced = true
+                coverRectAnim.snapTo(target)
+            } else if (target != coverRectAnim.targetValue) {
+                coverRectAnim.animateTo(
+                    target,
+                    spring(dampingRatio = 1.0f, stiffness = 195f)
+                )
+            }
+        }
+        val coverPlaceholderModifier = Modifier.onGloballyPositioned { coords ->
+            val rootPos = coords.positionInRoot()
+            coverPlaceholderInfo = Offset(
+                kotlin.math.round(rootPos.x),
+                kotlin.math.round(rootPos.y)
+            ) to
+                Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .graphicsLayer {
-                    // Alpha saja: scale/translation pada daftar
-                    // besar mahal dan bertabrakan dengan morfosis
-                    // sampul shared-element.
-                    alpha = 0.88f + 0.12f * pageEnter.value
+                .onGloballyPositioned {
+                    val rootPos = it.positionInRoot()
+                    pageAreaOrigin = Offset(
+                        kotlin.math.round(rootPos.x),
+                        kotlin.math.round(rootPos.y)
+                    )
                 }
         ) {
             val playerMaxWidth = maxWidth
             val playerMaxHeight = maxHeight
+            // Konten halaman saja yang memudar; sampul morfosis di
+            // lapisan atas tidak ikut alpha ini.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = 0.45f + 0.55f * pageEnter.value
+                    }
+            ) {
             when {
                 showQueue -> {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -2484,14 +2540,12 @@ fun InAppMusicPlayerView(
                             // header Antrian (sama seperti header
                             // Lirik), bukan ghost terbang ke mini
                             // yang sedang tersembunyi.
-                            MusicArtworkBox(
-                                coverBitmap = coverBitmap,
-                                displayName = state.item.displayName,
-                                badgeText = descriptor.badgeText,
-                                coverSize = 62.dp,
-                                compact = true,
-                                accentCyan = animatedAccent,
-                                modifier = coverSharedModifier
+                            // Placeholder kosong: sampul asli
+                            // meluncur ke kotak ini (morfosis).
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .then(coverPlaceholderModifier)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -2557,12 +2611,15 @@ fun InAppMusicPlayerView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        if (isCurrent && effectiveIsPlaying) Icons.Default.Pause
-                                        else Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        tint = if (isCurrent) animatedAccent else glass.textSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                    QueueCoverThumb(
+                                        item = qItem,
+                                        isCurrent = isCurrent,
+                                        isPlaying = effectiveIsPlaying,
+                                        accentColor = animatedAccent,
+                                        orchestrator = orchestrator,
+                                        currentCoverBitmap = if (qItem.id == itemId) {
+                                            coverBitmap
+                                        } else null
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -2602,14 +2659,12 @@ fun InAppMusicPlayerView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            MusicArtworkBox(
-                                coverBitmap = coverBitmap,
-                                displayName = state.item.displayName,
-                                badgeText = descriptor.badgeText,
-                                coverSize = 62.dp,
-                                compact = true,
-                                accentCyan = animatedAccent,
-                                modifier = coverSharedModifier
+                            // Placeholder kosong: sampul asli
+                            // meluncur ke kotak ini (morfosis).
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .then(coverPlaceholderModifier)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -2811,46 +2866,14 @@ fun InAppMusicPlayerView(
                         verticalArrangement = Arrangement.Center
                     ) {
                         val coverSide = minOf(playerMaxWidth, playerMaxHeight * 0.62f)
+                        // Placeholder kosong seukuran sampul besar;
+                        // sampul asli digambar lapisan morfosis.
                         Box(
-                            modifier = coverSharedModifier
+                            modifier = Modifier
                                 .size(coverSide)
-                                .shadow(
-                                    elevation = 28.dp,
-                                    shape = RoundedCornerShape(28.dp),
-                                    ambientColor = animatedAccent.copy(alpha = 0.55f),
-                                    spotColor = animatedGlowRight.copy(alpha = 0.55f)
-                                )
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(panelBrush)
-                                .border(2.dp, rimBrush, RoundedCornerShape(28.dp))
-                                .testTag("in_app_music_cover"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (coverBitmap != null) {
-                                Image(
-                                    bitmap = coverBitmap!!,
-                                    contentDescription = tr("Sampul $displayTitle", "Cover of $displayTitle"),
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        tint = animatedAccent,
-                                        modifier = Modifier.size(56.dp)
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        descriptor.badgeText,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = animatedAccent
-                                    )
-                                }
-                            }
-                        }
+                                .then(coverPlaceholderModifier)
+                        )
                         Spacer(Modifier.height(16.dp))
                         Text(
                             text = displayTitle,
@@ -2896,6 +2919,107 @@ fun InAppMusicPlayerView(
                                 color = glass.statusError,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            }
+            // Lapisan sampul morfosis: satu elemen, posisi/ukuran
+            // dari coverRectAnim, di atas konten yang memudar.
+            // Tanpa pointerInput agar sentuhan tembus ke halaman.
+            val morphRect = if (coverRectPlaced) {
+                coverRectAnim.value
+            } else {
+                // Frame pertama sebelum placeholder terukur:
+                // perkiraan posisi agar shared-element dari mini
+                // tidak menuju kotak kosong.
+                with(playerViewDensity) {
+                    if (showQueue || lyricsMode) {
+                        Rect(6.dp.toPx(), 0f, 68.dp.toPx(), 62.dp.toPx())
+                    } else {
+                        val side = minOf(playerMaxWidth, playerMaxHeight * 0.62f)
+                        val x = ((playerMaxWidth - side) / 2).toPx()
+                        val y = ((playerMaxHeight - side - 150.dp) / 2)
+                            .coerceAtLeast(0.dp).toPx()
+                        Rect(x, y, x + side.toPx(), y + side.toPx())
+                    }
+                }
+            }
+            val morphFrac = with(playerViewDensity) {
+                val smallPx = 62.dp.toPx()
+                val bigPx = minOf(playerMaxWidth, playerMaxHeight * 0.62f).toPx()
+                if (bigPx > smallPx) {
+                    ((morphRect.width - smallPx) / (bigPx - smallPx)).coerceIn(0f, 1f)
+                } else 1f
+            }
+            val morphCorner = (14f + 14f * morphFrac).dp
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            morphRect.left.toInt(),
+                            morphRect.top.toInt()
+                        )
+                    }
+                    .then(coverSharedModifier)
+                    .size(
+                        with(playerViewDensity) { morphRect.width.toDp() },
+                        with(playerViewDensity) { morphRect.height.toDp() }
+                    )
+                    .shadow(
+                        elevation = (4f + 24f * morphFrac).dp,
+                        shape = RoundedCornerShape(morphCorner),
+                        ambientColor = animatedAccent.copy(alpha = 0.55f),
+                        spotColor = animatedGlowRight.copy(alpha = 0.55f)
+                    )
+                    .clip(RoundedCornerShape(morphCorner))
+                    .background(panelBrush)
+                    .border(
+                        (1.5f + 0.5f * morphFrac).dp,
+                        rimBrush,
+                        RoundedCornerShape(morphCorner)
+                    )
+                    .testTag("in_app_music_cover"),
+                contentAlignment = Alignment.Center
+            ) {
+                val morphBitmap = coverBitmap
+                if (morphBitmap != null) {
+                    // Besar: Crop memenuhi kotak. Kecil: Fit utuh
+                    // agar teks artwork tidak terpotong (beta.3).
+                    // Crossfade mengikuti morfosis, bitmap sama.
+                    Image(
+                        bitmap = morphBitmap,
+                        contentDescription = tr(
+                            "Sampul $displayTitle",
+                            "Cover of $displayTitle"
+                        ),
+                        contentScale = ContentScale.Crop,
+                        alpha = morphFrac,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Image(
+                        bitmap = morphBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        alpha = 1f - morphFrac,
+                        modifier = Modifier.fillMaxSize().padding(2.dp)
+                    )
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = animatedAccent,
+                            modifier = Modifier.size((24f + 32f * morphFrac).dp)
+                        )
+                        if (morphFrac > 0.35f) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                descriptor.badgeText,
+                                style = MaterialTheme.typography.labelLarge
+                                    .copy(fontWeight = FontWeight.Bold),
+                                color = animatedAccent
                             )
                         }
                     }
@@ -3689,6 +3813,106 @@ fun LiquidMusicMiniPlayerBar(
                     .clip(RoundedCornerShape(2.dp))
                     .background(animatedMiniAccent)
             )
+        }
+    }
+}
+
+/**
+ * Thumbnail sampul baris Antrian (beta.6): kotak tetap 44dp agar
+ * baris tidak lompat saat sampul tiba. Sumber hanya cache memori
+ * bersama + file sampul permanen (dekode kecil 128px di IO),
+ * tanpa ekstrak/fetch jaringan saat scroll. Tanpa sampul:
+ * ikon musik seperti tampilan lama.
+ */
+@Composable
+private fun QueueCoverThumb(
+    item: BackupItemEntity,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    accentColor: Color,
+    orchestrator: BackupAndRestoreOrchestrator,
+    currentCoverBitmap: ImageBitmap?
+) {
+    val glass = LocalLiquidGlassColors.current
+    val cacheKey = remember(item.id, item.sha256) { "${item.id}_${item.sha256}" }
+    var thumbBitmap by remember(cacheKey) {
+        mutableStateOf(CollectionCoverMemoryCache.get(cacheKey))
+    }
+    LaunchedEffect(cacheKey) {
+        if (thumbBitmap == null) {
+            // Jeda singkat: baris yang hanya lewat saat fling
+            // tidak membuka disk.
+            delay(40L)
+            val decoded = withContext(Dispatchers.IO) {
+                val coverFile = runCatching {
+                    orchestrator.getExistingPersistentCoverFile(item)
+                }.getOrNull()
+                if (coverFile != null && coverFile.exists() &&
+                    coverFile.length() > 0L
+                ) {
+                    runCatching {
+                        decodeSampledBitmapFromPath(
+                            coverFile.absolutePath,
+                            maxDim = 128
+                        )
+                    }.getOrNull()
+                } else null
+            }
+            if (decoded != null) {
+                CollectionCoverMemoryCache.put(cacheKey, decoded)
+                thumbBitmap = decoded
+            }
+        }
+    }
+    val shownBitmap = currentCoverBitmap ?: thumbBitmap
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isCurrent) accentColor.copy(alpha = 0.18f)
+                else glass.glassSurface.copy(alpha = 0.55f)
+            )
+            .border(
+                1.dp,
+                if (isCurrent) accentColor.copy(alpha = 0.55f)
+                else glass.glassBorderTop.copy(alpha = 0.35f),
+                RoundedCornerShape(10.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (shownBitmap != null) {
+            Image(
+                bitmap = shownBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = if (isCurrent) accentColor else glass.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        if (isCurrent && isPlaying) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(3.dp)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Pause,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
         }
     }
 }
