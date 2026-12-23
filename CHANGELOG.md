@@ -1,6 +1,6 @@
 ## Catatan Rilis
 
-### v1.9.0-beta.6 (Build 237)
+### v1.9.0-beta.6 (Build 238)
 
 - Antrian kini menampilkan thumbnail sampul tiap lagu; lagu tanpa sampul tetap memakai ikon musik.
 - Perpindahan Sampul, Lirik, dan Antrian: sampul mengecil dan membesar kontinu ke header sementara halaman memudar di bawahnya, tanpa bayangan sampul besar dan tanpa judul dobel.
