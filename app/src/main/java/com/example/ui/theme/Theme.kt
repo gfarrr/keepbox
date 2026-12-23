@@ -614,6 +614,10 @@ fun TelegramAutoBackupTheme(
     // low-end: kekuatan 0, tidak ada draw ekstra.
     val shimmerStrength = when {
         !glassColors.edgeShimmer || isLowEndDevice -> 0f
+        // Mode terang: rim dilembutkan agar tidak terbaca sebagai
+        // garis keras di atas kaca nyaris putih.
+        !glassColors.isDark && backupActive -> 0.5f
+        !glassColors.isDark -> 0.35f
         backupActive -> 1.0f
         else -> 0.85f
     }
