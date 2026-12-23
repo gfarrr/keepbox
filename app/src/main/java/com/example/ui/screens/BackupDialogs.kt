@@ -1892,9 +1892,9 @@ fun InAppMusicPlayerView(
     }
     val panelSpecularBrush = remember(glass.isDark) {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (glass.isDark) 0.12f else 0.34f),
-            0.42f to Color.White.copy(alpha = 0f),
-            1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.03f)
+            0f to Color.White.copy(alpha = if (glass.isDark) 0.12f else 0.11f),
+            (if (glass.isDark) 0.42f else 0.60f) to Color.White.copy(alpha = 0f),
+            1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.01f)
         )
     }
     val panelBorderColor = if (activePalette.isFromCover) {
@@ -4399,8 +4399,8 @@ private fun MusicLyricsPanel(
             }
             .background(
                 Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.30f),
-                    0.42f to Color.White.copy(alpha = 0f)
+                    0f to Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.10f),
+                    (if (glass.isDark) 0.42f else 0.60f) to Color.White.copy(alpha = 0f)
                 )
             )
             .border(
