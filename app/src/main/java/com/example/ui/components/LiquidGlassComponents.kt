@@ -248,9 +248,9 @@ fun Modifier.frostedGlassSurface(
     }
     val specularBrush = remember(glass.isDark) {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (glass.isDark) 0.13f else 0.38f),
-            0.42f to Color.White.copy(alpha = 0f),
-            1f to Color.Black.copy(alpha = if (glass.isDark) 0.10f else 0.04f)
+            0f to Color.White.copy(alpha = if (glass.isDark) 0.13f else 0.12f),
+            (if (glass.isDark) 0.42f else 0.60f) to Color.White.copy(alpha = 0f),
+            1f to Color.Black.copy(alpha = if (glass.isDark) 0.10f else 0.01f)
         )
     }
     val borderBrush = remember(highlight, highlightBottom, glass, edgeShimmer) {
@@ -963,9 +963,9 @@ fun LiquidGlassButton(
                 .background(bgBrush)
                 .background(
                     Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.30f),
-                        0.45f to Color.White.copy(alpha = 0f),
-                        1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.03f)
+                        0f to Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.10f),
+                        (if (glass.isDark) 0.45f else 0.60f) to Color.White.copy(alpha = 0f),
+                        1f to Color.Black.copy(alpha = if (glass.isDark) 0.08f else 0.01f)
                     )
                 )
                 .then(
@@ -1277,7 +1277,7 @@ fun LiquidGlassBottomBar(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.White.copy(
-                                        alpha = if (glass.isDark) 0.14f else 0.30f
+                                        alpha = if (glass.isDark) 0.14f else 0.10f
                                     ),
                                     Color.Transparent
                                 )
