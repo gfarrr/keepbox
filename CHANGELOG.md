@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.16 (Build 248)
+
+- Memperbaiki ukuran sampul pemutar musik yang membesar kelewat besar lalu menyusut mendadak saat kembali ke Sampul: ukuran tujuan kini dihitung dari area yang stabil di semua halaman, dengan penyesuaian halus bila target terkoreksi di tengah gerakan. Isi dan judul halaman kini muncul setelah sampul hampir mendarat, sehingga tidak tertutup atau dobel. Kontrol, geser tutup, Mode Performa, dan perbaikan sentuhan beta.14 tidak berubah.
+
 ### v1.9.0-beta.15 (Build 247)
 
 - Sampul pemutar musik kini berpindah antara Sampul, Lirik, dan Antrian sebagai satu elemen yang meluncur kontinu mengecil dan membesar, menggantikan sampul besar dan thumbnail header terpisah yang gerakannya kadang loncat. Isi halaman, kontrol, geser tutup, Mode Performa, dan perbaikan sentuhan beta.14 tidak berubah.
