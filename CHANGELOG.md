@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.14 (Build 246)
+
+- Memperbaiki sentuhan tak terlihat setelah pemutar musik ditutup: selama animasi keluar, overlay yang sudah memudar tidak lagi menerima sentuhan, sehingga ketukan di bekas posisi bar progres tidak menggeser posisi lagu. Seek dan kontrol normal saat pemutar terbuka tidak berubah.
+
 ### v1.9.0-beta.13 (Build 245)
 
 - Animasi perpindahan Sampul, Lirik, dan Antrian dikembalikan ke fondasi beta.9 yang terbukti lebih halus di perangkat: satu halaman dengan fade sederhana, tanpa transisi ganda yang membuat gerakan patah-patah.
