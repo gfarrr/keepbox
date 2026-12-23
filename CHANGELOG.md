@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.15 (Build 247)
+
+- Sampul pemutar musik kini berpindah antara Sampul, Lirik, dan Antrian sebagai satu elemen yang meluncur kontinu mengecil dan membesar, menggantikan sampul besar dan thumbnail header terpisah yang gerakannya kadang loncat. Isi halaman, kontrol, geser tutup, Mode Performa, dan perbaikan sentuhan beta.14 tidak berubah.
+
 ### v1.9.0-beta.14 (Build 246)
 
 - Memperbaiki sentuhan tak terlihat setelah pemutar musik ditutup: selama animasi keluar, overlay yang sudah memudar tidak lagi menerima sentuhan, sehingga ketukan di bekas posisi bar progres tidak menggeser posisi lagu. Seek dan kontrol normal saat pemutar terbuka tidak berubah.
