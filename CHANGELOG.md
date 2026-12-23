@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.1-beta.1 (Build 250)
+
+- Memperbaiki garis-garis pada permukaan kaca di mode terang: kilau putih material Liquid Glass dilembutkan khusus mode terang dan transisinya dibuat lebih landai, serta shimmer tepi Senja Cyan diturunkan kekuatannya di mode terang agar tidak terbaca sebagai garis keras. Mode gelap tidak berubah sama sekali.
+
 ### v1.9.0 (Build 249)
 
 - **Pemutar musik baru:** tampilan bersih yang menonjolkan sampul persegi 1:1 tanpa distorsi, dengan rim dan glow Liquid Glass yang mengikuti warna sampul lagu. Judul, artis, format file, bar progres gradien, dan kontrol putar tersusun rapi; lirik tidak ditampilkan secara bawaan.
