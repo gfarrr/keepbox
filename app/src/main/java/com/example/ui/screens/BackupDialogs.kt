@@ -247,6 +247,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 
 
@@ -2465,7 +2466,7 @@ fun InAppMusicPlayerView(
     // pemilik animasi yang saling membatalkan; di sini SATU
     // LaunchedEffect(playerPageKey) di dalam BoxWithConstraints
     // menjalankan morfosis + fade halaman, tanpa gerbang alpha:
-    // fade beta.13/14 tidak berubah dan selalu berakhir di 1.
+    // fade selalu berakhir di 1 (fallback 450ms, beta.16).
     // Placeholder sampul besar/header kosong; sampul asli
     // digambar lapisan morfosis di atas isi halaman. Shared-
     // element mini<->player tetap pada lapisan morfosis itu.
@@ -2500,11 +2501,19 @@ fun InAppMusicPlayerView(
         queueWasOpen = showQueue
     }
 
-    Box(
+    // BoxWithConstraints luar: ukuran acuan morfosis yang TIDAK
+    // berubah antar halaman. Dulu tinggi area dihitung dari
+    // BoxWithConstraints dalam yang padding bawahnya berubah
+    // per halaman; pada frame pertama balik ke Sampul nilai
+    // basi halaman Lirik tertangkap effect, target sampul
+    // jadi raksasa lalu menyusut mendadak di akhir (beta.15).
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("in_app_music_player")
     ) {
+      val playerOuterWidth = maxWidth
+      val playerOuterHeight = maxHeight
       Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2528,23 +2537,23 @@ fun InAppMusicPlayerView(
                 .fillMaxWidth()
         ) {
             val playerMaxWidth = maxWidth
-            val playerMaxHeight = maxHeight
             // Rect target deterministik: header Lirik/Antrian
             // selalu di (6dp, 0) ukuran 62dp; sampul besar
             // persegi di tengah horizontal dengan tepi atas
             // tetap dari rumus yang sama dipakai layout Sampul
             // di bawah, jadi placeholder dan sampul morfosis
             // selalu berimpit tanpa pengukuran layout.
-            // Tinggi area Sampul lebih pendek dari Lirik/Antrian
-            // (padding bawah setinggi kontrol); samakan acuan
-            // ukuran sampul besar di semua halaman agar fraksi
-            // morfosis konsisten dua arah.
-            val sampulAreaHeightDp = if (playerPageKey == 0) {
-                playerMaxHeight
-            } else {
-                (playerMaxHeight - controlsReserveDp).coerceAtLeast(0.dp)
-            }
-            val coverSideDp = minOf(playerMaxWidth, sampulAreaHeightDp * 0.62f)
+            // Tinggi area Sampul dari constraint LUAR yang stabil
+            // di semua halaman, selalu dikurangi ruang kontrol +
+            // 8dp: persis tinggi area dalam saat di Sampul, dan
+            // tidak pernah menangkap nilai basi frame pertama
+            // perpindahan halaman (penyebab sampul raksasa
+            // beta.15). Placeholder Sampul memakai bigCoverTopDp
+            // dan coverSideDp yang sama, jadi tetap berimpit.
+            val sampulAreaHeightDp =
+                (playerOuterHeight - controlsReserveDp - 8.dp)
+                    .coerceAtLeast(0.dp)
+            val coverSideDp = minOf(playerOuterWidth, sampulAreaHeightDp * 0.62f)
             val bigCoverTopDp = ((sampulAreaHeightDp - coverSideDp - 150.dp) / 2)
                 .coerceAtLeast(0.dp)
             val coverTargetRect = with(playerViewDensity) {
@@ -2557,35 +2566,92 @@ fun InAppMusicPlayerView(
                     Rect(6.dp.toPx(), 0f, 68.dp.toPx(), 62.dp.toPx())
                 }
             }
+            // Target terbaru untuk jaring pengaman retarget:
+            // bila target terkoreksi (mis. tinggi kontrol baru
+            // terukur) berbeda >2dp saat halaman sama, morfosis
+            // menyesuaikan di tengah jalan, bukan snap di akhir.
+            val latestCoverTarget by rememberUpdatedState(coverTargetRect)
             // Satu-satunya pemilik animasi halaman: morfosis
             // sampul + fade isi berjalan paralel dari effect
             // ber-kunci kunci halaman saja. Pengukuran layout
-            // tidak memiliki/membatalkan animasi. Toggle cepat:
+            // tidak memiliki/membatalkan animasi; watcher
+            // retarget hidup di dalam effect yang sama dan
+            // hanya bereaksi pada koreksi target. Toggle cepat:
             // effect lama dibatalkan, effect halaman terakhir
             // menganimasikan dari rect saat ini. Tanpa gerbang
-            // alpha: fade selalu selesai di 1.
+            // alpha: fade selalu selesai di 1 (fallback 450ms).
             LaunchedEffect(playerPageKey) {
+                val initialTarget = coverTargetRect
+                val retargetThresholdPx = with(playerViewDensity) { 2.dp.toPx() }
                 coroutineScope {
                     launch {
                         lastCoverTarget.pageKey = playerPageKey
-                        if (!coverRectPlaced) {
-                            coverRectPlaced = true
-                            coverRectAnim.snapTo(coverTargetRect)
-                        } else if (coverTargetRect != coverRectAnim.targetValue) {
-                            coverRectAnim.animateTo(
-                                coverTargetRect,
-                                spring(dampingRatio = 1.0f, stiffness = 195f)
-                            )
+                        coroutineScope {
+                            launch {
+                                snapshotFlow { latestCoverTarget }.collect { corrected ->
+                                    val currentTarget = coverRectAnim.targetValue
+                                    val correctedDiffers =
+                                        kotlin.math.abs(corrected.left - currentTarget.left) > retargetThresholdPx ||
+                                            kotlin.math.abs(corrected.top - currentTarget.top) > retargetThresholdPx ||
+                                            kotlin.math.abs(corrected.right - currentTarget.right) > retargetThresholdPx ||
+                                            kotlin.math.abs(corrected.bottom - currentTarget.bottom) > retargetThresholdPx
+                                    // Emisi awal yang sama dengan
+                                    // target awal bukan koreksi;
+                                    // animateTo utama yang jalan.
+                                    // Child launch sendiri: retarget
+                                    // membatalkan animateTo utama
+                                    // lewat mutator Animatable, dan
+                                    // pembatalan itu hanya mengenai
+                                    // child-nya, bukan watcher/scope.
+                                    if (correctedDiffers && corrected != initialTarget) {
+                                        launch {
+                                            coverRectAnim.animateTo(
+                                                corrected,
+                                                spring(dampingRatio = 1.0f, stiffness = 195f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            // Child launch sendiri dengan alasan
+                            // yang sama: dibatalkan retarget tidak
+                            // membatalkan effect halaman.
+                            launch {
+                                if (!coverRectPlaced) {
+                                    coverRectPlaced = true
+                                    coverRectAnim.snapTo(initialTarget)
+                                } else if (initialTarget != coverRectAnim.targetValue) {
+                                    coverRectAnim.animateTo(
+                                        initialTarget,
+                                        spring(dampingRatio = 1.0f, stiffness = 195f)
+                                    )
+                                }
+                            }
                         }
                     }
                     launch {
                         if (playerPageKey != lastPlayerPageKey) {
+                            val previousPageKey = lastPlayerPageKey
                             lastPlayerPageKey = playerPageKey
                             pageEnter.snapTo(0f)
-                            pageEnter.animateTo(
-                                1f,
-                                tween(durationMillis = 380, easing = PlayerSmoothEase)
-                            )
+                            // Isi/judul baru masuk setelah sampul
+                            // hampir mendarat (morfosis ~70-85%),
+                            // jadi judul tidak tertutup/dobel
+                            // lama. Lirik<->Antrian sampul tidak
+                            // bergerak: fade langsung tanpa jeda.
+                            val morphMoves = (previousPageKey == 0) != (playerPageKey == 0)
+                            withTimeoutOrNull(450L) {
+                                if (morphMoves) delay(160L)
+                                pageEnter.animateTo(
+                                    1f,
+                                    tween(durationMillis = 200, easing = PlayerSmoothEase)
+                                )
+                            }
+                            // Fallback eksplisit: alpha tidak
+                            // pernah nyangkut di bawah 1.
+                            if (pageEnter.value != 1f) {
+                                pageEnter.snapTo(1f)
+                            }
                         }
                     }
                 }
@@ -2597,8 +2663,12 @@ fun InAppMusicPlayerView(
                     .fillMaxSize()
                     .graphicsLayer {
                         // Alpha saja: scale/translation pada
-                        // daftar besar mahal di Vivo Far.
-                        alpha = 0.88f + 0.12f * pageEnter.value
+                        // daftar besar mahal di Vivo Far. Mulai
+                        // 0.35 (tidak pernah 0, tanpa gerbang)
+                        // agar judul/isi tidak menonjol di bawah
+                        // sampul yang masih meluncur, lalu penuh
+                        // saat sampul mendarat.
+                        alpha = 0.35f + 0.65f * pageEnter.value
                     }
             ) {
             when {
