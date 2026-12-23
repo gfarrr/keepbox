@@ -228,7 +228,10 @@ data class BackupSettingsState(
     val lyricsAiBaseUrl: String = "",
     val lyricsAiTemperature: Float = 0.3f,
     // Menu atas Koleksi yang disembunyikan pengguna (tampilan saja).
-    val collectionHiddenMenus: Set<String> = emptySet()
+    val collectionHiddenMenus: Set<String> = emptySet(),
+    // Mode Performa pilihan pengguna: efek visual diringankan.
+    // Mati secara bawaan agar tampilan sekarang tidak berubah.
+    val performanceModeEnabled: Boolean = false
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -306,6 +309,7 @@ class AppPreferencesRepository(private val context: Context) {
         val CHUNK_SIZE_MIB = intPreferencesKey("chunk_size_mib")
         val DARK_THEME_MODE = stringPreferencesKey("dark_theme_mode")
         val THEME_COLOR_PRESET = stringPreferencesKey("theme_color_preset")
+        val PERFORMANCE_MODE_ENABLED = booleanPreferencesKey("performance_mode_enabled_v1")
         val THEME_DEFAULT_SEEDED = booleanPreferencesKey("theme_default_seeded_v1")
         val AUTO_CLEAR_CACHE_INTERVAL = stringPreferencesKey("auto_clear_cache_interval")
         val LAST_CACHE_CLEARED_AT = longPreferencesKey("last_cache_cleared_at")
@@ -471,7 +475,8 @@ class AppPreferencesRepository(private val context: Context) {
             lyricsAiModel = prefs[Keys.LYRICS_AI_MODEL] ?: "",
             lyricsAiBaseUrl = prefs[Keys.LYRICS_AI_BASE_URL] ?: "",
             lyricsAiTemperature = (prefs[Keys.LYRICS_AI_TEMPERATURE] ?: 0.3f).coerceIn(0f, 2f),
-            collectionHiddenMenus = prefs[Keys.COLLECTION_HIDDEN_MENUS] ?: emptySet()
+            collectionHiddenMenus = prefs[Keys.COLLECTION_HIDDEN_MENUS] ?: emptySet(),
+            performanceModeEnabled = prefs[Keys.PERFORMANCE_MODE_ENABLED] ?: false
         )
     }
 
@@ -774,6 +779,14 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setPerformanceModeEnabled(enabled: Boolean) {
+        latestCachedSnapshot = latestCachedSnapshot.copy(performanceModeEnabled = enabled)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PERFORMANCE_MODE_ENABLED] = enabled
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
     suspend fun setAutoClearCacheInterval(interval: AutoClearCacheInterval) {
         latestCachedSnapshot = latestCachedSnapshot.copy(autoClearCacheInterval = interval)
         context.dataStore.edit { prefs ->
@@ -832,6 +845,7 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.LYRICS_AI_BASE_URL] = imported.lyricsAiBaseUrl
             prefs[Keys.LYRICS_AI_TEMPERATURE] = imported.lyricsAiTemperature.coerceIn(0f, 2f)
             prefs[Keys.COLLECTION_HIDDEN_MENUS] = imported.collectionHiddenMenus
+            prefs[Keys.PERFORMANCE_MODE_ENABLED] = imported.performanceModeEnabled
             latestCachedSnapshot = mapPreferences(prefs)
         }
         writeLifecycleMirror(latestCachedSnapshot)
