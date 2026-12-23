@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.7 (Build 239)
+
+- Perpindahan Sampul, Lirik, dan Antrian kini satu gerakan sinkron: sampul berpindah bersama halaman yang memudar di bawahnya dan selesai bersamaan, tanpa sampul tertinggal, sampul dobel, atau judul dobel.
+- Panel Lirik dan Antrian mengisi penuh ruang yang tersedia; kontrol melayang di atasnya sehingga tidak ada ruang kosong besar saat kontrol tersembunyi otomatis.
+
 ### v1.9.0-beta.6 (Build 238)
 
 - Antrian kini menampilkan thumbnail sampul tiap lagu; lagu tanpa sampul tetap memakai ikon musik.
