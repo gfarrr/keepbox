@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.8 (Build 240)
+
+- Memperbaiki halaman Lirik dan Antrian yang tidak bisa dibuka pada beta.7.
+- Perpindahan Sampul, Lirik, dan Antrian tetap satu gerakan sinkron: sampul dan halaman bergerak bersama dan selesai bersamaan.
+
 ### v1.9.0-beta.7 (Build 239)
 
 - Perpindahan Sampul, Lirik, dan Antrian kini satu gerakan sinkron: sampul berpindah bersama halaman yang memudar di bawahnya dan selesai bersamaan, tanpa sampul tertinggal, sampul dobel, atau judul dobel.
