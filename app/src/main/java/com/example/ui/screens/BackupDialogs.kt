@@ -15,6 +15,8 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector4D
+import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -248,6 +250,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 
+
+// Konverter eksplisit untuk Animatable<Rect>: Rect.VectorConverter
+// adalah extension yang tidak selalu ter-resolve tanpa import
+// khusus, jadi definisikan sendiri agar compile tidak bergantung
+// padanya.
+private val rectConverter: TwoWayConverter<Rect, AnimationVector4D> =
+    TwoWayConverter(
+        convertToVector = { rect ->
+            AnimationVector4D(rect.left, rect.top, rect.right, rect.bottom)
+        },
+        convertFromVector = { vector ->
+            Rect(vector.v1, vector.v2, vector.v3, vector.v4)
+        }
+    )
 
 fun formatMediaDurationMinutes(positionMs: Long, durationMs: Long): String {
     return tr("${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} menit", "${formatMmSs(positionMs)} / ${formatMmSs(durationMs)} min")
@@ -2471,7 +2487,7 @@ fun InAppMusicPlayerView(
         // lolos dari fade halaman dan terlihat sebagai bayangan
         // besar di atas Lirik/Antrian. Konten halaman memudar di
         // bawahnya, judul hanya satu, kontrol diam.
-        val coverRectAnim = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
+        val coverRectAnim = remember { Animatable(Rect.Zero, rectConverter) }
         var coverRectPlaced by remember { mutableStateOf(false) }
         // Posisi placeholder dan asal area halaman disimpan
         // terpisah lalu digabung di effect: urutan callback
