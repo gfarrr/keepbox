@@ -53,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -1187,7 +1188,7 @@ private fun AppModalsHost(
     AnimatedVisibility(
         visible = audioPreview != null,
         enter = fadeIn(animationSpec = tween(durationMillis = 90)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 240))
+        exit = fadeOut(animationSpec = tween(durationMillis = 160))
     ) {
         Box(
             modifier = Modifier
@@ -1207,12 +1208,24 @@ private fun AppModalsHost(
                 )
         )
     }
+    // Tutup via geser turun: offset sudah bergerak, fade keluar
+    // pendek saja agar menyatu dengan luncuran (beta.5; dulu fade
+    // spring kedua terasa diam). Tutup biasa tetap spring 1.0/195.
+    val closingBySwipeOffset by remember {
+        derivedStateOf { playerHeldOffset.value > 1f }
+    }
     AnimatedVisibility(
         visibleState = playerVisibilityState,
         // Jam fade sama dengan spring sampul (BitChord 1.0/195);
         // backdrop tetap pekat dini 90ms anti-ghost.
         enter = fadeIn(animationSpec = spring(dampingRatio = 1.0f, stiffness = 195f)),
-        exit = fadeOut(animationSpec = spring(dampingRatio = 1.0f, stiffness = 195f))
+        exit = fadeOut(
+            animationSpec = if (closingBySwipeOffset) {
+                tween(durationMillis = 170)
+            } else {
+                spring(dampingRatio = 1.0f, stiffness = 195f)
+            }
+        )
     ) {
         val effectiveAudioPreview = audioPreview ?: retainedAudioPreview
         if (effectiveAudioPreview != null) {
