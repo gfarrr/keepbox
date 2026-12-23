@@ -159,7 +159,10 @@ class MainActivity : ComponentActivity() {
             TelegramAutoBackupTheme(
                 themeMode = settings.darkThemeMode,
                 colorPresetName = settings.themeColorPreset,
-                isLowEndDevice = isLowEndDevice,
+                // Mode Performa pengguna memakai jalur render hemat yang
+                // sama dengan deteksi low-end otomatis (ambang otomatis
+                // tidak diubah); mati = tampilan persis seperti sekarang.
+                isLowEndDevice = isLowEndDevice || settings.performanceModeEnabled,
                 backupActive = activeTransfers.isNotEmpty()
             ) {
                 TelegramAutoBackupApp(viewModel = backupViewModel)
@@ -1105,6 +1108,7 @@ private fun SettingsRoute(
         onDismissCatalogImportPreview = viewModel::dismissCatalogImportPreview,
         onSendSnapshotToTelegram = viewModel::sendCatalogSnapshotToTelegram,
         onChangeThemeMode = viewModel::setDarkThemeMode,
+        onChangePerformanceMode = viewModel::setPerformanceModeEnabled,
         onChangeEqSettings = viewModel::setEqSettings,
         onChangeEqBassBoost = viewModel::setEqBassBoost,
         onChangeEqTrebleBoost = viewModel::setEqTrebleBoost,
