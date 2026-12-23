@@ -2419,27 +2419,39 @@ fun InAppMusicPlayerView(
 
     // Transisi Sampul/Lirik/Antrian: fondasi beta.5 yang
     // terbukti jalan di perangkat Far. Satu komposisi halaman,
-    // fade alpha saja 380ms SmoothEase, tanpa gerbang, tanpa
-    // morfosis rect, tanpa pengukuran placeholder (beta.6
-    // dobel/tertinggal, beta.7 halaman tidak bisa dibuka,
-    // beta.8 isi halaman hilang). Sampul besar terkomposisi di
-    // halaman Sampul, thumbnail header di Lirik/Antrian, keduanya
-    // shared-element mini<->player seperti beta.5. Alpha selalu
-    // berakhir di 1: effect ber-kunci hanya kunci halaman.
+    // fade alpha saja, tanpa gerbang, tanpa morfosis rect,
+    // tanpa pengukuran placeholder (beta.6 dobel/tertinggal,
+    // beta.7 halaman tidak bisa dibuka, beta.8 isi halaman
+    // hilang). Sampul besar terkomposisi di halaman Sampul,
+    // thumbnail header di Lirik/Antrian, keduanya
+    // shared-element mini<->player seperti beta.5.
+    //
+    // Beta.11 (audit animasi kadang hilang): Animatable lahir
+    // per halaman. Halaman baru mulai di alpha awal pada frame
+    // pertamanya (bukan tampil penuh dulu baru snap turun),
+    // alpha bergerak 0.35->1 agar benar-benar terlihat, dan
+    // tidak ada guard lastPlayerPageKey yang bisa nyangkut
+    // setelah buka-tutup cepat: kunci berubah = Animatable
+    // baru = animasi halaman terakhir selalu mulai dari awal.
+    // Halaman pertama saat player dibuka lahir di 1 (tanpa
+    // fade) lewat penanda sekali pakai di bawah; penanda itu
+    // tidak pernah menolak animasi halaman berikutnya.
     val playerPageKey = when {
         showQueue -> 2
         lyricsMode -> 1
         else -> 0
     }
-    val pageEnter = remember { Animatable(1f) }
-    var lastPlayerPageKey by remember { mutableIntStateOf(playerPageKey) }
-    LaunchedEffect(playerPageKey) {
-        if (playerPageKey != lastPlayerPageKey) {
-            lastPlayerPageKey = playerPageKey
-            pageEnter.snapTo(0f)
+    val initialPageEnterDone = remember { object { var done = false } }
+    val pageEnter = remember(playerPageKey) {
+        Animatable(if (initialPageEnterDone.done) 0f else 1f)
+    }
+    LaunchedEffect(pageEnter) {
+        if (!initialPageEnterDone.done) {
+            initialPageEnterDone.done = true
+        } else {
             pageEnter.animateTo(
                 1f,
-                tween(durationMillis = 380, easing = PlayerSmoothEase)
+                tween(durationMillis = 300, easing = PlayerSmoothEase)
             )
         }
     }
@@ -2489,7 +2501,7 @@ fun InAppMusicPlayerView(
                 .graphicsLayer {
                     // Alpha saja (beta.5): scale/translation pada
                     // daftar besar mahal di Vivo Far.
-                    alpha = 0.88f + 0.12f * pageEnter.value
+                    alpha = 0.35f + 0.65f * pageEnter.value
                 }
         ) {
             val playerMaxWidth = maxWidth
@@ -2994,7 +3006,7 @@ fun InAppMusicPlayerView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .graphicsLayer { alpha = pageEnter.value },
+                    .graphicsLayer { alpha = 0.35f + 0.65f * pageEnter.value },
                 contentAlignment = Alignment.Center
             ) {
             if (!lyricsMode && !showQueue && currentLyric != null) {
