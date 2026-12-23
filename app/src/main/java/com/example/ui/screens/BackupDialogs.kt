@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -2498,16 +2499,50 @@ fun InAppMusicPlayerView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .graphicsLayer {
-                    // Alpha saja (beta.5): scale/translation pada
-                    // daftar besar mahal di Vivo Far.
-                    alpha = 0.35f + 0.65f * pageEnter.value
-                }
         ) {
             val playerMaxWidth = maxWidth
             val playerMaxHeight = maxHeight
-            when {
-                showQueue -> {
+            // Beta.12: AnimatedContent membungkus area halaman agar
+            // halaman lama+baru hidup bersamaan selama transisi;
+            // shared-element cover besar<->thumbnail header jadi
+            // selalu terpasangkan (sebelumnya when biasa: kadang
+            // mengecil halus, kadang loncat). Fade saja, tanpa
+            // SizeTransform (ukuran area tetap); fade-out lama
+            // 120ms agar judul dobel tidak lama terlihat, fade-in
+            // 300ms SmoothEase. Fade pageEnter beta.11 dilepas dari
+            // area halaman agar tidak dobel fade; preview lirik di
+            // kontrol tetap memakai pageEnter. Isi halaman dipilih
+            // dari kunci target AnimatedContent, bukan boolean
+            // saat ini, agar halaman keluar tetap menggambar
+            // dirinya sendiri selama fade-out.
+            AnimatedContent(
+                targetState = playerPageKey,
+                transitionSpec = {
+                    ContentTransform(
+                        targetContentEnter = fadeIn(
+                            animationSpec = tween(
+                                durationMillis = 300,
+                                easing = PlayerSmoothEase
+                            )
+                        ),
+                        initialContentExit = fadeOut(
+                            animationSpec = tween(durationMillis = 120)
+                        ),
+                        sizeTransform = null
+                    )
+                },
+                label = "music_player_page"
+            ) { page ->
+            // Antrian yang sedang fade-out tidak boleh memakai
+            // queueListState yang sama dengan Antrian masuk
+            // (toggle cepat keluar-masuk): satu LazyListState
+            // tidak bisa menempel di dua LazyColumn sekaligus.
+            val exitingQueueListState = rememberLazyListState()
+            val pageQueueListState =
+                if (page == playerPageKey) queueListState
+                else exitingQueueListState
+            when (page) {
+                2 -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
@@ -2558,7 +2593,7 @@ fun InAppMusicPlayerView(
                         }
                         Spacer(Modifier.height(8.dp))
                         LazyColumn(
-                            state = queueListState,
+                            state = pageQueueListState,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -2637,7 +2672,7 @@ fun InAppMusicPlayerView(
                     }
                 }
 
-                lyricsMode -> {
+                1 -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).then(swipeDownModifier),
@@ -2947,6 +2982,7 @@ fun InAppMusicPlayerView(
                         }
                     }
                 }
+            }
             }
         }
 
