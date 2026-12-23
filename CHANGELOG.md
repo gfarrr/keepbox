@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.5 (Build 235)
+
+- Preview lirik di sampul kini tersapu per kata dengan timing yang sama persis seperti halaman lirik.
+- Geser ke bawah untuk menutup pemutar menjadi satu gerakan kontinu tanpa jeda dan tanpa bayangan sampul tertinggal.
+- Perpindahan Sampul, Lirik, dan Antrian lebih ringan; warna turunan sampul berubah dengan satu timing yang seragam.
+
 ### v1.9.0-beta.4 (Build 234)
 
 - Equalizer: slider berubah langsung saat digeser, rentang ±12 dB langkah 0,5 dB, preset lebih lembut termasuk Hipdut, dan Penguat Suara −10 sampai +10 dB di Pengaturan.
