@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.10 (Build 242)
+
+- Mode Performa baru di Pengaturan → Tampilan Liquid Glass (mati secara bawaan): saat aktif, efek kaca, shimmer Senja Cyan, dan animasi orb Beranda diringankan serta thumbnail diperkecil agar lebih enteng di perangkat lemah. Saat mati, tampilan penuh seperti sebelumnya. Hanya visual; backup dan data tidak berubah.
+
 ### v1.9.0-beta.9 (Build 241)
 
 - Perpindahan Sampul, Lirik, dan Antrian kembali ke fondasi beta.5 yang terbukti stabil: satu halaman, fade sederhana, sampul besar di Sampul dan thumbnail di header Lirik/Antrian. Memperbaiki isi halaman yang hilang pada beta.8.
