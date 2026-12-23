@@ -185,6 +185,7 @@ fun SettingsScreen(
     onSendSnapshotToTelegram: () -> Unit,
     onChangeThemeMode: (String) -> Unit,
     onChangeThemeColorPreset: (String) -> Unit = {},
+    onChangePerformanceMode: (Boolean) -> Unit = {},
     onChangeEqSettings: (Boolean, String, List<Int>) -> Unit = { _, _, _ -> },
     onChangeEqBassBoost: (Int) -> Unit = {},
     onChangeEqTrebleBoost: (Int) -> Unit = {},
@@ -2547,6 +2548,22 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 14.dp),
+                            color = glass.divider
+                        )
+
+                        SettingToggleRow(
+                            title = com.example.ui.tr("Mode Performa", "Performance Mode"),
+                            subtitle = com.example.ui.tr(
+                                "Efek kaca, shimmer, dan animasi orb diringankan agar lebih enteng di perangkat lemah. Mati = tampilan penuh seperti sekarang.",
+                                "Lightens glass effects, shimmer, and orb animation for weaker devices. Off = full look as now."
+                            ),
+                            checked = settings.performanceModeEnabled,
+                            onCheckedChange = onChangePerformanceMode,
+                            toggleModifier = Modifier.testTag("toggle_performance_mode")
+                        )
 
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 14.dp),
