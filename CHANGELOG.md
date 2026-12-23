@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.0-beta.11 (Build 243)
+
+- Animasi perpindahan Sampul, Lirik, dan Antrian kini konsisten: setiap halaman memudar masuk dari frame pertama dan selalu mulai dari awal, termasuk setelah buka-tutup cepat, di mode biasa maupun Mode Performa.
+
 ### v1.9.0-beta.10 (Build 242)
 
 - Mode Performa baru di Pengaturan → Tampilan Liquid Glass (mati secara bawaan): saat aktif, efek kaca, shimmer Senja Cyan, dan animasi orb Beranda diringankan serta thumbnail diperkecil agar lebih enteng di perangkat lemah. Saat mati, tampilan penuh seperti sebelumnya. Hanya visual; backup dan data tidak berubah.
