@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +52,13 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonPin
@@ -65,6 +73,8 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -106,7 +116,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.backup.CatalogImportPreview
+import com.example.data.db.BackupItemEntity
 import com.example.data.db.DeletedTombstoneEntity
+import com.example.data.db.collectionItemKey
 import com.example.data.db.MonitoredFolderEntity
 import com.example.data.prefs.AutoClearCacheInterval
 import com.example.data.prefs.BackupSettingsState
@@ -201,6 +213,14 @@ fun SettingsScreen(
     onChangeLyricsAiTemperature: (Float) -> Unit = {},
     onSaveLyricsAiApiKey: (String, String) -> Unit = { _, _ -> },
     onClearLyricsAiApiKey: (String) -> Unit = {},
+    hiddenItems: List<BackupItemEntity> = emptyList(),
+    hiddenFavoriteItemKeys: Set<String> = emptySet(),
+    onOpenHiddenFiles: () -> Unit = {},
+    onHiddenItemClick: (BackupItemEntity) -> Unit = {},
+    onUnhideItem: (BackupItemEntity) -> Unit = {},
+    onToggleHiddenFavorite: (BackupItemEntity) -> Unit = {},
+    onViewHiddenDetail: (BackupItemEntity) -> Unit = {},
+    onDeleteHiddenItem: (BackupItemEntity) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
     onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
@@ -359,6 +379,19 @@ fun SettingsScreen(
                         iconTint = glass.accentViolet,
                         testTag = "settings_menu_catalog",
                         onClick = { selectedCategory = SettingsCategory.CATALOG }
+                    )
+                    SettingsMenuDivider()
+                    SettingsMenuRow(
+                        icon = Icons.Default.VisibilityOff,
+                        title = com.example.ui.tr("File Tersembunyi", "Hidden Files"),
+                        // Tanpa jumlah file: hitungan membocorkan keberadaan.
+                        subtitle = com.example.ui.tr("PIN mati", "PIN off"),
+                        iconTint = glass.accentViolet,
+                        testTag = "settings_menu_hidden_files",
+                        onClick = {
+                            onOpenHiddenFiles()
+                            selectedCategory = SettingsCategory.HIDDEN_FILES
+                        }
                     )
                     SettingsMenuDivider()
                     SettingsMenuRow(
@@ -1578,8 +1611,8 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                                     Text(
                                         com.example.ui.tr(
-                                            "File JSON memuat katalog file, folder, Love, seluruh pengaturan, dan arsip file terhapus permanen.",
-                                            "The JSON file contains the file catalog, folders, Love, all settings, and the permanently-deleted archive."
+                                            "File JSON memuat katalog file, folder, Love, file tersembunyi (nama filenya ikut terbaca, jangan bagikan file ini ke orang lain), seluruh pengaturan, dan arsip file terhapus permanen.",
+                                            "The JSON file contains the file catalog, folders, Love, hidden files (their names are readable in it, do not share this file), all settings, and the permanently-deleted archive."
                                         )
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
@@ -1640,11 +1673,11 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                                     Text(
                                         com.example.ui.tr(
-                                            "Isi file: ${preview.itemCount} file, ${preview.folderCount} folder, ${preview.favoriteCount} Love, ${preview.tombstoneCount} arsip terhapus permanen" +
+                                            "Isi file: ${preview.itemCount} file, ${preview.folderCount} folder, ${preview.favoriteCount} Love, ${preview.hiddenCount} file tersembunyi, ${preview.tombstoneCount} arsip terhapus permanen" +
                                                 (if (preview.hasSettings) ", pengaturan lengkap" else "") +
                                                 (if (preview.hasApiKeys) ", API key" else "") +
                                                 (if (preview.hasBotTokens) ", token bot" else "") + ".",
-                                            "File contents: ${preview.itemCount} files, ${preview.folderCount} folders, ${preview.favoriteCount} Love, ${preview.tombstoneCount} permanently-deleted records" +
+                                            "File contents: ${preview.itemCount} files, ${preview.folderCount} folders, ${preview.favoriteCount} Love, ${preview.hiddenCount} hidden files, ${preview.tombstoneCount} permanently-deleted records" +
                                                 (if (preview.hasSettings) ", complete settings" else "") +
                                                 (if (preview.hasApiKeys) ", API keys" else "") +
                                                 (if (preview.hasBotTokens) ", bot tokens" else "") + "."
@@ -1690,12 +1723,12 @@ fun SettingsScreen(
                                                         "Only for schema v2 indexes. This file is schema v${preview.schemaVersion}, so Merge is the only mode."
                                                     )
                                                     importKeepCurrentConfig -> com.example.ui.tr(
-                                                        "Katalog, folder, dan Love disamakan seperti perangkat asal, tetapi konfigurasi dan tampilan perangkat ini dipertahankan (jadi tidak 100%). Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
-                                                        "Catalog, folders, and Love are made like the source device, but this device's configuration and appearance are kept (so not 100%). About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
+                                                        "Katalog, folder, Love, dan file tersembunyi disamakan seperti perangkat asal, tetapi konfigurasi dan tampilan perangkat ini dipertahankan (jadi tidak 100%). Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
+                                                        "Catalog, folders, Love, and hidden files are made like the source device, but this device's configuration and appearance are kept (so not 100%). About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
                                                     )
                                                     else -> com.example.ui.tr(
-                                                        "Perangkat ini dibuat 100% seperti perangkat asal: katalog, folder, Love, pengaturan, dan tampilan. Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
-                                                        "This device is made 100% like the source device: catalog, folders, Love, settings, and appearance. About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
+                                                        "Perangkat ini dibuat 100% seperti perangkat asal: katalog, folder, Love, file tersembunyi, pengaturan, dan tampilan. Sekitar ${preview.exactRemovalEstimate} item lokal selesai yang tidak ada di file dibuang dari indeks saja (pesan Telegram tidak disentuh, file lokal tidak disembunyikan dan bisa muncul lagi sebagai belum tercadangkan kecuali ada di arsip terhapus).",
+                                                        "This device is made 100% like the source device: catalog, folders, Love, hidden files, settings, and appearance. About ${preview.exactRemovalEstimate} completed local items not in the file are removed from the index only (Telegram messages untouched, local files are not hidden and may reappear as not backed up unless they are in the deleted archive)."
                                                     )
                                                 },
                                                 style = MaterialTheme.typography.bodySmall
@@ -1771,6 +1804,190 @@ fun SettingsScreen(
                                 }
                             }
                         )
+                    }
+                }
+            }
+            SettingsCategory.HIDDEN_FILES -> {
+                item {
+                    LiquidGlassCard {
+                        LiquidSectionHeader(
+                            icon = Icons.Default.VisibilityOff,
+                            title = com.example.ui.tr("File Tersembunyi", "Hidden Files"),
+                            subtitle = com.example.ui.tr("PIN mati", "PIN off"),
+                            iconTint = glass.accentViolet
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = com.example.ui.tr(
+                                "File di sini disembunyikan dari Koleksi, pencarian, dan hitungan Beranda. Ini bukan enkripsi: file tetap terlihat di galeri perangkat dan di chat tujuan backup, dan auto-backup tetap berjalan.",
+                                "Files here are hidden from the Collection, search, and Home counts. This is not encryption: files stay visible in the device gallery and the backup chat, and auto-backup keeps running."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                    }
+                }
+                if (hiddenItems.isEmpty()) {
+                    item {
+                        LiquidGlassCard {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    Icons.Default.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = glass.accentCyan,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    com.example.ui.tr("Belum Ada File Tersembunyi", "No Hidden Files Yet"),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = glass.textPrimary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    com.example.ui.tr(
+                                        "Sembunyikan file dari menu titik tiga di Koleksi, lalu file itu hanya bisa dibuka dari sini.",
+                                        "Hide a file from the three-dot menu in the Collection, and it can only be opened from here."
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = glass.textSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(hiddenItems.size) { index ->
+                        val item = hiddenItems[index]
+                        var menuExpanded by remember(item.id) { mutableStateOf(false) }
+                        val isFavorite = collectionItemKey(item) in hiddenFavoriteItemKeys
+                        LiquidGlassCard(
+                            onClick = { onHiddenItemClick(item) },
+                            modifier = Modifier.testTag("hidden_item_${item.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(glass.glassSurfaceElevated),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = when (item.category) {
+                                            "PHOTO" -> Icons.Default.Image
+                                            "VIDEO" -> Icons.Default.Movie
+                                            "MUSIC" -> Icons.Default.AudioFile
+                                            else -> Icons.Default.InsertDriveFile
+                                        },
+                                        contentDescription = null,
+                                        tint = glass.accentCyan,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = glass.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = glass.textSecondary
+                                    )
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { menuExpanded = true },
+                                        modifier = Modifier.testTag("btn_hidden_more_${item.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = com.example.ui.tr("Opsi File Tersembunyi", "Hidden File Options"),
+                                            tint = glass.textSecondary
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                        shape = RoundedCornerShape(28.dp),
+                                        containerColor = glass.dialogSurface,
+                                        shadowElevation = 16.dp
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(com.example.ui.tr("Tampilkan Lagi", "Show Again")) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Visibility, null, tint = glass.accentCyan)
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onUnhideItem(item)
+                                            },
+                                            modifier = Modifier.testTag("menu_unhide_${item.id}")
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (isFavorite) com.example.ui.tr("Hapus dari Love", "Remove from Love")
+                                                    else com.example.ui.tr("Tandai Love", "Mark as Love")
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (isFavorite) Icons.Default.Favorite
+                                                    else Icons.Default.FavoriteBorder,
+                                                    null,
+                                                    tint = Color(0xFFF472B6)
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onToggleHiddenFavorite(item)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(com.example.ui.tr("Rincian Status & SHA-256", "Status & SHA-256 Details")) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Info, null, tint = glass.textSecondary)
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onViewHiddenDetail(item)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    com.example.ui.tr("Hapus File...", "Delete File..."),
+                                                    color = glass.statusError,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Delete, null, tint = glass.statusError)
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onDeleteHiddenItem(item)
+                                            },
+                                            modifier = Modifier.testTag("menu_hidden_delete_${item.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2670,7 +2887,7 @@ fun SettingsScreen(
 /** Kategori sub-halaman Pengaturan; judul dipakai di header sub-halaman. */
 private enum class SettingsCategory {
     BACKUP_BOT, LOGGING_BOT, NOTIFICATION_BOT, NETWORK, UPLOAD_PERFORMANCE,
-    AUTO_BACKUP, PREVIEW_CACHE, CATALOG, APPEARANCE, EQUALIZER, LANGUAGE;
+    AUTO_BACKUP, PREVIEW_CACHE, CATALOG, HIDDEN_FILES, APPEARANCE, EQUALIZER, LANGUAGE;
 
     val title: String
         get() = when (this) {
@@ -2682,6 +2899,7 @@ private enum class SettingsCategory {
             AUTO_BACKUP -> com.example.ui.tr("Auto Backup & Kategori", "Auto Backup & Categories")
             PREVIEW_CACHE -> com.example.ui.tr("Cache Pratinjau", "Preview Cache")
             CATALOG -> com.example.ui.tr("Katalog & Pemulihan Indeks", "Catalog & Index Recovery")
+            HIDDEN_FILES -> com.example.ui.tr("File Tersembunyi", "Hidden Files")
             APPEARANCE -> com.example.ui.tr("Tampilan Liquid Glass", "Liquid Glass Appearance")
             EQUALIZER -> com.example.ui.tr("Equalizer Musik", "Music Equalizer")
             LANGUAGE -> com.example.ui.tr("Bahasa", "Language")

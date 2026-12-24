@@ -88,6 +88,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -653,6 +654,7 @@ fun CollectionScreen(
     onCreateFolderAndAddItem: (BackupItemEntity, String) -> Unit = { _, _ -> },
     onRemoveItemFromFolder: (BackupItemEntity) -> Unit = {},
     onToggleFavorite: (BackupItemEntity) -> Unit = {},
+    onHideItem: (BackupItemEntity) -> Unit = {},
     hiddenMenus: Set<String> = emptySet(),
     bottomContentPadding: Dp = 115.dp
 ) {
@@ -1432,7 +1434,8 @@ fun CollectionScreen(
                                                             isInOpenFolder = selectedTab == CollectionTab.FOLDER && openFolderId != null,
                                                             onToggleFavorite = onToggleFavorite,
                                                             onAddToFolderClick = { addToFolderForItem = it },
-                                                            onRemoveFromFolderClick = onRemoveItemFromFolder
+                                                            onRemoveFromFolderClick = onRemoveItemFromFolder,
+                                        onHideItem = onHideItem
                                                         )
                                                     }
                                                 }
@@ -1464,7 +1467,8 @@ fun CollectionScreen(
                                         isInOpenFolder = selectedTab == CollectionTab.FOLDER && openFolderId != null,
                                         onToggleFavorite = onToggleFavorite,
                                         onAddToFolderClick = { addToFolderForItem = it },
-                                        onRemoveFromFolderClick = onRemoveItemFromFolder
+                                        onRemoveFromFolderClick = onRemoveItemFromFolder,
+                                                            onHideItem = onHideItem
                                     )
                                 }
                             }
@@ -1499,6 +1503,7 @@ fun CollectionScreen(
                 title = tr("Masukkan ${selectedItemIds.size} File ke Folder", "Add ${selectedItemIds.size} Files to Folder"),
                 folders = folders,
                 folderMemberships = folderMemberships,
+                visibleItemKeys = folderSourceItems.mapTo(HashSet()) { collectionItemKey(it) },
                 onPickFolder = { folder ->
                     showAddSelectedToFolder = false
                     onAddSelectedToFolder(folder.id, folder.name)
@@ -1516,6 +1521,7 @@ fun CollectionScreen(
                 title = tr("Masukkan ke Folder", "Add to Folder"),
                 folders = folders,
                 folderMemberships = folderMemberships,
+                visibleItemKeys = folderSourceItems.mapTo(HashSet()) { collectionItemKey(it) },
                 onPickFolder = { folder ->
                     addToFolderForItem = null
                     onAddItemToFolder(targetItem, folder.id, folder.name)
@@ -2206,7 +2212,8 @@ private fun GalleryGridTile(
     isInOpenFolder: Boolean = false,
     onToggleFavorite: (BackupItemEntity) -> Unit = {},
     onAddToFolderClick: (BackupItemEntity) -> Unit = {},
-    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {}
+    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {},
+    onHideItem: (BackupItemEntity) -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     val item = cell.item
@@ -2333,7 +2340,8 @@ private fun GalleryGridTile(
                         isInOpenFolder = isInOpenFolder,
                         onToggleFavoriteClick = { onToggleFavorite(item) },
                         onAddToFolderClick = { onAddToFolderClick(item) },
-                        onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
+                        onRemoveFromFolderClick = { onRemoveFromFolderClick(item) },
+                        onHideItemClick = { onHideItem(item) }
                     )
                 }
             }
@@ -2427,7 +2435,8 @@ private fun CollectionItemCard(
     isInOpenFolder: Boolean = false,
     onToggleFavorite: (BackupItemEntity) -> Unit = {},
     onAddToFolderClick: (BackupItemEntity) -> Unit = {},
-    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {}
+    onRemoveFromFolderClick: (BackupItemEntity) -> Unit = {},
+    onHideItem: (BackupItemEntity) -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     val item = cell.item
@@ -2638,7 +2647,8 @@ private fun CollectionItemCard(
                                 isInOpenFolder = isInOpenFolder,
                                 onToggleFavoriteClick = { onToggleFavorite(item) },
                                 onAddToFolderClick = { onAddToFolderClick(item) },
-                                onRemoveFromFolderClick = { onRemoveFromFolderClick(item) }
+                                onRemoveFromFolderClick = { onRemoveFromFolderClick(item) },
+                        onHideItemClick = { onHideItem(item) }
                             )
                         }
                     }
@@ -2668,7 +2678,8 @@ private fun CollectionItemDropdownMenu(
     isInOpenFolder: Boolean = false,
     onToggleFavoriteClick: () -> Unit = {},
     onAddToFolderClick: () -> Unit = {},
-    onRemoveFromFolderClick: () -> Unit = {}
+    onRemoveFromFolderClick: () -> Unit = {},
+    onHideItemClick: () -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
     DropdownMenu(
@@ -2723,6 +2734,22 @@ private fun CollectionItemDropdownMenu(
                 onToggleFavoriteClick()
             },
             modifier = Modifier.testTag("menu_toggle_love_${item.id}")
+        )
+
+        DropdownMenuItem(
+            text = { Text(tr("Sembunyikan", "Hide")) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.VisibilityOff,
+                    contentDescription = null,
+                    tint = glass.textSecondary
+                )
+            },
+            onClick = {
+                onDismiss()
+                onHideItemClick()
+            },
+            modifier = Modifier.testTag("menu_hide_${item.id}")
         )
 
         DropdownMenuItem(
@@ -3049,7 +3076,10 @@ private fun CollectionFolderList(
         }
         gridItems(visibleFolders, key = { "folder_${it.id}" }) { folder ->
             var menuExpanded by remember(folder.id) { mutableStateOf(false) }
-            val itemCount = folderMemberships[folder.id]?.size ?: 0
+            // Hitungan hanya anggota yang terlihat: file tersembunyi
+            // tidak ikut terhitung (items sudah tersaring gerbang merge).
+            val itemCount = folderMemberships[folder.id].orEmpty()
+                .count { it in itemsByKey }
             val coverItem = coverItemFor(folder)
             // Tanpa clip di Column luar: clip RoundedCornerShape(18.dp) di sini
             // memotong glyph kiri-bawah teks jumlah item (baris terbawah tile,
@@ -3137,6 +3167,7 @@ private fun CollectionFolderPickerDialog(
     title: String,
     folders: List<CollectionFolderEntity>,
     folderMemberships: Map<Long, Set<String>>,
+    visibleItemKeys: Set<String>? = null,
     onPickFolder: (CollectionFolderEntity) -> Unit,
     onCreateFolderClick: () -> Unit,
     onDismiss: () -> Unit
@@ -3165,7 +3196,12 @@ private fun CollectionFolderPickerDialog(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
                 folders.forEach { folder ->
-                    val itemCount = folderMemberships[folder.id]?.size ?: 0
+                    val itemCount = if (visibleItemKeys == null) {
+                        folderMemberships[folder.id]?.size ?: 0
+                    } else {
+                        folderMemberships[folder.id].orEmpty()
+                            .count { it in visibleItemKeys }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
