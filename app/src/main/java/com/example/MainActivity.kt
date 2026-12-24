@@ -961,6 +961,7 @@ private fun CollectionRoute(
         onCreateFolderAndAddItem = viewModel::createFolderAndAddItem,
         onRemoveItemFromFolder = viewModel::removeItemFromOpenFolder,
         onToggleFavorite = viewModel::toggleFavoriteItem,
+        onHideItem = viewModel::hideCollectionItem,
         bottomContentPadding = bottomContentPadding
     )
 }
@@ -1024,6 +1025,8 @@ private fun SettingsRoute(
     val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
     val notificationAccessGranted by viewModel.notificationListenerAccessGranted.collectAsStateWithLifecycle()
     val lyricsAiProvidersWithKey by viewModel.lyricsAiProvidersWithKey.collectAsStateWithLifecycle()
+    val hiddenItems by viewModel.hiddenCatalogItems.collectAsStateWithLifecycle()
+    val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
     // Beta.15: sub-layar berat tidak dipulihkan otomatis setelah ANR.
     var showNotificationForwarding by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -1125,6 +1128,14 @@ private fun SettingsRoute(
         onSaveLyricsAiApiKey = viewModel::saveLyricsAiApiKey,
         onClearLyricsAiApiKey = viewModel::clearLyricsAiApiKey,
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
+        hiddenItems = hiddenItems,
+        hiddenFavoriteItemKeys = favoriteItemKeys,
+        onOpenHiddenFiles = viewModel::onHiddenFilesOpened,
+        onHiddenItemClick = viewModel::onHiddenItemPrimaryClick,
+        onUnhideItem = viewModel::unhideCollectionItem,
+        onToggleHiddenFavorite = viewModel::toggleFavoriteItem,
+        onViewHiddenDetail = viewModel::openItemDetail,
+        onDeleteHiddenItem = viewModel::requestDeleteCollectionItem,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
         onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval,
