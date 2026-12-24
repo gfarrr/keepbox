@@ -262,7 +262,8 @@ fun SettingsScreen(
     // Keluar sub-halaman, pindah tab, atau aplikasi ke latar = terkunci lagi.
     val pinContext = LocalContext.current
     val pinManager = remember {
-        HiddenFilesPinManager(ServiceLocator.tokenStore, ServiceLocator.backupClient)
+        val locator = ServiceLocator.getInstance(pinContext.applicationContext)
+        HiddenFilesPinManager(locator.tokenStore, locator.backupClient)
     }
     var pinEnabled by remember { mutableStateOf(pinManager.isPinEnabled()) }
     var vaultUnlocked by remember { mutableStateOf(false) }
