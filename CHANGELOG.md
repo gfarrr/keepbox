@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.1 (Build 252)
+
+- Memperbaiki garis-garis dan pita pucat pada permukaan kaca serta tombol sekunder di mode terang: kilau putih material Liquid Glass dilembutkan khusus mode terang, shimmer tepi Senja Cyan diturunkan kekuatannya di mode terang, dan bayangan tombol sekunder dimatikan khusus mode terang karena terlihat menembus latar tombol yang tembus pandang.
+- Warna Senja Cyan mode terang dihidupkan: perpaduan biru dan oranye dibuat lebih segar seperti pill navigasi Beranda, latar dan tint kaca tidak lagi kusam, dan knob sakelar menjadi putih di mode terang.
+- Efek kaca, animasi, dan mode gelap tidak berubah sama sekali.
+
 ### v1.9.1-beta.2 (Build 251)
 
 - Memperbaiki pita pucat di tengah tombol sekunder mode terang: bayangan tombol dimatikan khusus mode terang karena terlihat menembus latar tombol yang tembus pandang. Warna Senja Cyan mode terang dihidupkan, perpaduan biru dan oranye dibuat lebih segar seperti pill navigasi Beranda, dan knob sakelar menjadi putih di mode terang. Efek kaca, shimmer, dan mode gelap tidak berubah sama sekali.
