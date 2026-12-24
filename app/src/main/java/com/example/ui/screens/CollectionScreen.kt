@@ -218,7 +218,7 @@ private fun Modifier.moreButtonGlass(): Modifier = this
  * menutupi kartu grid kecil. 36dp sesuai mockup yang disetujui Far.
  */
 @Composable
-private fun GlassMoreButton(
+internal fun GlassMoreButton(
     sizeDp: Int,
     iconSizeDp: Int,
     contentDescription: String,
@@ -1898,7 +1898,7 @@ fun BackupStatusCornerBadge(
  * 3. Untuk item visual Hanya Cloud (Foto, Video, Musik), memuat sampul dari irisan kecil Telegram secara lazy dengan pembatalan otomatis saat scroll.
  */
 @Composable
-private fun CollectionVisualCoverOrIcon(
+internal fun CollectionVisualCoverOrIcon(
     item: BackupItemEntity,
     descriptor: UniversalFileDescriptor,
     isPhoto: Boolean,
