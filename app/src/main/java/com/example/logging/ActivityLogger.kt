@@ -144,8 +144,30 @@ class ActivityLogger(
         message: String,
         expectedGeneration: Long
     ) {
-        val safeTitle = sanitizeLogContent(title)
-        val safeMessage = sanitizeLogContent(message)
+        // v1.9.5-beta.1: nama file tersembunyi tidak boleh masuk log
+        // lokal maupun log Telegram. Nama diambil dari itemKey
+        // (name:<nama>:<ukuran>) dan diganti generik, case-insensitive.
+        val hiddenNames = runCatching {
+            dao.getAllCollectionHiddenItems().mapNotNull { row ->
+                val key = row.itemKey
+                if (!key.startsWith("name:")) {
+                    null
+                } else {
+                    key.removePrefix("name:")
+                        .substringBeforeLast(":", "")
+                        .takeIf { it.isNotBlank() }
+                }
+            }
+        }.getOrDefault(emptyList())
+        fun redactHiddenNames(text: String): String {
+            var out = text
+            for (name in hiddenNames) {
+                out = out.replace(name, "File tersembunyi", ignoreCase = true)
+            }
+            return out
+        }
+        val safeTitle = redactHiddenNames(sanitizeLogContent(title))
+        val safeMessage = redactHiddenNames(sanitizeLogContent(message))
         val now = System.currentTimeMillis()
         val upperCategory = category.uppercase()
         val isLocalForensicCategory = upperCategory in LOCAL_DIAGNOSTIC_CATEGORIES
