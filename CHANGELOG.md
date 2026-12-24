@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.5 (Build 257)
+
+- **Perbaikan kode lupa PIN:** kolom kode/PIN kini dikosongkan setelah salah dan saat meminta kode baru, sehingga kode lama yang salah tidak terkirim ulang saat verifikasi kode berikutnya. State kode dimuat ulang setelah pengiriman Telegram agar tidak menimpa perubahan lain, dan cache vault terenkripsi dikunci pada isi berkas persis agar state kode terbaru tidak tertimpa salinan basi.
+
 ### v1.9.5-beta.4 (Build 256)
 
 - **PIN opsional File Tersembunyi:** aktifkan dari Pengaturan → File Tersembunyi. PIN 4-6 digit diminta setiap membuka File Tersembunyi, terkunci lagi saat keluar halaman, pindah tab, atau aplikasi ke latar. PIN disimpan sebagai hash PBKDF2 bersalt di vault terenkripsi, percobaan salah beruntun dikunci sementara secara bertingkat, dan layar PIN/brankas dilindungi dari tangkapan layar selama PIN aktif. Mengganti atau mematikan PIN wajib PIN lama atau kode Telegram.
