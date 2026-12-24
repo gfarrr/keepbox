@@ -1,0 +1,206 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.network.BaseTelegramBotClient
+import com.example.network.TelegramApiResult
+import com.example.security.BotConfigStatus
+import com.example.security.HiddenFilesPinManager
+import com.example.security.SecureTokenStore
+import com.example.security.VerifiedBotConfig
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * v1.9.5-beta.3: PIN opsional File Tersembunyi + OTP lupa PIN.
+ * Yang dijaga: PIN benar/salah, lockout persisten bertingkat, OTP
+ * sekali pakai dengan batas percobaan, kode baru membatalkan kode lama,
+ * cooldown/batas kirim, bot belum siap tidak mengirim, dan PIN/kode
+ * tidak pernah tersimpan plaintext di vault.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class HiddenFilesPinTest {
+
+    private class FakeBotClient : BaseTelegramBotClient() {
+        var failSend = false
+        val sentTexts = mutableListOf<String>()
+        val deletedMessageIds = mutableListOf<Long>()
+        private var nextMessageId = 100L
+
+        override suspend fun sendMessage(
+            token: String,
+            chatId: Long,
+            text: String
+        ): TelegramApiResult<Long> {
+            if (failSend) {
+                return TelegramApiResult.Error(0, -1, "offline", true)
+            }
+            sentTexts += text
+            return TelegramApiResult.Success(nextMessageId++)
+        }
+
+        override suspend fun deleteMessage(
+            token: String,
+            chatId: Long,
+            messageId: Long
+        ): TelegramApiResult<Boolean> {
+            deletedMessageIds += messageId
+            return TelegramApiResult.Success(true)
+        }
+
+        fun lastCode(): String =
+            Regex("""\d{6}""").find(sentTexts.last())!!.value
+    }
+
+    private fun readyConfig() = VerifiedBotConfig(
+        token = "123456789:AAEfake-token-for-test-only-1234567890",
+        botId = 123456789L,
+        botUsername = "fakebot",
+        botFirstName = "Fake",
+        verifiedChatId = 555L,
+        verifiedChatTitle = "Tujuan",
+        verifiedUserId = 555L,
+        verifiedAt = 1L,
+        lastCheckedAt = 1L,
+        lastCheckOk = true,
+        verificationStatus = BotConfigStatus.BERHASIL.name
+    )
+
+    private fun manager(
+        bot: FakeBotClient = FakeBotClient(),
+        withBot: Boolean = true
+    ): Triple<HiddenFilesPinManager, SecureTokenStore, FakeBotClient> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SecureTokenStore(context)
+        store.putVaultSlot("hidden_files_pin", "")
+        if (withBot) store.saveBackupBotConfig(readyConfig())
+        else store.clearBackupBotConfig()
+        return Triple(HiddenFilesPinManager(store, bot), store, bot)
+    }
+
+    @Test
+    fun pinFormatAndLockoutCurve() {
+        assertTrue(HiddenFilesPinManager.isValidPinFormat("1234"))
+        assertTrue(HiddenFilesPinManager.isValidPinFormat("123456"))
+        assertFalse(HiddenFilesPinManager.isValidPinFormat("123"))
+        assertFalse(HiddenFilesPinManager.isValidPinFormat("1234567"))
+        assertFalse(HiddenFilesPinManager.isValidPinFormat("12a4"))
+        assertEquals(0L, HiddenFilesPinManager.lockoutDurationMs(4))
+        assertEquals(30_000L, HiddenFilesPinManager.lockoutDurationMs(5))
+        assertEquals(60_000L, HiddenFilesPinManager.lockoutDurationMs(6))
+        assertEquals(30 * 60_000L, HiddenFilesPinManager.lockoutDurationMs(50))
+    }
+
+    @Test
+    fun pinSetVerifyWrongLockoutAndDisable() = runBlocking {
+        val (manager, store, _) = manager()
+        assertFalse(manager.isPinEnabled())
+        assertEquals(
+            HiddenFilesPinManager.PinResult.NoPin,
+            manager.verifyPin("1234")
+        )
+        manager.setPin("2468")
+        assertTrue(manager.isPinEnabled())
+        // PIN tidak plaintext di vault.
+        val slot = store.getVaultSlot("hidden_files_pin")!!
+        assertFalse(slot.contains("2468"))
+        assertEquals(
+            HiddenFilesPinManager.PinResult.Success,
+            manager.verifyPin("2468")
+        )
+        repeat(4) {
+            val wrong = manager.verifyPin("0000")
+            assertTrue(wrong is HiddenFilesPinManager.PinResult.Wrong)
+        }
+        val locked = manager.verifyPin("0000")
+        assertTrue(locked is HiddenFilesPinManager.PinResult.Locked)
+        // PIN benar pun ditolak selama lockout.
+        assertTrue(
+            manager.verifyPin("2468") is HiddenFilesPinManager.PinResult.Locked
+        )
+        assertTrue(manager.lockoutRemainingMs() > 0L)
+        manager.disablePin()
+        assertFalse(manager.isPinEnabled())
+        assertEquals(0L, manager.lockoutRemainingMs())
+    }
+
+    @Test
+    fun otpSendVerifyOnceDeleteAndBurn() = runBlocking {
+        val (manager, store, bot) = manager()
+        manager.setPin("1357")
+        assertEquals(
+            HiddenFilesPinManager.OtpSendResult.Sent,
+            manager.sendOtp()
+        )
+        val code = bot.lastCode()
+        // Kode tidak plaintext di vault.
+        assertFalse(store.getVaultSlot("hidden_files_pin")!!.contains(code))
+        // Cooldown kirim ulang.
+        assertTrue(manager.sendOtp() is HiddenFilesPinManager.OtpSendResult.Cooldown)
+        val wrongCode = if (code == "000000") "111111" else "000000"
+        val wrong = manager.verifyOtp(wrongCode)
+        assertTrue(wrong is HiddenFilesPinManager.OtpVerifyResult.Wrong)
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.Success,
+            manager.verifyOtp(code)
+        )
+        // Sekali pakai + pesan kode dihapus dari chat.
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
+            manager.verifyOtp(code)
+        )
+        assertEquals(listOf(100L), bot.deletedMessageIds)
+    }
+
+    @Test
+    fun otpBurnsAfterFiveWrongAndBotNotReady() = runBlocking {
+        val (manager, _, bot) = manager()
+        manager.setPin("1357")
+        assertEquals(HiddenFilesPinManager.OtpSendResult.Sent, manager.sendOtp())
+        val code = bot.lastCode()
+        val wrongCode = if (code == "000000") "111111" else "000000"
+        repeat(4) {
+            assertTrue(
+                manager.verifyOtp(wrongCode)
+                    is HiddenFilesPinManager.OtpVerifyResult.Wrong
+            )
+        }
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.Burned,
+            manager.verifyOtp(wrongCode)
+        )
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
+            manager.verifyOtp(code)
+        )
+
+        val (noBotManager, _, noBot) = manager(withBot = false)
+        assertEquals(
+            HiddenFilesPinManager.OtpSendResult.BotNotReady,
+            noBotManager.sendOtp()
+        )
+        assertTrue(noBot.sentTexts.isEmpty())
+    }
+
+    @Test
+    fun otpNetworkFailureLeavesNoActiveCode() = runBlocking {
+        val bot = FakeBotClient().apply { failSend = true }
+        val (manager, _, _) = manager(bot)
+        manager.setPin("1357")
+        assertEquals(
+            HiddenFilesPinManager.OtpSendResult.NetworkFailed,
+            manager.sendOtp()
+        )
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
+            manager.verifyOtp("123456")
+        )
+    }
+}
