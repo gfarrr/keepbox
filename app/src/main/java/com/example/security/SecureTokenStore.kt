@@ -471,6 +471,22 @@ class SecureTokenStore(private val context: Context) {
         }
     }
 
+    /**
+     * Slot generik vault terenkripsi untuk state keamanan lain
+     * (mis. hash PIN File Tersembunyi). Isinya ikut terenkripsi
+     * AES-256-GCM Keystore yang sama dan tidak pernah masuk indeks JSON.
+     */
+    fun getVaultSlot(key: String): String? {
+        val root = readVaultJson()
+        return root.optString(key, "").takeIf { it.isNotBlank() }
+    }
+
+    fun putVaultSlot(key: String, value: String) {
+        val root = readVaultJson()
+        if (value.isBlank()) root.remove(key) else root.put(key, value)
+        writeVaultJson(root)
+    }
+
     private fun clearBotConfig(key: String) {
         val root = readVaultJson()
         root.remove(key)
