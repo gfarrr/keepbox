@@ -252,10 +252,20 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    val completedCount: StateFlow<Int> = observeDaoOnIo { it.observeCompletedCount() }
+    // v1.9.5-beta.1: kunci file tersembunyi dari Koleksi. Satu sumber
+    // untuk gerbang filter Koleksi, Aktivitas, dan nama generik transfer.
+    val hiddenItemKeys: StateFlow<Set<String>> =
+        observeDaoOnIo { dao ->
+            dao.observeCollectionHiddenItems().map { rows ->
+                rows.mapTo(LinkedHashSet(rows.size)) { it.itemKey }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    // Badge Koleksi + total Beranda mengecualikan file tersembunyi.
+    val completedCount: StateFlow<Int> = observeDaoOnIo { it.observeVisibleCompletedCount() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), 0)
 
-    val totalBackedUpBytes: StateFlow<Long> = observeDaoOnIo { it.observeTotalBackedUpBytes() }
+    val totalBackedUpBytes: StateFlow<Long> = observeDaoOnIo { it.observeVisibleTotalBackedUpBytes() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), 0L)
 
     val queuedCount: StateFlow<Int> = observeDaoOnIo { it.observeQueuedCount() }
@@ -267,14 +277,14 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     val lastSuccessfulBackupTime: StateFlow<Long?> = observeDaoOnIo { it.observeLastSuccessfulBackupTime() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), null)
 
-    val activeTransferProgress: StateFlow<ActiveTransferProgress?> = flow {
+    private val rawActiveTransferProgress: StateFlow<ActiveTransferProgress?> = flow {
         val orch = withContext(kotlinx.coroutines.Dispatchers.IO) { locator.orchestrator }
         emitAll(orch.activeTransferFlow)
     }
         .flowOn(kotlinx.coroutines.Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), null)
 
-    val activeTransfersMap: StateFlow<Map<String, ActiveTransferProgress>> = flow {
+    private val rawActiveTransfersMap: StateFlow<Map<String, ActiveTransferProgress>> = flow {
         val orch = withContext(kotlinx.coroutines.Dispatchers.IO) { locator.orchestrator }
         emitAll(orch.activeTransfersMapFlow)
     }
@@ -313,16 +323,55 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         .map { it.first }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Kartu transfer Beranda/Aktivitas: nama file tersembunyi diganti
+    // generik, termasuk di catatan status yang memuat nama aslinya.
+    private fun genericizeHiddenTransfer(
+        progress: ActiveTransferProgress,
+        hiddenKeys: Set<String>,
+        itemsById: Map<String, BackupItemEntity>
+    ): ActiveTransferProgress {
+        val item = itemsById[progress.itemId] ?: return progress
+        if (com.example.data.db.collectionItemKey(item) !in hiddenKeys) return progress
+        val generic = tr("File tersembunyi", "Hidden file")
+        return progress.copy(
+            displayName = generic,
+            statusNote = progress.statusNote.replace(progress.displayName, generic)
+        )
+    }
+
+    val activeTransferProgress: StateFlow<ActiveTransferProgress?> = combine(
+        rawActiveTransferProgress, hiddenItemKeys, allItems
+    ) { progress, hiddenKeys, items ->
+        progress?.let {
+            genericizeHiddenTransfer(it, hiddenKeys, items.associateBy { item -> item.id })
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), null)
+
+    val activeTransfersMap: StateFlow<Map<String, ActiveTransferProgress>> = combine(
+        rawActiveTransfersMap, hiddenItemKeys, allItems
+    ) { activeMap, hiddenKeys, items ->
+        if (hiddenKeys.isEmpty() || activeMap.isEmpty()) {
+            activeMap
+        } else {
+            val itemsById = items.associateBy { it.id }
+            activeMap.mapValues { (_, progress) ->
+                genericizeHiddenTransfer(progress, hiddenKeys, itemsById)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), emptyMap())
+
     val activityTransferItems: StateFlow<List<BackupItemEntity>> = combine(
         allItems,
         activeTransfersMap,
-        settingsState
-    ) { items, activeMap, settings ->
+        settingsState,
+        hiddenItemKeys
+    ) { items, activeMap, settings, hiddenKeys ->
         filterItemsForTransferActivity(
             items = items,
             activeTransferIds = activeMap.keys,
             clearedBeforeMillis = settings.activityHistoryClearedAtMillis,
-            dismissedItemKeys = settings.dismissedActivityItemKeys
+            dismissedItemKeys = settings.dismissedActivityItemKeys,
+            hiddenItemKeys = hiddenKeys
         )
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -423,9 +472,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _collectionGroupInputs = combine(
         favoriteItemKeys,
         collectionFolderMemberships,
-        _openCollectionFolderId
-    ) { favorites, memberships, openFolderId ->
-        Triple(favorites, memberships, openFolderId)
+        _openCollectionFolderId,
+        hiddenItemKeys
+    ) { favorites, memberships, openFolderId, hiddenKeys ->
+        Triple(favorites, memberships, openFolderId) to hiddenKeys
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -453,10 +503,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             sort = filterTriple.third,
             deletedHiddenUris = settings.deletedHiddenUris,
             deletedLocalOnlyUris = settings.deletedLocalOnlyUris,
-            favoriteItemKeys = groupTriple.first,
-            openFolderItemKeys = groupTriple.third?.let { folderId ->
-                groupTriple.second[folderId] ?: emptySet()
-            }
+            favoriteItemKeys = groupTriple.first.first,
+            openFolderItemKeys = groupTriple.first.third?.let { folderId ->
+                groupTriple.first.second[folderId] ?: emptySet()
+            },
+            hiddenItemKeys = groupTriple.second
         ) to dbItemsWithFlag.second
     }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -468,17 +519,46 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     /** Semua item katalog tanpa filter tab, untuk sampul folder. */
     val allCatalogItems: StateFlow<List<BackupItemEntity>> = combine(
         allItems, _deviceMediaCandidates,
-        settingsState.map { it.deletedHiddenUris to it.deletedLocalOnlyUris }.distinctUntilChanged()
-    ) { dbItems, deviceCandidates, deleted ->
+        settingsState.map { it.deletedHiddenUris to it.deletedLocalOnlyUris }.distinctUntilChanged(),
+        hiddenItemKeys
+    ) { dbItems, deviceCandidates, deleted, hiddenKeys ->
         mergeFilterAndSortCollectionItems(
             dbItems = dbItems, deviceCandidates = deviceCandidates,
             tab = CollectionTab.ALL, query = "", sort = SortOption.NEWEST,
             deletedHiddenUris = deleted.first,
-            deletedLocalOnlyUris = deleted.second
+            deletedLocalOnlyUris = deleted.second,
+            hiddenItemKeys = hiddenKeys
         )
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Isi brankas Pengaturan -> File Tersembunyi (merge yang sama, terbalik). */
+    val hiddenCatalogItems: StateFlow<List<BackupItemEntity>> = combine(
+        allItems, _deviceMediaCandidates,
+        settingsState.map { it.deletedHiddenUris to it.deletedLocalOnlyUris }.distinctUntilChanged(),
+        hiddenItemKeys
+    ) { dbItems, deviceCandidates, deleted, hiddenKeys ->
+        if (hiddenKeys.isEmpty()) {
+            emptyList()
+        } else {
+            mergeFilterAndSortCollectionItems(
+                dbItems = dbItems, deviceCandidates = deviceCandidates,
+                tab = CollectionTab.ALL, query = "", sort = SortOption.NEWEST,
+                deletedHiddenUris = deleted.first,
+                deletedLocalOnlyUris = deleted.second,
+                hiddenItemKeys = hiddenKeys,
+                hiddenOnly = true
+            )
+        }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Brankas dibuka: pastikan kandidat perangkat cukup segar. */
+    fun onHiddenFilesOpened() {
+        refreshDeviceGalleryItems(force = false)
+    }
 
     @Volatile
     private var backupBotFormTouchedByUser = false
@@ -2350,6 +2430,79 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Sembunyikan file dari Koleksi (menu titik tiga). Hanya di dalam
+     * aplikasi: file tetap di galeri/chat Telegram dan auto-backup tetap
+     * jalan dengan nama generik di notifikasi/log. Lagu yang sedang aktif
+     * atau antre tidak boleh disembunyikan (engine tidak punya
+     * remove-from-queue), pesannya jujur.
+     */
+    fun hideCollectionItem(item: BackupItemEntity) {
+        if (isAudioBackupItem(item)) {
+            val engineState = if (locator.isMusicEngineInitialized) {
+                locator.musicEngine.musicState.value
+            } else {
+                null
+            }
+            val pending = _pendingMusicSeed.value
+            val inQueue = engineState?.queue?.any { it.id == item.id } == true ||
+                engineState?.activeItem?.id == item.id ||
+                pending?.state?.queue?.any { it.id == item.id } == true ||
+                pending?.state?.activeItem?.id == item.id
+            if (inQueue) {
+                postMessage(
+                    tr(
+                        "Lagu ini sedang diputar atau antre, jadi belum bisa disembunyikan. Hentikan pemutaran dulu.",
+                        "This song is playing or queued, so it can't be hidden yet. Stop playback first."
+                    )
+                )
+                return
+            }
+        }
+        val key = com.example.data.db.collectionItemKey(item)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.insertCollectionHiddenItem(
+                    com.example.data.db.CollectionHiddenItemEntity(itemKey = key)
+                )
+                // Cache pratinjau file asli dibersihkan khusus item ini
+                // (termasuk baris duplikat berkunci sama).
+                val matchingIds = allItems.value
+                    .filter { com.example.data.db.collectionItemKey(it) == key }
+                    .map { it.id } + item.id
+                matchingIds.distinct().forEach { id ->
+                    runCatching {
+                        File(appContext.cacheDir, "collection_preview/$id")
+                            .deleteRecursively()
+                    }
+                }
+            }.onSuccess {
+                postMessage(
+                    tr(
+                        "File disembunyikan dari Koleksi. Buka lewat Pengaturan → File Tersembunyi. File tetap terlihat di galeri dan chat Telegram.",
+                        "File hidden from the Collection. Open it via Settings → Hidden Files. It stays visible in the gallery and Telegram chat."
+                    )
+                )
+            }.onFailure { err ->
+                postMessage(tr("Gagal menyembunyikan file: ${err.message}", "Failed to hide the file: ${err.message}"))
+            }
+        }
+    }
+
+    /** Tampilkan lagi file tersembunyi ke Koleksi. */
+    fun unhideCollectionItem(item: BackupItemEntity) {
+        val key = com.example.data.db.collectionItemKey(item)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                locator.dao.deleteCollectionHiddenItem(key)
+            }.onSuccess {
+                postMessage(tr("File ditampilkan lagi di Koleksi.", "File is shown in the Collection again."))
+            }.onFailure { err ->
+                postMessage(tr("Gagal menampilkan file: ${err.message}", "Failed to unhide the file: ${err.message}"))
+            }
+        }
+    }
+
     fun openCollectionFolder(folderId: Long?) {
         // Kata kunci pencarian nama folder tidak boleh ikut menyaring isi
         // folder (atau daftar folder saat kembali), nanti folder tampak kosong.
@@ -2424,6 +2577,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             .getOrDefault(emptyList())
         val settings = runCatching { locator.preferences.getSnapshot() }
             .getOrDefault(settingsState.value)
+        val hiddenKeys = runCatching {
+            locator.dao.getAllCollectionHiddenItems().mapTo(HashSet()) { it.itemKey }
+        }.getOrDefault(emptySet())
         val mergedAll = mergeFilterAndSortCollectionItems(
             dbItems = dbItems,
             deviceCandidates = _deviceMediaCandidates.value,
@@ -2431,7 +2587,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             query = "",
             sort = _sortOption.value,
             deletedHiddenUris = settings.deletedHiddenUris,
-            deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+            deletedLocalOnlyUris = settings.deletedLocalOnlyUris,
+            hiddenItemKeys = hiddenKeys
         )
         val byId = (visible + mergedAll).associateBy { it.id }
         return selectedIds.mapNotNull { byId[it] }
@@ -2594,6 +2751,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      * Menu titik tiga "Putar Musik" memakai jalur yang sama persis.
      */
     fun onCollectionItemPrimaryClick(item: BackupItemEntity) {
+        onItemPrimaryClick(item, fromHiddenVault = false)
+    }
+
+    /** Ketuk item di brankas: antrean musik hanya isi brankas. */
+    fun onHiddenItemPrimaryClick(item: BackupItemEntity) {
+        onItemPrimaryClick(item, fromHiddenVault = true)
+    }
+
+    private fun onItemPrimaryClick(item: BackupItemEntity, fromHiddenVault: Boolean) {
         val descriptor = com.example.backup.UniversalFileFormatResolver.resolve(
             rawFileName = item.displayName,
             reportedMimeType = item.mimeType
@@ -2607,7 +2773,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             descriptor.formatFamily == com.example.backup.UniversalFormatFamily.AUDIO
 
         when {
-            isAudio -> playMusicFromCollection(item)
+            isAudio -> playMusicFromCollection(item, fromHiddenVault)
             isPhoto || isVideo -> openInAppMediaPreview(item, isVideo = isVideo, isAudio = false)
             else -> openItemWithThirdPartyApp(item)
         }
@@ -2630,7 +2796,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      * playback berjalan paralel di belakang layar. Mengetuk lagu yang
      * sedang aktif membuka player penuh sebagai jalan pintas.
      */
-    private fun playMusicFromCollection(item: BackupItemEntity) {
+    private fun playMusicFromCollection(
+        item: BackupItemEntity,
+        fromHiddenVault: Boolean = false
+    ) {
         val engineState = locator.musicEngine.musicState.value
         if (engineState.hasActiveSession && engineState.activeItem?.id == item.id) {
             reopenActiveMusicPlayer()
@@ -2666,7 +2835,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
         // Label antrean dihitung sejak seed dari daftar yang terlihat,
         // agar tidak muncul belakangan dan menggeser subtitel mini player.
-        val visibleAudioSeed = filteredCatalogItems.value.filter(::isAudioBackupItem)
+        val visibleAudioSeed = (
+            if (fromHiddenVault) hiddenCatalogItems.value else filteredCatalogItems.value
+            ).filter(::isAudioBackupItem)
         val seedQueueIndex = visibleAudioSeed.indexOfFirst { it.id == item.id }
         val seedPreview = InAppMediaPreviewState(
             item = item,
@@ -2709,12 +2880,19 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
         activePreviewJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val playlist = runCatching {
-                val visibleAudio = filteredCatalogItems.value.filter(::isAudioBackupItem)
+                val visibleAudio = (
+                    if (fromHiddenVault) hiddenCatalogItems.value
+                    else filteredCatalogItems.value
+                    ).filter(::isAudioBackupItem)
                 if (visibleAudio.any { it.id == item.id }) {
                     visibleAudio
                 } else {
                     val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }.getOrDefault(emptyList())
                     val settings = runCatching { locator.preferences.getSnapshot() }.getOrDefault(settingsState.value)
+                    val hiddenKeys = runCatching {
+                        locator.dao.getAllCollectionHiddenItems()
+                            .mapTo(HashSet()) { it.itemKey }
+                    }.getOrDefault(emptySet())
                     val allAudio = mergeFilterAndSortCollectionItems(
                         dbItems = dbItems,
                         deviceCandidates = _deviceMediaCandidates.value,
@@ -2722,12 +2900,16 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                         query = "",
                         sort = _sortOption.value,
                         deletedHiddenUris = settings.deletedHiddenUris,
-                        deletedLocalOnlyUris = settings.deletedLocalOnlyUris
+                        deletedLocalOnlyUris = settings.deletedLocalOnlyUris,
+                        hiddenItemKeys = hiddenKeys,
+                        hiddenOnly = fromHiddenVault
                     ).filter(::isAudioBackupItem)
-                    if (allAudio.any { it.id == item.id }) {
-                        allAudio
-                    } else {
-                        listOf(item) + allAudio.filterNot { it.id == item.id }
+                    when {
+                        allAudio.any { it.id == item.id } -> allAudio
+                        // Dari brankas antrean tidak boleh tercampur lagu
+                        // Koleksi yang terlihat.
+                        fromHiddenVault -> listOf(item)
+                        else -> listOf(item) + allAudio.filterNot { it.id == item.id }
                     }
                 }
             }.getOrDefault(listOf(item))
@@ -3164,6 +3346,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             removeMatchingCandidatesImmediately(listOf(target))
             val res = locator.orchestrator.deleteCollectionItem(target, mode, consented)
             res.onSuccess { outcome ->
+                if (outcome.deletedFromCollection) {
+                    runCatching {
+                        locator.dao.deleteCollectionHiddenItem(
+                            com.example.data.db.collectionItemKey(target)
+                        )
+                    }
+                }
                 if (!outcome.deletedFromCollection && _selectedDetailItem.value?.id == target.id) {
                     _selectedDetailItem.value = locator.dao.getItemById(target.id)
                 }
@@ -3277,6 +3466,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }
             val res = locator.orchestrator.deleteMultipleCollectionItems(targets, mode, consented)
             res.onSuccess { outcome ->
+                if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE &&
+                    outcome.deletedFromCollectionCount > 0
+                ) {
+                    targets.filter { it.id in outcome.affectedIds }.forEach { target ->
+                        runCatching {
+                            locator.dao.deleteCollectionHiddenItem(
+                                com.example.data.db.collectionItemKey(target)
+                            )
+                        }
+                    }
+                }
                 if (outcome.deletedFromCollectionCount == 0) {
                     val detailId = _selectedDetailItem.value?.id
                     if (detailId != null && detailId in targetIds) {
@@ -4879,7 +5079,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             deletedHiddenUris: Set<String> = emptySet(),
             deletedLocalOnlyUris: Set<String> = emptySet(),
             favoriteItemKeys: Set<String> = emptySet(),
-            openFolderItemKeys: Set<String>? = null
+            openFolderItemKeys: Set<String>? = null,
+            hiddenItemKeys: Set<String> = emptySet(),
+            hiddenOnly: Boolean = false
         ): List<BackupItemEntity> {
             val visibleDbItems = dbItems.filter { it.sourceUri !in deletedHiddenUris }
             val dbByUri = LinkedHashMap<String, BackupItemEntity>()
@@ -5038,8 +5240,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 tryAddOrUpdateItem(dbItem.copy(category = resolvedCategory))
             }
 
-            val rawMerged = mergedById.values.filter {
-                !com.example.backup.MediaDetectionAndScanner.isThumbnailOrCameraArtifact(it.displayName, it.sourceUri)
+            // Gerbang file tersembunyi: satu titik sebelum pengelompokan
+            // media/tab/pencarian, jadi semua tab, pencarian, sampul
+            // folder, dan antrean musik konsisten. hiddenOnly membalik
+            // gerbang untuk daftar brankas.
+            val rawMerged = mergedById.values.filter { item ->
+                !com.example.backup.MediaDetectionAndScanner.isThumbnailOrCameraArtifact(item.displayName, item.sourceUri) &&
+                    if (hiddenOnly) {
+                        com.example.data.db.collectionItemKey(item) in hiddenItemKeys
+                    } else {
+                        com.example.data.db.collectionItemKey(item) !in hiddenItemKeys
+                    }
             }
             val mediaGroups = LinkedHashMap<String, MutableList<BackupItemEntity>>()
             val allMerged = ArrayList<BackupItemEntity>(rawMerged.size)
@@ -5173,7 +5384,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             activeTransferIds: Set<String> = emptySet(),
             clearedBeforeMillis: Long = 0L,
             dismissedItemKeys: Set<String> = emptySet(),
-            maxRecentCompleted: Int = MAX_RECENT_COMPLETED_ACTIVITY_ITEMS
+            maxRecentCompleted: Int = MAX_RECENT_COMPLETED_ACTIVITY_ITEMS,
+            hiddenItemKeys: Set<String> = emptySet()
         ): List<BackupItemEntity> {
             // Cermin persis pengecualian observeQueuedCount: baris antrean
             // normal yang kontennya (hash+ukuran) atau URI+ukurannya sudah
@@ -5233,14 +5445,26 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
 
+                // File tersembunyi: riwayat selesai/terminal hilang penuh;
+                // pekerjaan aktif/antre tetap tampil agar tidak jadi
+                // antrean hantu, tetapi namanya generik.
+                val isHidden = com.example.data.db.collectionItemKey(item) in hiddenItemKeys
+                if (isHidden && isHistoryItem) {
+                    continue
+                }
+                val displayItem = if (isHidden) {
+                    item.copy(displayName = tr("File tersembunyi", "Hidden file"))
+                } else {
+                    item
+                }
                 val isCompletedStatus = !isActivelyTransferring && (
                     item.status == com.example.data.db.JobStatus.COMPLETED.name ||
                         item.status == com.example.data.db.JobStatus.RESTORED.name
                     )
                 if (isCompletedStatus) {
-                    completedHistory.add(item)
+                    completedHistory.add(displayItem)
                 } else {
-                    nonCompleted.add(item)
+                    nonCompleted.add(displayItem)
                 }
             }
 
