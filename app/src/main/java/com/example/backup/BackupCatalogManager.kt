@@ -8,6 +8,7 @@ import com.example.data.db.BackupItemEntity
 import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionFavoriteEntity
 import com.example.data.db.CollectionFolderEntity
+import com.example.data.db.CollectionHiddenItemEntity
 import com.example.data.db.DeletedTombstoneEntity
 import com.example.data.db.JobStatus
 import com.example.data.db.decodeTombstoneParts
@@ -54,6 +55,7 @@ data class CatalogImportPreview(
     val tombstoneCount: Int,
     val folderCount: Int,
     val favoriteCount: Int,
+    val hiddenCount: Int = 0,
     val hasSettings: Boolean,
     val hasApiKeys: Boolean,
     val hasBotTokens: Boolean,
@@ -75,6 +77,7 @@ data class CatalogImportSummary(
     val tombstonesApplied: Int = 0,
     val foldersImported: Int = 0,
     val favoritesImported: Int = 0,
+    val hiddenImported: Int = 0,
     val removedItems: Int = 0,
     val settingsApplied: Boolean = false,
     val secretsApplied: Int = 0,
@@ -243,6 +246,21 @@ class BackupCatalogManager(
             )
         }
         root.put("favorites", favoritesArray)
+
+        // File tersembunyi ikut indeks (schema tetap v2, blok aditif):
+        // tanpa ini Pulihkan Persis di perangkat baru memunculkan lagi
+        // semua file tersembunyi tanpa peringatan. itemKey memuat nama
+        // file seperti folder/Love; PIN tidak pernah diekspor.
+        val hiddenArray = JSONArray()
+        for (hidden in dao.getAllCollectionHiddenItems()) {
+            hiddenArray.put(
+                JSONObject().apply {
+                    put("itemKey", hidden.itemKey)
+                    put("hiddenAt", hidden.hiddenAt)
+                }
+            )
+        }
+        root.put("hiddenItems", hiddenArray)
 
         root.put("settings", settingsToJson(settings))
 
@@ -424,7 +442,7 @@ class BackupCatalogManager(
                 level = "SUCCESS",
                 category = "CATALOG",
                 title = "Indeks Lengkap Berhasil Diekspor",
-                message = "$count file tercadangkan beserta folder, Love, pengaturan, dan arsip penghapusan disimpan ke file JSON." +
+                message = "$count file tercadangkan beserta folder, Love, file tersembunyi, pengaturan, dan arsip penghapusan disimpan ke file JSON. Nama file tersembunyi ikut terbaca di JSON, jangan bagikan file ini ke orang lain." +
                     if (options.includeApiKeys || options.includeBotTokens) {
                         " File memuat rahasia plaintext atas pilihan pengguna."
                     } else {
@@ -636,6 +654,7 @@ class BackupCatalogManager(
                         tombstoneCount = root.optJSONArray("tombstones")?.length() ?: 0,
                         folderCount = root.optJSONArray("folders")?.length() ?: 0,
                         favoriteCount = root.optJSONArray("favorites")?.length() ?: 0,
+                        hiddenCount = root.optJSONArray("hiddenItems")?.length() ?: 0,
                         hasSettings = root.optJSONObject("settings") != null,
                         hasApiKeys = (root.optJSONObject("lyricsAiKeys")?.length() ?: 0) > 0,
                         hasBotTokens = hasBotTokens,
@@ -723,6 +742,7 @@ class BackupCatalogManager(
             // hanya blok yang benar-benar ada di JSON yang diterapkan.
             val foldersBlock = root.optJSONArray("folders")
             val favoritesBlock = root.optJSONArray("favorites")
+            val hiddenBlock = root.optJSONArray("hiddenItems")
             val tombstonesBlock = root.optJSONArray("tombstones")
 
             // --- Parse item katalog ---
@@ -944,6 +964,21 @@ class BackupCatalogManager(
                 }
             }
 
+            val hiddenToImport = ArrayList<CollectionHiddenItemEntity>()
+            if (hiddenBlock != null) {
+                for (i in 0 until hiddenBlock.length()) {
+                    val obj = hiddenBlock.optJSONObject(i) ?: continue
+                    val key = obj.optString("itemKey", "").trim()
+                    if (key.isBlank()) continue
+                    hiddenToImport.add(
+                        CollectionHiddenItemEntity(
+                            itemKey = key,
+                            hiddenAt = obj.optLong("hiddenAt", nowMillis)
+                        )
+                    )
+                }
+            }
+
             // --- Satu transaksi Room untuk seluruh perubahan DB ---
             val (foldersImported, favoritesImported) = dao.applyCatalogImportTransaction(
                 removeItemIds = rowsToRemove.map { it.id },
@@ -955,7 +990,9 @@ class BackupCatalogManager(
                 folders = foldersToImport,
                 replaceFavorites = exact && favoritesBlock != null,
                 favorites = favoritesToImport,
-                removeFavoriteAndMembershipKeys = removeFavoriteKeys
+                removeFavoriteAndMembershipKeys = removeFavoriteKeys,
+                replaceHiddenItems = exact && hiddenBlock != null,
+                hiddenItems = hiddenToImport
             )
 
             // --- Pengaturan + rahasia (kecuali pertahankan konfigurasi) ---
@@ -1077,6 +1114,7 @@ class BackupCatalogManager(
                 tombstonesApplied = tombstonesApplied,
                 foldersImported = foldersImported,
                 favoritesImported = favoritesImported,
+                hiddenImported = hiddenToImport.size,
                 removedItems = removedItems,
                 settingsApplied = settingsApplied,
                 secretsApplied = secretsApplied,
@@ -1095,7 +1133,7 @@ class BackupCatalogManager(
                     "dilewati ${summary.skippedItems} (terblokir arsip terhapus ${summary.blockedByTombstoneItems}), " +
                     "dibuang dari indeks ${summary.removedItems}, antrean aktif dilewati ${summary.skippedActiveItems}, " +
                     "tombstone diterapkan ${summary.tombstonesApplied}, folder ${summary.foldersImported}, " +
-                    "Love ${summary.favoritesImported}, pengaturan ${if (settingsApplied) "diterapkan" else "dipertahankan"}, " +
+                    "Love ${summary.favoritesImported}, file tersembunyi ${summary.hiddenImported}, pengaturan ${if (settingsApplied) "diterapkan" else "dipertahankan"}, " +
                     "rahasia dipulihkan ${summary.secretsApplied} (bot belum terverifikasi ${summary.botsImported}), " +
                     "base URL AI dibuang ${summary.aiBaseUrlCleared}, " +
                     "folder SAF perlu izin ulang ${summary.safFoldersNeedingPermission}."

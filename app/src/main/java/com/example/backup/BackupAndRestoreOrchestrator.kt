@@ -836,9 +836,25 @@ class BackupAndRestoreOrchestrator(
 
             val measuredSpeedSum = activeList.mapNotNull { it.measuredSpeedBytesPerSec }.takeIf { it.isNotEmpty() }?.sum()
             val speedSummary = formatSpeedBytesPerSec(measuredSpeedSum)
+            // v1.9.5-beta.1: notifikasi transfer (terbaca di lock screen)
+            // memakai nama generik untuk file tersembunyi.
+            val hiddenKeysForNotification = runCatching {
+                dao.getAllCollectionHiddenItems().mapTo(HashSet()) { it.itemKey }
+            }.getOrDefault(emptySet())
             val contentSummary = when {
                 activeList.size == 1 -> {
-                    val single = activeList.first()
+                    val rawSingle = activeList.first()
+                    val singleItem = dao.getItemById(rawSingle.itemId)
+                    val single = if (
+                        singleItem != null &&
+                        com.example.data.db.collectionItemKey(singleItem) in hiddenKeysForNotification
+                    ) {
+                        rawSingle.copy(
+                            displayName = tr("File tersembunyi", "Hidden file")
+                        )
+                    } else {
+                        rawSingle
+                    }
                     val pctLabel = single.accurateProgressPercent?.let { " ($it%)" } ?: ""
                     val spdLabel = formatSpeedBytesPerSec(single.measuredSpeedBytesPerSec)?.let { " $it" } ?: ""
                     when (single.canonicalStatus.displayLabel) {
