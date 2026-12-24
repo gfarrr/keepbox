@@ -151,6 +151,31 @@ interface BackupDao {
     @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED')")
     fun observeTotalBackedUpBytes(): Flow<Long>
 
+    // v1.9.5-beta.1: hitungan yang terlihat pengguna (badge Koleksi dan
+    // total Beranda) mengecualikan file tersembunyi, agar badge tidak
+    // membocorkan keberadaannya. Kunci SQL meniru collectionItemKey:
+    // nama trim+lowercase+ukuran, lalu URI (bukan deleted_local://),
+    // lalu id. Query mentah di atas tetap dipakai pemeriksaan internal
+    // katalog (pemulihan otomatis tidak boleh terpicu hanya karena
+    // semua file disembunyikan).
+    @Query(
+        "SELECT COUNT(DISTINCT CASE WHEN allowDuplicateOverride = 1 THEN 'id:' || id WHEN TRIM(sha256) != '' THEN 'hash:' || sha256 || ':' || sizeBytes WHEN TRIM(sourceUri) != '' THEN 'uri:' || sourceUri ELSE 'id:' || id END) " +
+            "FROM backup_items WHERE status IN ('COMPLETED', 'RESTORED') AND " +
+            "(CASE WHEN TRIM(displayName) != '' AND sizeBytes > 0 THEN 'name:' || LOWER(TRIM(displayName)) || ':' || sizeBytes " +
+            "WHEN TRIM(sourceUri) != '' AND sourceUri NOT LIKE 'deleted_local://%' THEN 'uri:' || TRIM(sourceUri) " +
+            "ELSE 'id:' || id END) NOT IN (SELECT itemKey FROM collection_hidden_items)"
+    )
+    fun observeVisibleCompletedCount(): Flow<Int>
+
+    @Query(
+        "SELECT COALESCE(SUM(sizeBytes), 0) FROM backup_items " +
+            "WHERE status IN ('COMPLETED', 'RESTORED') AND " +
+            "(CASE WHEN TRIM(displayName) != '' AND sizeBytes > 0 THEN 'name:' || LOWER(TRIM(displayName)) || ':' || sizeBytes " +
+            "WHEN TRIM(sourceUri) != '' AND sourceUri NOT LIKE 'deleted_local://%' THEN 'uri:' || TRIM(sourceUri) " +
+            "ELSE 'id:' || id END) NOT IN (SELECT itemKey FROM collection_hidden_items)"
+    )
+    fun observeVisibleTotalBackedUpBytes(): Flow<Long>
+
     /**
      * Jumlah antrean Beranda: hanya pekerjaan yang benar-benar menunggu
      * diproses. FAILED_RETRYABLE adalah keadaan gagal (tampil di Aktivitas
@@ -560,6 +585,28 @@ interface BackupDao {
     @Query("DELETE FROM collection_favorites WHERE itemKey = :itemKey")
     suspend fun deleteCollectionFavorite(itemKey: String)
 
+    // v1.9.5-beta.1: file tersembunyi dari Koleksi (Pengaturan saja)
+    @Query("SELECT * FROM collection_hidden_items ORDER BY hiddenAt DESC")
+    fun observeCollectionHiddenItems(): Flow<List<CollectionHiddenItemEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM collection_hidden_items WHERE itemKey = :itemKey)")
+    suspend fun isCollectionHidden(itemKey: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionHiddenItem(hidden: CollectionHiddenItemEntity)
+
+    @Query("DELETE FROM collection_hidden_items WHERE itemKey = :itemKey")
+    suspend fun deleteCollectionHiddenItem(itemKey: String)
+
+    @Query("SELECT * FROM collection_hidden_items ORDER BY hiddenAt DESC")
+    suspend fun getAllCollectionHiddenItems(): List<CollectionHiddenItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollectionHiddenItems(hidden: List<CollectionHiddenItemEntity>)
+
+    @Query("DELETE FROM collection_hidden_items")
+    suspend fun deleteAllCollectionHiddenItems()
+
     // Indeks lengkap schema v2: ekspor/impor folder, Love, tombstone, SAF.
     @Query("SELECT * FROM collection_folders ORDER BY name COLLATE NOCASE ASC, id ASC")
     suspend fun getAllCollectionFolders(): List<CollectionFolderEntity>
@@ -637,7 +684,9 @@ interface BackupDao {
         folders: List<Pair<CollectionFolderEntity, List<String>>>,
         replaceFavorites: Boolean,
         favorites: List<CollectionFavoriteEntity>,
-        removeFavoriteAndMembershipKeys: List<String>
+        removeFavoriteAndMembershipKeys: List<String>,
+        replaceHiddenItems: Boolean = false,
+        hiddenItems: List<CollectionHiddenItemEntity> = emptyList()
     ): Pair<Int, Int> {
         removeItemIds.chunked(200).forEach { chunk ->
             deletePartsForItemIds(chunk)
@@ -656,6 +705,9 @@ interface BackupDao {
         for (key in removeFavoriteAndMembershipKeys) {
             deleteCollectionFavorite(key)
             deleteCollectionFolderItemsByItemKey(key)
+            // Item yang dibuang tombstone tidak meninggalkan baris
+            // tersembunyi yatim.
+            deleteCollectionHiddenItem(key)
         }
         var foldersImported = 0
         if (replaceFolders) {
@@ -683,6 +735,10 @@ interface BackupDao {
         }
         if (replaceFavorites) deleteAllCollectionFavorites()
         if (favorites.isNotEmpty()) insertCollectionFavorites(favorites)
+        // Gabung = union (INSERT IGNORE), Pulihkan Persis = ganti total
+        // hanya bila blok hiddenItems ada di JSON.
+        if (replaceHiddenItems) deleteAllCollectionHiddenItems()
+        if (hiddenItems.isNotEmpty()) insertCollectionHiddenItems(hiddenItems)
         return foldersImported to favorites.size
     }
 
@@ -701,9 +757,10 @@ interface BackupDao {
         CollectionFolderEntity::class,
         CollectionFolderItemEntity::class,
         CollectionFavoriteEntity::class,
+        CollectionHiddenItemEntity::class,
         DeletedTombstoneEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class BackupDatabase : RoomDatabase() {
@@ -967,6 +1024,34 @@ abstract class BackupDatabase : RoomDatabase() {
         }
 
         /**
+         * v1.9.5-beta.1: tabel file tersembunyi Koleksi. Sama seperti
+         * migrasi sebelumnya, enam indeks runtime yang tidak dikenal
+         * skema entitas dibuang SEBELUM Room memvalidasi hasil migrasi
+         * dan marker direset agar onOpen membuatnya ulang setelah
+         * validasi lolos. SQL harus persis skema entitas
+         * CollectionHiddenItemEntity di CollectionGroups.kt.
+         */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                RUNTIME_INDEX_NAMES.forEach { indexName ->
+                    db.execSQL("DROP INDEX IF EXISTS $indexName")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                        "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `collection_hidden_items` " +
+                        "(`itemKey` TEXT NOT NULL, `hiddenAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`itemKey`))"
+                )
+            }
+        }
+
+        /**
          * Membuat indeks runtime setelah Room selesai memvalidasi skema.
          * Marker persisten membuat enam CREATE INDEX hanya berjalan sekali,
          * bukan di setiap open. Migrasi 3->4 mereset marker karena indeks
@@ -1003,7 +1088,7 @@ abstract class BackupDatabase : RoomDatabase() {
                     "telegram_auto_backup.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .addCallback(runtimeIndexCallback)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

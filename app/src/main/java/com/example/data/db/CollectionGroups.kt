@@ -57,6 +57,20 @@ data class CollectionFolderItemEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * v1.9.5-beta.1: file tersembunyi dari Koleksi. Hanya penyembunyian di
+ * dalam aplikasi (bukan enkripsi): file tetap terlihat di galeri
+ * perangkat dan di chat tujuan backup, dan auto-backup tetap berjalan.
+ * Aksesnya lewat Pengaturan -> File Tersembunyi. Identitas memakai
+ * [collectionItemKey] yang sama dengan Love/folder.
+ */
+@Immutable
+@Entity(tableName = "collection_hidden_items")
+data class CollectionHiddenItemEntity(
+    @PrimaryKey val itemKey: String,
+    val hiddenAt: Long = System.currentTimeMillis()
+)
+
 /** Tanda Love (favorit) untuk satu file. */
 @Immutable
 @Entity(tableName = "collection_favorites")
