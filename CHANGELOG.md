@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.1 (Build 253)
+
+- **File Tersembunyi (beta, tanpa PIN):** sembunyikan file dari menu titik tiga di Koleksi. File tersembunyi hilang dari semua tab Koleksi, pencarian, sampul dan hitungan folder, badge Koleksi, total Beranda, dan riwayat Aktivitas; pekerjaan transfer yang aktif tetap tampil dengan nama generik, begitu juga notifikasi transfer dan log.
+- File tersembunyi hanya bisa dibuka lewat Pengaturan → File Tersembunyi, dengan menu Tampilkan Lagi, Love, Rincian, dan Hapus. Memutar lagu dari sana hanya mengantre isi File Tersembunyi. Lagu yang sedang diputar atau antre belum bisa disembunyikan.
+- Ini penyembunyian di dalam aplikasi, bukan enkripsi: file tetap terlihat di galeri perangkat dan di chat tujuan backup, dan auto-backup tetap berjalan. Cache pratinjau file dibersihkan saat disembunyikan.
+- Indeks JSON ikut membawa daftar file tersembunyi (Gabung menggabungkan, Pulihkan Persis menyamakan), sehingga pemulihan di perangkat lain tidak memunculkannya kembali. Nama file tersembunyi ikut terbaca di file JSON, jadi jangan bagikan file indeks ke orang lain.
+- PIN dan pemulihan lupa PIN lewat Telegram menyusul di beta berikutnya; menu Pengaturan menampilkan status PIN mati.
+
 ### v1.9.1 (Build 252)
 
 - Memperbaiki garis-garis dan pita pucat pada permukaan kaca serta tombol sekunder di mode terang: kilau putih material Liquid Glass dilembutkan khusus mode terang, shimmer tepi Senja Cyan diturunkan kekuatannya di mode terang, dan bayangan tombol sekunder dimatikan khusus mode terang karena terlihat menembus latar tombol yang tembus pandang.
