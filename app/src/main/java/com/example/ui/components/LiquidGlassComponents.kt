@@ -942,7 +942,16 @@ fun LiquidGlassButton(
         shape = ButtonShape16,
         color = Color.Transparent,
         border = borderStroke,
-        shadowElevation = if (isPrimary && enabled) 6.dp else 3.dp,
+        // Tombol sekunder mode terang tanpa bayangan Surface: bayangannya
+        // terlihat menembus latar tembus pandang dan terbaca sebagai
+        // pita pucat di tengah tombol. Mode gelap tidak berubah.
+        shadowElevation = if (isPrimary && enabled) {
+            6.dp
+        } else if (!isPrimary && !glass.isDark) {
+            0.dp
+        } else {
+            3.dp
+        },
         modifier = modifier
             .minimumInteractiveComponentSize()
             .then(
@@ -1094,9 +1103,15 @@ fun LiquidGlassSwitch(
                 .clip(CircleShape)
                 .background(
                     if (checked) {
-                        if (glass.edgeShimmer) Color(0xFF0A1B29) else glass.onAccent
+                        if (glass.edgeShimmer) {
+                            // Knob putih di mode terang agar tidak berat di
+                            // atas track gradasi; gelap tetap navy.
+                            if (glass.isDark) Color(0xFF0A1B29) else Color.White
+                        } else {
+                            glass.onAccent
+                        }
                     } else {
-                        glass.textSecondary
+                        if (glass.isDark) glass.textSecondary else Color.White
                     }
                 )
         )
