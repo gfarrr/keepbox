@@ -4206,6 +4206,12 @@ private fun HiddenPinPad(
 ) {
     val glass = LocalLiquidGlassColors.current
     var entered by remember(title) { mutableStateOf("") }
+    // Kode/PIN yang salah harus dikosongkan: kalau titik tetap penuh,
+    // ketikan kode baru berikutnya diabaikan (sudah mencapai batas)
+    // dan tombol verifikasi mengirim ulang kode lama yang salah.
+    LaunchedEffect(error) {
+        if (error != null) entered = ""
+    }
     val maxLength = exactLength ?: 6
     val canSubmit = !busy &&
         if (exactLength != null) entered.length == exactLength else entered.length in 4..6
@@ -4315,7 +4321,15 @@ private fun HiddenPinPad(
         )
         if (extraActionLabel != null && onExtraAction != null) {
             Spacer(modifier = Modifier.height(6.dp))
-            TextButton(onClick = onExtraAction, enabled = !busy) {
+            TextButton(
+                onClick = {
+                    // Minta kode baru = mulai dari kosong, jangan sampai
+                    // kode lama ikut terkirim lagi saat verifikasi.
+                    entered = ""
+                    onExtraAction()
+                },
+                enabled = !busy
+            ) {
                 Text(extraActionLabel, color = glass.accentCyan)
             }
         }
