@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.4 (Build 256)
+
+- **PIN opsional File Tersembunyi:** aktifkan dari Pengaturan → File Tersembunyi. PIN 4-6 digit diminta setiap membuka File Tersembunyi, terkunci lagi saat keluar halaman, pindah tab, atau aplikasi ke latar. PIN disimpan sebagai hash PBKDF2 bersalt di vault terenkripsi, percobaan salah beruntun dikunci sementara secara bertingkat, dan layar PIN/brankas dilindungi dari tangkapan layar selama PIN aktif. Mengganti atau mematikan PIN wajib PIN lama atau kode Telegram.
+- **Lupa PIN lewat Telegram:** kode acak 6 digit sekali pakai dikirim Backup Bot ke chat tujuan backup terverifikasi, berlaku 10 menit, maksimal 5 percobaan, dengan jeda kirim ulang dan batas per jam. Kode yang gagal terkirim tidak aktif, pesan kode dihapus dari chat setelah berhasil dipakai, lalu pengguna memilih membuat PIN baru atau mematikan PIN. Peringatan ditampilkan bila Backup Bot belum terverifikasi atau tujuan backup adalah grup yang anggotanya bisa membaca kode.
+- PIN dan kode tidak pernah masuk log, indeks JSON, atau snapshot; perangkat hasil pemulihan indeks mulai tanpa PIN.
+
 ### v1.9.5-beta.3 (Build 255)
 
 - **PIN opsional File Tersembunyi:** aktifkan dari Pengaturan → File Tersembunyi. PIN 4-6 digit diminta setiap membuka File Tersembunyi, terkunci lagi saat keluar halaman, pindah tab, atau aplikasi ke latar. PIN disimpan sebagai hash PBKDF2 bersalt di vault terenkripsi, percobaan salah beruntun dikunci sementara secara bertingkat, dan layar PIN/brankas dilindungi dari tangkapan layar selama PIN aktif. Mengganti atau mematikan PIN wajib PIN lama atau kode Telegram.
