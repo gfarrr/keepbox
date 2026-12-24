@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.2 (Build 254)
+
+- **File Tersembunyi tampil sebagai grid:** isi Pengaturan → File Tersembunyi kini grid 3 kolom seperti Koleksi, lengkap dengan sampul foto, frame video, dan artwork musik dari cache sampul yang sama. Nama dan ukuran file tampil di bawah sampul, menu titik tiga tetap berisi Tampilkan Lagi, Love, Rincian, dan Hapus, dan mengetuk file membukanya seperti sebelumnya.
+- PIN dan pemulihan lupa PIN lewat Telegram masih menyusul di beta berikutnya; status PIN mati tetap ditampilkan.
+
 ### v1.9.5-beta.1 (Build 253)
 
 - **File Tersembunyi (beta, tanpa PIN):** sembunyikan file dari menu titik tiga di Koleksi. File tersembunyi hilang dari semua tab Koleksi, pencarian, sampul dan hitungan folder, badge Koleksi, total Beranda, dan riwayat Aktivitas; pekerjaan transfer yang aktif tetap tampil dengan nama generik, begitu juga notifikasi transfer dan log.
