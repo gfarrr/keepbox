@@ -113,8 +113,7 @@ class SecureTokenStore(private val context: Context) {
     @Volatile
     private var cachedSecretKey: SecretKey? = null
     private var cachedVaultPlainText: String? = null
-    private var cachedVaultLastModified: Long = -1L
-    private var cachedVaultLength: Long = -1L
+    private var cachedVaultRaw: String? = null
     @Volatile
     private var cachedBackupBotConfig: VerifiedBotConfig? = null
     @Volatile
@@ -201,25 +200,25 @@ class SecureTokenStore(private val context: Context) {
             val file = File(context.filesDir, VAULT_FILE_NAME)
             if (!file.exists()) {
                 cachedVaultPlainText = null
-                cachedVaultLastModified = -1L
-                cachedVaultLength = -1L
+                cachedVaultRaw = null
                 cachedBackupBotConfig = null
                 cachedLoggingBotConfig = null
                 cachedNotificationBotConfig = null
                 isVaultLoadedInMemory = true
                 return JSONObject()
             }
-            val lastMod = file.lastModified()
-            val len = file.length()
+            // Cache dikunci isi berkas persis, bukan mtime+ukuran: dua
+            // tulisan berurutan bisa berukuran sama dalam granularitas
+            // mtime yang sama dan cache lama akan menimpa state baru
+            // (mis. hash OTP siklus kedua) dengan state basi.
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return JSONObject()
             val cached = cachedVaultPlainText
-            if (cached != null && lastMod == cachedVaultLastModified && len == cachedVaultLength) {
+            if (cached != null && raw == cachedVaultRaw) {
                 return runCatching { JSONObject(cached) }.getOrDefault(JSONObject())
             }
-            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return JSONObject()
             val decrypted = decrypt(raw) ?: return JSONObject()
             cachedVaultPlainText = decrypted
-            cachedVaultLastModified = lastMod
-            cachedVaultLength = len
+            cachedVaultRaw = raw
             val parsed = runCatching { JSONObject(decrypted) }.getOrDefault(JSONObject())
             updateParsedConfigsFromRoot(parsed)
             return parsed
@@ -234,8 +233,7 @@ class SecureTokenStore(private val context: Context) {
             val encrypted = encrypt(plainText)
             file.writeText(encrypted, Charsets.UTF_8)
             cachedVaultPlainText = plainText
-            cachedVaultLastModified = file.lastModified()
-            cachedVaultLength = file.length()
+            cachedVaultRaw = encrypted
             updateParsedConfigsFromRoot(json)
         }
     }
