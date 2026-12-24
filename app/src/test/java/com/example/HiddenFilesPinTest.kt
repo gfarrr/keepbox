@@ -75,14 +75,15 @@ class HiddenFilesPinTest {
 
     private fun manager(
         bot: FakeBotClient = FakeBotClient(),
-        withBot: Boolean = true
+        withBot: Boolean = true,
+        clock: () -> Long = { System.currentTimeMillis() }
     ): Triple<HiddenFilesPinManager, SecureTokenStore, FakeBotClient> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = SecureTokenStore(context)
         store.putVaultSlot("hidden_files_pin", "")
         if (withBot) store.saveBackupBotConfig(readyConfig())
         else store.clearBackupBotConfig()
-        return Triple(HiddenFilesPinManager(store, bot), store, bot)
+        return Triple(HiddenFilesPinManager(store, bot, clock), store, bot)
     }
 
     @Test
@@ -187,6 +188,44 @@ class HiddenFilesPinTest {
             noBotManager.sendOtp()
         )
         assertTrue(noBot.sentTexts.isEmpty())
+    }
+
+    @Test
+    fun otpSecondCycleAndResendAfterWrong() = runBlocking {
+        // Reproduksi laporan beta.4: lupa PIN pertama berhasil, siklus
+        // kedua kode terkirim tetapi ditolak, kirim ulang tetap ditolak.
+        var now = 1_700_000_000_000L
+        val (manager, _, bot) = manager(clock = { now })
+        manager.setPin("1357")
+        assertEquals(HiddenFilesPinManager.OtpSendResult.Sent, manager.sendOtp())
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.Success,
+            manager.verifyOtp(bot.lastCode())
+        )
+        // Pengguna membuat PIN baru setelah reset pertama.
+        manager.setPin("2468")
+        now += 61_000L
+        assertEquals(HiddenFilesPinManager.OtpSendResult.Sent, manager.sendOtp())
+        val secondCode = bot.lastCode()
+        val wrongCode = if (secondCode == "000000") "111111" else "000000"
+        assertTrue(
+            manager.verifyOtp(wrongCode)
+                is HiddenFilesPinManager.OtpVerifyResult.Wrong
+        )
+        // Minta kode lagi: kode lama mati, kode baru harus diterima.
+        now += 61_000L
+        assertEquals(HiddenFilesPinManager.OtpSendResult.Sent, manager.sendOtp())
+        val resentCode = bot.lastCode()
+        if (resentCode != secondCode) {
+            assertTrue(
+                manager.verifyOtp(secondCode)
+                    is HiddenFilesPinManager.OtpVerifyResult.Wrong
+            )
+        }
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.Success,
+            manager.verifyOtp(resentCode)
+        )
     }
 
     @Test
