@@ -141,32 +141,35 @@ private val SenjaCyanDarkPalette = LiquidGlassColors(
     edgeShimmer = true
 )
 
+// Mode terang: perpaduan biru-oranye dihidupkan seperti pill navigasi
+// Beranda yang sudah pas menurut Far. Hanya warna yang berubah; efek
+// kaca, shimmer, dan rim sama persis, mode gelap tidak disentuh.
 private val SenjaCyanLightPalette = LiquidGlassColors(
     isDark = false,
-    bgTop = Color(0xFFC7DCE6),
-    bgMiddle = Color(0xFFDCD8D2),
-    bgBottom = Color(0xFFE2D2C4),
-    orbCyan = Color(0x400284C7),
-    orbViolet = Color(0x38EA580C),
-    glassSurface = Color(0xA6E6ECEC),
-    glassSurfaceElevated = Color(0xBFECEEEA),
+    bgTop = Color(0xFFA8D6EE),
+    bgMiddle = Color(0xFFD8E6E2),
+    bgBottom = Color(0xFFF4CBA6),
+    orbCyan = Color(0x400EA5E9),
+    orbViolet = Color(0x38F97316),
+    glassSurface = Color(0xA6DCEEF6),
+    glassSurfaceElevated = Color(0xBFE8F3F7),
     glassBorderTop = Color(0xB3F4FAFC),
-    glassBorderBottom = Color(0x66EA580C),
+    glassBorderBottom = Color(0x80F97316),
     textPrimary = Color(0xFF1C2A33),
-    textSecondary = Color(0xFF4E6170),
-    accentCyan = Color(0xFF0284C7),
-    accentViolet = Color(0xFFEA580C),
+    textSecondary = Color(0xFF3F5A6B),
+    accentCyan = Color(0xFF0B93D8),
+    accentViolet = Color(0xFFF97316),
     statusSuccess = Color(0xFF1E7047),
     statusWarning = Color(0xFFA65B12),
     statusError = Color(0xFFB33232),
-    fieldSurface = Color(0x9ED8E2E4),
-    fieldBorder = Color(0x59455E6B),
-    dockSurface = Color(0xD9E4E8E6),
-    dialogSurface = Color(0xE0EAF0F0),
+    fieldSurface = Color(0x9ECBE4F0),
+    fieldBorder = Color(0x662E7FA8),
+    dockSurface = Color(0xD9E0EEF3),
+    dialogSurface = Color(0xE0E8F3F7),
     divider = Color(0x26344C59),
     onAccent = Color(0xFFF3F8FA),
     badgeCloudOnly = Color(0xFF14726A),
-    badgeInfo = Color(0xFF0284C7),
+    badgeInfo = Color(0xFF0B93D8),
     edgeShimmer = true
 )
 
