@@ -69,6 +69,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
@@ -89,6 +91,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +131,7 @@ import com.example.data.prefs.BackupSettingsState
 import com.example.data.prefs.NetworkPolicyMode
 import com.example.data.prefs.UploadSpeedMode
 import com.example.security.BotConfigStatus
+import com.example.security.HiddenFilesPinManager
 import com.example.ui.BotConnectionSummary
 import com.example.ui.BotFormInputState
 import com.example.ui.components.LiquidGlassButton
@@ -253,6 +257,57 @@ fun SettingsScreen(
     // Sengaja remember (bukan rememberSaveable), mengikuti pola sub-layar
     // notifikasi: setelah proses mati pengguna kembali ke daftar menu.
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+
+    // PIN File Tersembunyi (beta.3): state sesi hanya di memori layar ini.
+    // Keluar sub-halaman, pindah tab, atau aplikasi ke latar = terkunci lagi.
+    val pinContext = LocalContext.current
+    val pinManager = remember {
+        HiddenFilesPinManager(ServiceLocator.tokenStore, ServiceLocator.backupClient)
+    }
+    var pinEnabled by remember { mutableStateOf(pinManager.isPinEnabled()) }
+    var vaultUnlocked by remember { mutableStateOf(false) }
+    var pinMode by remember { mutableStateOf(HiddenPinMode.NONE) }
+    var otpPurpose by remember { mutableStateOf(HiddenOtpPurpose.UNLOCK) }
+    var pendingNewPin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    var pinBusy by remember { mutableStateOf(false) }
+    var showPinActivationWarnings by remember { mutableStateOf(false) }
+    val pinScope = rememberCoroutineScope()
+    LaunchedEffect(selectedCategory, isActive) {
+        if (selectedCategory != SettingsCategory.HIDDEN_FILES || !isActive) {
+            vaultUnlocked = false
+            pinMode = HiddenPinMode.NONE
+            pendingNewPin = ""
+            pinError = null
+        }
+        pinEnabled = pinManager.isPinEnabled()
+    }
+    DisposableEffect(pinContext) {
+        val activity = pinContext as? androidx.activity.ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                vaultUnlocked = false
+                pinMode = HiddenPinMode.NONE
+                pendingNewPin = ""
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    // FLAG_SECURE hanya di layar PIN/brankas saat PIN aktif.
+    DisposableEffect(pinEnabled, selectedCategory, isActive) {
+        val window = (pinContext as? android.app.Activity)?.window
+        val secure = pinEnabled &&
+            selectedCategory == SettingsCategory.HIDDEN_FILES && isActive
+        if (secure) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (secure) {
+                window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
     // Dialog opsi ekspor indeks lengkap + konfirmasi impor.
     var showCatalogExportOptions by remember { mutableStateOf(false) }
     var archivePendingRemoval by remember { mutableStateOf<DeletedTombstoneEntity?>(null) }
@@ -272,6 +327,70 @@ fun SettingsScreen(
     // tanpa isActive handler ini akan merebut tombol Back di tab lain.
     BackHandler(enabled = openCategory != null && isActive) {
         selectedCategory = null
+    }
+
+    if (showPinActivationWarnings) {
+        val botReady = pinManager.backupBotReady()
+        val targetIsGroup = pinManager.backupTargetIsGroup()
+        AlertDialog(
+            onDismissRequest = { showPinActivationWarnings = false },
+            containerColor = glass.dialogSurface,
+            title = {
+                Text(
+                    com.example.ui.tr("Aktifkan PIN File Tersembunyi?", "Enable Hidden Files PIN?"),
+                    color = glass.textPrimary
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        com.example.ui.tr(
+                            "PIN 4-6 digit akan diminta setiap membuka File Tersembunyi. Lupa PIN bisa direset dengan kode sekali pakai yang dikirim Backup Bot ke chat tujuan backup.",
+                            "A 4-6 digit PIN will be asked every time Hidden Files is opened. A forgotten PIN can be reset with a one-time code the Backup Bot sends to the backup destination chat."
+                        ),
+                        color = glass.textSecondary
+                    )
+                    if (!botReady) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            com.example.ui.tr(
+                                "Peringatan: Backup Bot belum terverifikasi/siap kirim, jadi belum ada jalan pulang bila PIN lupa. Verifikasi tujuan backup dulu, atau ingat PIN-nya baik-baik.",
+                                "Warning: the Backup Bot is not verified/ready to send, so there is no way back if the PIN is forgotten. Verify the backup destination first, or remember the PIN well."
+                            ),
+                            color = glass.statusWarning
+                        )
+                    }
+                    if (targetIsGroup) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            com.example.ui.tr(
+                                "Peringatan: tujuan backup adalah grup, semua anggota grup bisa membaca kode reset PIN yang dikirim ke sana.",
+                                "Warning: the backup destination is a group, every group member can read the PIN reset code sent there."
+                            ),
+                            color = glass.statusWarning
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPinActivationWarnings = false
+                        pinError = null
+                        pinMode = HiddenPinMode.SET_NEW
+                        selectedCategory = SettingsCategory.HIDDEN_FILES
+                    },
+                    modifier = Modifier.testTag("btn_hidden_pin_warning_continue")
+                ) {
+                    Text(com.example.ui.tr("Lanjut Buat PIN", "Continue"), color = glass.accentCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinActivationWarnings = false }) {
+                    Text(com.example.ui.tr("Batal", "Cancel"))
+                }
+            }
+        )
     }
 
     if (openCategory == null) {
@@ -389,7 +508,7 @@ fun SettingsScreen(
                         icon = Icons.Default.VisibilityOff,
                         title = com.example.ui.tr("File Tersembunyi", "Hidden Files"),
                         // Tanpa jumlah file: hitungan membocorkan keberadaan.
-                        subtitle = com.example.ui.tr("PIN mati", "PIN off"),
+                        subtitle = if (pinEnabled) com.example.ui.tr("PIN aktif", "PIN on") else com.example.ui.tr("PIN mati", "PIN off"),
                         iconTint = glass.accentViolet,
                         testTag = "settings_menu_hidden_files",
                         onClick = {
@@ -1812,12 +1931,115 @@ fun SettingsScreen(
                 }
             }
             SettingsCategory.HIDDEN_FILES -> {
+              if (pinMode != HiddenPinMode.NONE || (pinEnabled && !vaultUnlocked)) {
+                item {
+                    HiddenPinFlowCard(
+                        mode = if (pinMode == HiddenPinMode.NONE) HiddenPinMode.UNLOCK else pinMode,
+                        pinManager = pinManager,
+                        busy = pinBusy,
+                        error = pinError,
+                        onBusyChange = { pinBusy = it },
+                        onErrorChange = { pinError = it },
+                        onUnlocked = {
+                            vaultUnlocked = true
+                            pinMode = HiddenPinMode.NONE
+                            pinError = null
+                        },
+                        onSetNewPinReady = { pin ->
+                            pendingNewPin = pin
+                            pinError = null
+                            pinMode = HiddenPinMode.CONFIRM_NEW
+                        },
+                        onConfirmNewPin = { pin ->
+                            if (pin == pendingNewPin) {
+                                pinBusy = true
+                                pinScope.launch {
+                                    pinManager.setPin(pin)
+                                    pinEnabled = true
+                                    vaultUnlocked = true
+                                    pendingNewPin = ""
+                                    pinMode = HiddenPinMode.NONE
+                                    pinError = null
+                                    pinBusy = false
+                                }
+                            } else {
+                                pendingNewPin = ""
+                                pinError = com.example.ui.tr(
+                                    "PIN tidak sama, ulangi dari awal.",
+                                    "PINs do not match, start over."
+                                )
+                                pinMode = HiddenPinMode.SET_NEW
+                            }
+                        },
+                        onVerifiedForChange = {
+                            pinError = null
+                            pinMode = HiddenPinMode.SET_NEW
+                        },
+                        onVerifiedForDisable = {
+                            pinBusy = true
+                            pinScope.launch {
+                                pinManager.disablePin()
+                                pinEnabled = false
+                                vaultUnlocked = true
+                                pinMode = HiddenPinMode.NONE
+                                pinError = null
+                                pinBusy = false
+                            }
+                        },
+                        onForgotPin = { purpose ->
+                            otpPurpose = purpose
+                            pinError = null
+                            pinMode = HiddenPinMode.OTP
+                        },
+                        onOtpVerified = {
+                            pinError = null
+                            when (otpPurpose) {
+                                HiddenOtpPurpose.UNLOCK ->
+                                    pinMode = HiddenPinMode.RESET_CHOICE
+                                HiddenOtpPurpose.CHANGE ->
+                                    pinMode = HiddenPinMode.SET_NEW
+                                HiddenOtpPurpose.DISABLE -> {
+                                    pinBusy = true
+                                    pinScope.launch {
+                                        pinManager.disablePin()
+                                        pinEnabled = false
+                                        vaultUnlocked = true
+                                        pinMode = HiddenPinMode.NONE
+                                        pinBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        onResetChoiceNewPin = {
+                            pinError = null
+                            pinMode = HiddenPinMode.SET_NEW
+                        },
+                        onResetChoiceDisable = {
+                            pinBusy = true
+                            pinScope.launch {
+                                pinManager.disablePin()
+                                pinEnabled = false
+                                vaultUnlocked = true
+                                pinMode = HiddenPinMode.NONE
+                                pinError = null
+                                pinBusy = false
+                            }
+                        },
+                        onCancel = {
+                            pinMode = HiddenPinMode.NONE
+                            pendingNewPin = ""
+                            pinError = null
+                            if (!pinEnabled) vaultUnlocked = true
+                        }
+                    )
+                }
+              } else {
                 item {
                     LiquidGlassCard {
                         LiquidSectionHeader(
                             icon = Icons.Default.VisibilityOff,
                             title = com.example.ui.tr("File Tersembunyi", "Hidden Files"),
-                            subtitle = com.example.ui.tr("PIN mati", "PIN off"),
+                            subtitle = if (pinEnabled) com.example.ui.tr("PIN aktif", "PIN on") else com.example.ui.tr("PIN mati", "PIN off"),
                             iconTint = glass.accentViolet
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1829,6 +2051,38 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = glass.textSecondary
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (!pinEnabled) {
+                            LiquidGlassButton(
+                                text = com.example.ui.tr("Aktifkan PIN", "Enable PIN"),
+                                icon = Icons.Default.Lock,
+                                testTag = "btn_hidden_enable_pin",
+                                onClick = { showPinActivationWarnings = true }
+                            )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassButton(
+                                    text = com.example.ui.tr("Ganti PIN", "Change PIN"),
+                                    icon = Icons.Default.Key,
+                                    isPrimary = false,
+                                    testTag = "btn_hidden_change_pin",
+                                    onClick = {
+                                        pinError = null
+                                        pinMode = HiddenPinMode.VERIFY_CHANGE
+                                    }
+                                )
+                                LiquidGlassButton(
+                                    text = com.example.ui.tr("Matikan PIN", "Disable PIN"),
+                                    icon = Icons.Default.Lock,
+                                    isPrimary = false,
+                                    testTag = "btn_hidden_disable_pin",
+                                    onClick = {
+                                        pinError = null
+                                        pinMode = HiddenPinMode.VERIFY_DISABLE
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 if (hiddenItems.isEmpty()) {
@@ -1891,6 +2145,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+              }
             }
             SettingsCategory.EQUALIZER -> {
                 item {
@@ -3643,5 +3898,430 @@ private fun HiddenVaultGridCell(
             color = glass.textSecondary,
             maxLines = 1
         )
+    }
+}
+
+private enum class HiddenPinMode {
+    NONE, UNLOCK, SET_NEW, CONFIRM_NEW, VERIFY_CHANGE, VERIFY_DISABLE, OTP, RESET_CHOICE
+}
+
+private enum class HiddenOtpPurpose { UNLOCK, CHANGE, DISABLE }
+
+/**
+ * Kartu alur PIN File Tersembunyi: buka kunci, buat/konfirmasi PIN,
+ * verifikasi PIN lama untuk ganti/matikan, OTP lupa PIN, dan pilihan
+ * reset. PIN/kode hanya hidup di state komposisi sesaat.
+ */
+@Composable
+private fun HiddenPinFlowCard(
+    mode: HiddenPinMode,
+    pinManager: HiddenFilesPinManager,
+    busy: Boolean,
+    error: String?,
+    onBusyChange: (Boolean) -> Unit,
+    onErrorChange: (String?) -> Unit,
+    onUnlocked: () -> Unit,
+    onSetNewPinReady: (String) -> Unit,
+    onConfirmNewPin: (String) -> Unit,
+    onVerifiedForChange: () -> Unit,
+    onVerifiedForDisable: () -> Unit,
+    onForgotPin: (HiddenOtpPurpose) -> Unit,
+    onOtpVerified: () -> Unit,
+    onResetChoiceNewPin: () -> Unit,
+    onResetChoiceDisable: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    val scope = rememberCoroutineScope()
+    var info by remember(mode) { mutableStateOf<String?>(null) }
+    var lockRemainingMs by remember(mode) {
+        mutableStateOf(pinManager.lockoutRemainingMs())
+    }
+    LaunchedEffect(mode) {
+        while (true) {
+            lockRemainingMs = pinManager.lockoutRemainingMs()
+            if (lockRemainingMs <= 0L) break
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+
+    fun verifyOldPin(pin: String, onSuccess: () -> Unit) {
+        onBusyChange(true)
+        scope.launch {
+            when (val result = pinManager.verifyPin(pin)) {
+                HiddenFilesPinManager.PinResult.Success -> {
+                    onBusyChange(false)
+                    onSuccess()
+                }
+                is HiddenFilesPinManager.PinResult.Wrong -> {
+                    onBusyChange(false)
+                    onErrorChange(
+                        com.example.ui.tr(
+                            "PIN salah. ${result.attemptsLeftBeforeLockout} percobaan lagi sebelum terkunci sementara.",
+                            "Wrong PIN. ${result.attemptsLeftBeforeLockout} attempts left before a temporary lockout."
+                        )
+                    )
+                }
+                is HiddenFilesPinManager.PinResult.Locked -> {
+                    onBusyChange(false)
+                    lockRemainingMs = result.remainingMs
+                    onErrorChange(
+                        com.example.ui.tr(
+                            "Terlalu banyak PIN salah. Coba lagi nanti, atau pakai Lupa PIN.",
+                            "Too many wrong PINs. Try again later, or use Forgot PIN."
+                        )
+                    )
+                }
+                HiddenFilesPinManager.PinResult.NoPin -> {
+                    onBusyChange(false)
+                    onUnlocked()
+                }
+            }
+        }
+    }
+
+    LiquidGlassCard {
+        when (mode) {
+            HiddenPinMode.RESET_CHOICE -> {
+                LiquidSectionHeader(
+                    icon = Icons.Default.Lock,
+                    title = com.example.ui.tr("PIN Direset", "PIN Reset"),
+                    subtitle = com.example.ui.tr(
+                        "Kode Telegram benar. Pilih langkah berikutnya.",
+                        "Telegram code accepted. Choose what next."
+                    ),
+                    iconTint = glass.accentViolet
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                LiquidGlassButton(
+                    text = com.example.ui.tr("Buat PIN Baru", "Create New PIN"),
+                    icon = Icons.Default.Key,
+                    testTag = "btn_hidden_reset_new_pin",
+                    enabled = !busy,
+                    onClick = onResetChoiceNewPin
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LiquidGlassButton(
+                    text = com.example.ui.tr("Matikan PIN Saja", "Just Disable PIN"),
+                    icon = Icons.Default.Lock,
+                    isPrimary = false,
+                    testTag = "btn_hidden_reset_disable_pin",
+                    enabled = !busy,
+                    onClick = onResetChoiceDisable
+                )
+            }
+            HiddenPinMode.OTP -> {
+                HiddenPinPad(
+                    title = com.example.ui.tr("Kode dari Telegram", "Telegram Code"),
+                    subtitle = info ?: com.example.ui.tr(
+                        "Minta kode, lalu masukkan 6 digit yang dikirim Backup Bot ke chat tujuan backup. Kode berlaku 10 menit dan sekali pakai.",
+                        "Request a code, then enter the 6 digits the Backup Bot sends to the backup destination chat. The code lasts 10 minutes and works once."
+                    ),
+                    submitLabel = com.example.ui.tr("Verifikasi Kode", "Verify Code"),
+                    exactLength = 6,
+                    busy = busy,
+                    error = error,
+                    onSubmit = { code ->
+                        onBusyChange(true)
+                        scope.launch {
+                            when (val result = pinManager.verifyOtp(code)) {
+                                HiddenFilesPinManager.OtpVerifyResult.Success -> {
+                                    onBusyChange(false)
+                                    onOtpVerified()
+                                }
+                                is HiddenFilesPinManager.OtpVerifyResult.Wrong -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Kode salah. Sisa percobaan: ${result.attemptsLeft}.",
+                                            "Wrong code. Attempts left: ${result.attemptsLeft}."
+                                        )
+                                    )
+                                }
+                                HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Kode kedaluwarsa atau belum diminta. Minta kode baru; file kamu tetap aman.",
+                                            "The code expired or was never requested. Request a new one; your files stay safe."
+                                        )
+                                    )
+                                }
+                                HiddenFilesPinManager.OtpVerifyResult.Burned -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Kode hangus karena terlalu banyak salah. Minta kode baru; file kamu tetap aman.",
+                                            "The code was burned after too many wrong tries. Request a new one; your files stay safe."
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    extraActionLabel = com.example.ui.tr("Kirim Kode ke Telegram", "Send Code to Telegram"),
+                    onExtraAction = {
+                        onBusyChange(true)
+                        onErrorChange(null)
+                        scope.launch {
+                            when (val result = pinManager.sendOtp()) {
+                                HiddenFilesPinManager.OtpSendResult.Sent -> {
+                                    onBusyChange(false)
+                                    info = com.example.ui.tr(
+                                        "Kode terkirim ke chat tujuan backup. Masukkan 6 digitnya di sini sebelum 10 menit.",
+                                        "Code sent to the backup destination chat. Enter its 6 digits here within 10 minutes."
+                                    ) + if (pinManager.backupTargetIsGroup()) {
+                                        com.example.ui.tr(
+                                            " Tujuan adalah grup: semua anggota bisa membaca kode itu.",
+                                            " The destination is a group: every member can read that code."
+                                        )
+                                    } else ""
+                                }
+                                HiddenFilesPinManager.OtpSendResult.BotNotReady -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Backup Bot belum terverifikasi/siap kirim, jadi kode tidak bisa dikirim.",
+                                            "The Backup Bot is not verified/ready to send, so no code can be sent."
+                                        )
+                                    )
+                                }
+                                is HiddenFilesPinManager.OtpSendResult.Cooldown -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Tunggu ${((result.remainingMs + 999) / 1000)} detik sebelum minta kode lagi.",
+                                            "Wait ${((result.remainingMs + 999) / 1000)} seconds before requesting another code."
+                                        )
+                                    )
+                                }
+                                HiddenFilesPinManager.OtpSendResult.HourlyLimit -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Batas 3 kode per jam tercapai. Coba lagi nanti; file kamu tetap aman.",
+                                            "The 3-codes-per-hour limit is reached. Try again later; your files stay safe."
+                                        )
+                                    )
+                                }
+                                HiddenFilesPinManager.OtpSendResult.NetworkFailed -> {
+                                    onBusyChange(false)
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "Kode gagal terkirim, periksa koneksi. Kode yang gagal terkirim tidak aktif.",
+                                            "The code failed to send, check your connection. A code that failed to send is not active."
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onCancel = onCancel
+                )
+            }
+            else -> {
+                val isSet = mode == HiddenPinMode.SET_NEW || mode == HiddenPinMode.CONFIRM_NEW
+                HiddenPinPad(
+                    title = when (mode) {
+                        HiddenPinMode.UNLOCK ->
+                            com.example.ui.tr("Masukkan PIN", "Enter PIN")
+                        HiddenPinMode.SET_NEW ->
+                            com.example.ui.tr("Buat PIN Baru", "Create New PIN")
+                        HiddenPinMode.CONFIRM_NEW ->
+                            com.example.ui.tr("Ulangi PIN Baru", "Repeat New PIN")
+                        HiddenPinMode.VERIFY_CHANGE ->
+                            com.example.ui.tr("PIN Lama untuk Ganti PIN", "Old PIN to Change PIN")
+                        HiddenPinMode.VERIFY_DISABLE ->
+                            com.example.ui.tr("PIN Lama untuk Matikan PIN", "Old PIN to Disable PIN")
+                        else -> ""
+                    },
+                    subtitle = if (isSet) {
+                        com.example.ui.tr(
+                            "PIN 4-6 digit. Jangan sampai lupa; jalan pulangnya kode Telegram ke chat tujuan backup.",
+                            "A 4-6 digit PIN. Do not forget it; the way back is a Telegram code to the backup destination chat."
+                        )
+                    } else if (lockRemainingMs > 0L) {
+                        com.example.ui.tr(
+                            "Terkunci sementara, coba lagi dalam ${((lockRemainingMs + 999) / 1000)} detik.",
+                            "Temporarily locked, try again in ${((lockRemainingMs + 999) / 1000)} seconds."
+                        )
+                    } else {
+                        com.example.ui.tr(
+                            "File Tersembunyi terkunci PIN.",
+                            "Hidden Files is PIN-locked."
+                        )
+                    },
+                    submitLabel = when (mode) {
+                        HiddenPinMode.UNLOCK -> com.example.ui.tr("Buka", "Open")
+                        HiddenPinMode.CONFIRM_NEW -> com.example.ui.tr("Simpan PIN", "Save PIN")
+                        else -> com.example.ui.tr("Lanjut", "Continue")
+                    },
+                    exactLength = null,
+                    busy = busy || (!isSet && lockRemainingMs > 0L),
+                    error = error,
+                    onSubmit = { pin ->
+                        when (mode) {
+                            HiddenPinMode.SET_NEW -> onSetNewPinReady(pin)
+                            HiddenPinMode.CONFIRM_NEW -> onConfirmNewPin(pin)
+                            HiddenPinMode.UNLOCK -> verifyOldPin(pin, onUnlocked)
+                            HiddenPinMode.VERIFY_CHANGE ->
+                                verifyOldPin(pin, onVerifiedForChange)
+                            HiddenPinMode.VERIFY_DISABLE ->
+                                verifyOldPin(pin, onVerifiedForDisable)
+                            else -> Unit
+                        }
+                    },
+                    extraActionLabel = if (isSet) null else
+                        com.example.ui.tr("Lupa PIN? Kirim kode ke Telegram", "Forgot PIN? Send a Telegram code"),
+                    onExtraAction = if (isSet) null else ({
+                        onForgotPin(
+                            when (mode) {
+                                HiddenPinMode.VERIFY_CHANGE -> HiddenOtpPurpose.CHANGE
+                                HiddenPinMode.VERIFY_DISABLE -> HiddenOtpPurpose.DISABLE
+                                else -> HiddenOtpPurpose.UNLOCK
+                            }
+                        )
+                    }),
+                    onCancel = if (mode == HiddenPinMode.UNLOCK) null else onCancel
+                )
+            }
+        }
+    }
+}
+
+/** Keypad PIN kaca: titik PIN, angka 1-9/0, hapus, tombol aksi. */
+@Composable
+private fun HiddenPinPad(
+    title: String,
+    subtitle: String,
+    submitLabel: String,
+    exactLength: Int?,
+    busy: Boolean,
+    error: String?,
+    onSubmit: (String) -> Unit,
+    extraActionLabel: String? = null,
+    onExtraAction: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null
+) {
+    val glass = LocalLiquidGlassColors.current
+    var entered by remember(title) { mutableStateOf("") }
+    val maxLength = exactLength ?: 6
+    val canSubmit = !busy &&
+        if (exactLength != null) entered.length == exactLength else entered.length in 4..6
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            Icons.Default.Lock,
+            contentDescription = null,
+            tint = glass.accentViolet,
+            modifier = Modifier.size(36.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            color = glass.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = glass.textSecondary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            repeat(maxLength) { index ->
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (index < entered.length) glass.accentCyan
+                            else glass.fieldSurface
+                        )
+                        .border(1.dp, glass.fieldBorder, CircleShape)
+                )
+            }
+        }
+        if (error != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                error,
+                style = MaterialTheme.typography.bodySmall,
+                color = glass.statusError,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("hidden_pin_error")
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        val keys = listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+            listOf("", "0", "del")
+        )
+        keys.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                row.forEach { key ->
+                    if (key.isEmpty()) {
+                        Spacer(modifier = Modifier.size(64.dp))
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .frostedGlassSurface(CircleShape, glass.glassSurface)
+                                .clip(CircleShape)
+                                .clickable(enabled = !busy) {
+                                    entered = when {
+                                        key == "del" -> entered.dropLast(1)
+                                        entered.length < maxLength -> entered + key
+                                        else -> entered
+                                    }
+                                }
+                                .testTag("hidden_pin_key_$key"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (key == "del") {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Backspace,
+                                    contentDescription = com.example.ui.tr("Hapus", "Delete"),
+                                    tint = glass.textPrimary
+                                )
+                            } else {
+                                Text(
+                                    key,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = glass.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        LiquidGlassButton(
+            text = submitLabel,
+            icon = Icons.Default.Lock,
+            enabled = canSubmit,
+            testTag = "btn_hidden_pin_submit",
+            onClick = { onSubmit(entered) }
+        )
+        if (extraActionLabel != null && onExtraAction != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(onClick = onExtraAction, enabled = !busy) {
+                Text(extraActionLabel, color = glass.accentCyan)
+            }
+        }
+        if (onCancel != null) {
+            TextButton(onClick = onCancel, enabled = !busy) {
+                Text(com.example.ui.tr("Batal", "Cancel"), color = glass.textSecondary)
+            }
+        }
     }
 }
