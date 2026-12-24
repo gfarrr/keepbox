@@ -8,9 +8,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -52,11 +55,8 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
@@ -114,7 +114,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.ServiceLocator
 import com.example.backup.BackupAndRestoreOrchestrator
+import com.example.backup.UniversalFileFormatResolver
+import com.example.backup.UniversalFormatFamily
 import com.example.backup.CatalogImportPreview
 import com.example.data.db.BackupItemEntity
 import com.example.data.db.DeletedTombstoneEntity
@@ -138,6 +141,7 @@ import com.example.ui.components.LiquidStatusPill
 import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidColorPreset
 import com.example.ui.theme.LocalLiquidGlassColors
+import com.example.ui.theme.LocalLowEndRenderMode
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -1861,131 +1865,28 @@ fun SettingsScreen(
                         }
                     }
                 } else {
-                    items(hiddenItems.size) { index ->
-                        val item = hiddenItems[index]
-                        var menuExpanded by remember(item.id) { mutableStateOf(false) }
-                        val isFavorite = collectionItemKey(item) in hiddenFavoriteItemKeys
-                        LiquidGlassCard(
-                            onClick = { onHiddenItemClick(item) },
-                            modifier = Modifier.testTag("hidden_item_${item.id}")
+                    items(
+                        items = hiddenItems.chunked(3),
+                        key = { row -> "hidden_row_" + row.joinToString("_") { it.id } }
+                    ) { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(glass.glassSurfaceElevated),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = when (item.category) {
-                                            "PHOTO" -> Icons.Default.Image
-                                            "VIDEO" -> Icons.Default.Movie
-                                            "MUSIC" -> Icons.Default.AudioFile
-                                            else -> Icons.Default.InsertDriveFile
-                                        },
-                                        contentDescription = null,
-                                        tint = glass.accentCyan,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = glass.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = glass.textSecondary
-                                    )
-                                }
-                                Box {
-                                    IconButton(
-                                        onClick = { menuExpanded = true },
-                                        modifier = Modifier.testTag("btn_hidden_more_${item.id}")
-                                    ) {
-                                        Icon(
-                                            Icons.Default.MoreVert,
-                                            contentDescription = com.example.ui.tr("Opsi File Tersembunyi", "Hidden File Options"),
-                                            tint = glass.textSecondary
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = menuExpanded,
-                                        onDismissRequest = { menuExpanded = false },
-                                        shape = RoundedCornerShape(28.dp),
-                                        containerColor = glass.dialogSurface,
-                                        shadowElevation = 16.dp
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(com.example.ui.tr("Tampilkan Lagi", "Show Again")) },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.Visibility, null, tint = glass.accentCyan)
-                                            },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onUnhideItem(item)
-                                            },
-                                            modifier = Modifier.testTag("menu_unhide_${item.id}")
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (isFavorite) com.example.ui.tr("Hapus dari Love", "Remove from Love")
-                                                    else com.example.ui.tr("Tandai Love", "Mark as Love")
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    if (isFavorite) Icons.Default.Favorite
-                                                    else Icons.Default.FavoriteBorder,
-                                                    null,
-                                                    tint = Color(0xFFF472B6)
-                                                )
-                                            },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onToggleHiddenFavorite(item)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(com.example.ui.tr("Rincian Status & SHA-256", "Status & SHA-256 Details")) },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.Info, null, tint = glass.textSecondary)
-                                            },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onViewHiddenDetail(item)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    com.example.ui.tr("Hapus File...", "Delete File..."),
-                                                    color = glass.statusError,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.Delete, null, tint = glass.statusError)
-                                            },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onDeleteHiddenItem(item)
-                                            },
-                                            modifier = Modifier.testTag("menu_hidden_delete_${item.id}")
-                                        )
-                                    }
-                                }
+                            rowItems.forEach { item ->
+                                HiddenVaultGridCell(
+                                    item = item,
+                                    isFavorite = collectionItemKey(item) in hiddenFavoriteItemKeys,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onHiddenItemClick(item) },
+                                    onUnhide = { onUnhideItem(item) },
+                                    onToggleFavorite = { onToggleHiddenFavorite(item) },
+                                    onViewDetail = { onViewHiddenDetail(item) },
+                                    onDelete = { onDeleteHiddenItem(item) }
+                                )
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -3550,6 +3451,197 @@ private fun SettingToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = toggleModifier
+        )
+    }
+}
+
+/**
+ * Sel grid File Tersembunyi: 3 kolom seperti Koleksi, sampul memakai
+ * komponen + cache sampul Koleksi yang sama persis (foto, frame video,
+ * artwork musik, sampul permanen, auto-fetch Telegram untuk cloud-only).
+ * Nama + ukuran di bawah sampul; menu titik tiga sama seperti beta.1.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HiddenVaultGridCell(
+    item: BackupItemEntity,
+    isFavorite: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onUnhide: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onViewDetail: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    val context = LocalContext.current
+    val lowEndMode = LocalLowEndRenderMode.current
+    val orchestrator = remember(context) {
+        ServiceLocator.getInstance(context.applicationContext).orchestrator
+    }
+    val descriptor = remember(item.displayName, item.mimeType) {
+        UniversalFileFormatResolver.resolve(item.displayName, item.mimeType)
+    }
+    val isPhoto = item.category == "PHOTO" || descriptor.formatFamily == UniversalFormatFamily.PHOTO
+    val isVideo = item.category == "VIDEO" || descriptor.formatFamily == UniversalFormatFamily.VIDEO
+    val isMusic = item.category == "MUSIC" || descriptor.formatFamily == UniversalFormatFamily.AUDIO
+    val isCloudOnly = item.sourceUri.startsWith("deleted_local://") || item.sourceUri.isBlank()
+    var menuExpanded by remember(item.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { menuExpanded = true }
+            )
+            .testTag("hidden_item_${item.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .frostedGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    tint = glass.glassSurfaceElevated,
+                    shadowElevation = 2.dp,
+                    highlight = glass.glassBorderTop,
+                    highlightBottom = glass.glassBorderTop.copy(alpha = glass.glassBorderTop.alpha * 0.5f),
+                    borderWidth = 1.dp
+                )
+        ) {
+            CollectionVisualCoverOrIcon(
+                item = item,
+                descriptor = descriptor,
+                isPhoto = isPhoto,
+                isVideo = isVideo,
+                isMusic = isMusic,
+                isCloudOnly = isCloudOnly,
+                isCompactCard = true,
+                orchestrator = orchestrator,
+                lowEndMode = lowEndMode
+            )
+            if (isVideo || isMusic) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x66040A14))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isMusic) Icons.Default.AudioFile else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            if (isFavorite) {
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = Color(0xFFF472B6),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(16.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+            ) {
+                GlassMoreButton(
+                    sizeDp = 26,
+                    iconSizeDp = 14,
+                    contentDescription = com.example.ui.tr("Opsi File Tersembunyi", "Hidden File Options"),
+                    testTag = "btn_hidden_more_${item.id}",
+                    onClick = { menuExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = glass.dialogSurface,
+                    shadowElevation = 16.dp
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(com.example.ui.tr("Tampilkan Lagi", "Show Again")) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Visibility, null, tint = glass.accentCyan)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onUnhide()
+                        },
+                        modifier = Modifier.testTag("menu_unhide_${item.id}")
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (isFavorite) com.example.ui.tr("Hapus dari Love", "Remove from Love")
+                                else com.example.ui.tr("Tandai Love", "Mark as Love")
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (isFavorite) Icons.Default.Favorite
+                                else Icons.Default.FavoriteBorder,
+                                null,
+                                tint = Color(0xFFF472B6)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleFavorite()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(com.example.ui.tr("Rincian Status & SHA-256", "Status & SHA-256 Details")) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Info, null, tint = glass.textSecondary)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onViewDetail()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                com.example.ui.tr("Hapus File...", "Delete File..."),
+                                color = glass.statusError,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Delete, null, tint = glass.statusError)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("menu_hidden_delete_${item.id}")
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = item.displayName,
+            style = MaterialTheme.typography.labelMedium,
+            color = glass.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = BackupAndRestoreOrchestrator.formatBytes(item.sizeBytes),
+            style = MaterialTheme.typography.labelSmall,
+            color = glass.textSecondary,
+            maxLines = 1
         )
     }
 }
