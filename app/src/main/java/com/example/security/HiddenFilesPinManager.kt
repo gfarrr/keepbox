@@ -33,7 +33,8 @@ import org.json.JSONObject
  */
 class HiddenFilesPinManager(
     private val tokenStore: SecureTokenStore,
-    private val backupClient: BaseTelegramBotClient
+    private val backupClient: BaseTelegramBotClient,
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     companion object {
         private const val VAULT_SLOT = "hidden_files_pin"
@@ -146,7 +147,7 @@ class HiddenFilesPinManager(
         val state = loadState()
         val hashB64 = state.optString("pinHash")
         if (hashB64.isBlank()) return@withContext PinResult.NoPin
-        val now = System.currentTimeMillis()
+        val now = clock()
         val lockRemaining = state.optLong("lockUntilWall", 0L) - now
         if (lockRemaining > 0L) return@withContext PinResult.Locked(lockRemaining)
         val salt = runCatching {
@@ -190,7 +191,7 @@ class HiddenFilesPinManager(
         if (config == null || !config.isReadyForDispatch) {
             return@withContext OtpSendResult.BotNotReady
         }
-        val now = System.currentTimeMillis()
+        val now = clock()
         val state = loadState()
         val lastSend = state.optLong("otpLastSendWall", 0L)
         val cooldownLeft = OTP_RESEND_COOLDOWN_MS - (now - lastSend)
@@ -213,6 +214,13 @@ class HiddenFilesPinManager(
                 // membatalkan kode lama.
                 val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
                 val hash = pbkdf2(code, salt, OTP_ITERATIONS)
+                // Muat ulang state terbaru: selama kirim jaringan berjalan,
+                // state lama tidak boleh menimpa perubahan lain di slot.
+                val state = loadState()
+                val freshSends = state.optJSONArray("otpSendWalls") ?: JSONArray()
+                val recent = (0 until freshSends.length())
+                    .map { freshSends.optLong(it) }
+                    .filter { now - it < 60 * 60_000L }
                 state.put("otpSalt", Base64.encodeToString(salt, Base64.NO_WRAP))
                 state.put("otpHash", Base64.encodeToString(hash, Base64.NO_WRAP))
                 state.put("otpExpiresWall", now + OTP_TTL_MS)
@@ -231,7 +239,7 @@ class HiddenFilesPinManager(
     suspend fun verifyOtp(code: String): OtpVerifyResult = withContext(Dispatchers.IO) {
         val state = loadState()
         val hashB64 = state.optString("otpHash")
-        val now = System.currentTimeMillis()
+        val now = clock()
         if (hashB64.isBlank() || now > state.optLong("otpExpiresWall", 0L)) {
             if (hashB64.isNotBlank()) {
                 clearOtp(state)
