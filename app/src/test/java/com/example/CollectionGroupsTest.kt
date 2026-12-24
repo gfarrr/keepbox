@@ -9,6 +9,7 @@ import com.example.data.db.BackupItemEntity
 import com.example.data.db.CollectionFavoriteEntity
 import com.example.data.db.CollectionFolderEntity
 import com.example.data.db.CollectionFolderItemEntity
+import com.example.data.db.CollectionHiddenItemEntity
 import com.example.data.db.JobStatus
 import com.example.data.db.collectionItemKey
 import com.example.ui.CollectionTab
@@ -243,6 +244,204 @@ class CollectionGroupsTest {
                     cursor.getInt(0)
                 }
                 // Dibuang sebelum validasi Room, dibuat ulang oleh onOpen.
+                assertEquals(6, runtimeIndexCount)
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun `file tersembunyi hilang dari semua tab pencarian love folder dan hanya tampil di brankas`() {
+        val photo = item("p1", "rahasia.jpg", 100_000L, BackupCategory.PHOTO)
+        val song = item("m1", "badut.flac", 200_000L, BackupCategory.MUSIC)
+        val hiddenSong = item("m2", "sembunyi.mp3", 300_000L, BackupCategory.MUSIC)
+        val all = listOf(photo, song, hiddenSong)
+        val hiddenKeys = setOf(collectionItemKey(photo), collectionItemKey(hiddenSong))
+
+        for (tab in CollectionTab.values()) {
+            val result = MainBackupViewModel.mergeFilterAndSortCollectionItems(
+                dbItems = all,
+                deviceCandidates = emptyList(),
+                tab = tab,
+                query = "",
+                sort = SortOption.NEWEST,
+                favoriteItemKeys = hiddenKeys + collectionItemKey(song),
+                openFolderItemKeys = hiddenKeys + collectionItemKey(song),
+                hiddenItemKeys = hiddenKeys
+            )
+            assertTrue(
+                "tab $tab membocorkan file tersembunyi",
+                result.none { it.id in setOf("p1", "m2") }
+            )
+        }
+
+        // Pencarian nama file tersembunyi tidak menemukan apa pun.
+        val search = MainBackupViewModel.mergeFilterAndSortCollectionItems(
+            dbItems = all,
+            deviceCandidates = emptyList(),
+            tab = CollectionTab.ALL,
+            query = "rahasia",
+            sort = SortOption.NEWEST,
+            hiddenItemKeys = hiddenKeys
+        )
+        assertTrue(search.isEmpty())
+
+        // Brankas: merge yang sama dibalik, hanya isi tersembunyi.
+        val vault = MainBackupViewModel.mergeFilterAndSortCollectionItems(
+            dbItems = all,
+            deviceCandidates = emptyList(),
+            tab = CollectionTab.ALL,
+            query = "",
+            sort = SortOption.NEWEST,
+            hiddenItemKeys = hiddenKeys,
+            hiddenOnly = true
+        )
+        assertEquals(setOf("p1", "m2"), vault.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `aktivitas menyembunyikan riwayat file tersembunyi dan menggenerikkan yang aktif`() {
+        val done = item("d1", "rahasia.jpg", 100_000L, BackupCategory.PHOTO)
+        val active = item(
+            "a1", "proses.mp4", 200_000L, BackupCategory.VIDEO,
+            status = JobStatus.UPLOADING
+        )
+        val visibleDone = item("d2", "biasa.jpg", 150_000L, BackupCategory.PHOTO)
+        val result = MainBackupViewModel.filterItemsForTransferActivity(
+            items = listOf(done, active, visibleDone),
+            activeTransferIds = setOf(active.id),
+            hiddenItemKeys = setOf(collectionItemKey(done), collectionItemKey(active))
+        )
+        assertTrue(result.none { it.id == "d1" })
+        assertEquals(
+            "File tersembunyi",
+            result.first { it.id == "a1" }.displayName
+        )
+        assertEquals("biasa.jpg", result.first { it.id == "d2" }.displayName)
+    }
+
+    @Test
+    fun `hitungan terlihat mengecualikan tersembunyi dan impor hidden union lalu persis`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, BackupDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.backupDao()
+            val visible = item("v1", "biasa.jpg", 100_000L, BackupCategory.PHOTO)
+            val hidden = item("h1", "rahasia.jpg", 300_000L, BackupCategory.PHOTO)
+            dao.upsertItem(visible)
+            dao.upsertItem(hidden)
+            dao.insertCollectionHiddenItem(
+                CollectionHiddenItemEntity(itemKey = collectionItemKey(hidden))
+            )
+
+            assertEquals(2, dao.observeCompletedCount().first())
+            assertEquals(1, dao.observeVisibleCompletedCount().first())
+            assertEquals(100_000L, dao.observeVisibleTotalBackedUpBytes().first())
+
+            // Gabung: union, baris lama tetap.
+            dao.applyCatalogImportTransaction(
+                removeItemIds = emptyList(),
+                items = emptyList(),
+                parts = emptyList(),
+                tombstones = emptyList(),
+                replaceFolders = false,
+                folders = emptyList(),
+                replaceFavorites = false,
+                favorites = emptyList(),
+                removeFavoriteAndMembershipKeys = emptyList(),
+                replaceHiddenItems = false,
+                hiddenItems = listOf(
+                    CollectionHiddenItemEntity(itemKey = collectionItemKey(visible))
+                )
+            )
+            assertEquals(2, dao.getAllCollectionHiddenItems().size)
+
+            // Pulihkan Persis: ganti total sesuai blok JSON.
+            dao.applyCatalogImportTransaction(
+                removeItemIds = emptyList(),
+                items = emptyList(),
+                parts = emptyList(),
+                tombstones = emptyList(),
+                replaceFolders = false,
+                folders = emptyList(),
+                replaceFavorites = false,
+                favorites = emptyList(),
+                removeFavoriteAndMembershipKeys = emptyList(),
+                replaceHiddenItems = true,
+                hiddenItems = listOf(
+                    CollectionHiddenItemEntity(itemKey = collectionItemKey(hidden))
+                )
+            )
+            assertEquals(
+                listOf(collectionItemKey(hidden)),
+                dao.getAllCollectionHiddenItems().map { it.itemKey }
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `migrasi 8 ke 9 membuat tabel file tersembunyi dan selamat dari indeks runtime`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "v195-migration-${System.nanoTime()}.db"
+        context.deleteDatabase(dbName)
+        try {
+            val created = Room.databaseBuilder(context, BackupDatabase::class.java, dbName)
+                .allowMainThreadQueries()
+                .build()
+            created.openHelper.writableDatabase
+            created.close()
+
+            val path = context.getDatabasePath(dbName)
+            val raw = android.database.sqlite.SQLiteDatabase.openDatabase(
+                path.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            raw.execSQL("DROP TABLE IF EXISTS collection_hidden_items")
+            listOf(
+                "CREATE INDEX index_backup_items_sourceUri ON backup_items(sourceUri)",
+                "CREATE INDEX index_backup_items_createdAt ON backup_items(createdAt DESC)",
+                "CREATE INDEX index_backup_items_name_size ON backup_items(displayName, sizeBytes)",
+                "CREATE INDEX index_backup_items_status_updatedAt ON backup_items(status, updatedAt DESC)",
+                "CREATE INDEX index_backup_items_status_createdAt ON backup_items(status, createdAt DESC)",
+                "CREATE INDEX index_activity_logs_forwarded ON activity_logs(forwardedToTelegram, createdAt)",
+                "CREATE TABLE IF NOT EXISTS runtime_index_marker " +
+                    "(id INTEGER PRIMARY KEY, done INTEGER NOT NULL)",
+                "INSERT OR REPLACE INTO runtime_index_marker (id, done) VALUES (1, 1)"
+            ).forEach { raw.execSQL(it) }
+            raw.version = 8
+            raw.close()
+
+            val migrated = Room.databaseBuilder(context, BackupDatabase::class.java, dbName)
+                .addMigrations(BackupDatabase.MIGRATION_8_9)
+                .addCallback(BackupDatabase.runtimeIndexCallback)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val sqlite = migrated.openHelper.writableDatabase
+                val tableCount = sqlite.query(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' " +
+                        "AND name = 'collection_hidden_items'"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
+                assertEquals(1, tableCount)
+
+                val indexNames = BackupDatabase.RUNTIME_INDEX_NAMES
+                    .joinToString(",") { "'$it'" }
+                val runtimeIndexCount = sqlite.query(
+                    "SELECT COUNT(*) FROM sqlite_master " +
+                        "WHERE type = 'index' AND name IN ($indexNames)"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getInt(0)
+                }
                 assertEquals(6, runtimeIndexCount)
             } finally {
                 migrated.close()
