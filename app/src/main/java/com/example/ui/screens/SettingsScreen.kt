@@ -3945,6 +3945,49 @@ private fun HiddenPinFlowCard(
             kotlinx.coroutines.delay(500L)
         }
     }
+    // Hitungan mundur kirim ulang OTP: tombol harus terlihat tidak bisa
+    // ditekan (abu-abu) selama cooldown/batas per jam, bukan tetap biru.
+    var otpSending by remember(mode) { mutableStateOf(false) }
+    // Tenggat lokal dari sisa waktu persisten: hitungan mundur tidak
+    // membaca vault berulang-ulang, cukup sekali saat masuk/kirim.
+    var otpResendDeadlineWall by remember(mode) {
+        mutableStateOf(
+            System.currentTimeMillis() + pinManager.otpResendRemainingMs()
+        )
+    }
+    var otpHourlyDeadlineWall by remember(mode) {
+        mutableStateOf(
+            System.currentTimeMillis() + pinManager.otpHourlyLimitRemainingMs()
+        )
+    }
+    var otpNowWall by remember(mode) {
+        mutableStateOf(System.currentTimeMillis())
+    }
+    val otpResendRemainingMs =
+        (otpResendDeadlineWall - otpNowWall).coerceAtLeast(0L)
+    val otpHourlyRemainingMs =
+        (otpHourlyDeadlineWall - otpNowWall).coerceAtLeast(0L)
+    fun refreshOtpDeadlines() {
+        val now = System.currentTimeMillis()
+        otpNowWall = now
+        otpResendDeadlineWall = now + pinManager.otpResendRemainingMs()
+        otpHourlyDeadlineWall = now + pinManager.otpHourlyLimitRemainingMs()
+    }
+    LaunchedEffect(mode, otpResendDeadlineWall, otpHourlyDeadlineWall) {
+        if (mode != HiddenPinMode.OTP) return@LaunchedEffect
+        while (
+            System.currentTimeMillis() <
+            maxOf(otpResendDeadlineWall, otpHourlyDeadlineWall)
+        ) {
+            otpNowWall = System.currentTimeMillis()
+            kotlinx.coroutines.delay(500L)
+        }
+        otpNowWall = System.currentTimeMillis()
+    }
+    fun formatCountdownMs(remainingMs: Long): String {
+        val totalSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(totalSeconds / 60L, totalSeconds % 60L)
+    }
 
     fun verifyOldPin(pin: String, onSuccess: () -> Unit) {
         onBusyChange(true)
@@ -4060,13 +4103,39 @@ private fun HiddenPinFlowCard(
                             }
                         }
                     },
-                    extraActionLabel = com.example.ui.tr("Kirim Kode ke Telegram", "Send Code to Telegram"),
+                    extraActionLabel = when {
+                        otpSending -> com.example.ui.tr(
+                            "Mengirim kode ke Telegram…",
+                            "Sending code to Telegram…"
+                        )
+                        otpHourlyRemainingMs > 0L -> com.example.ui.tr(
+                            "Batas 3 kode/jam — coba lagi dalam ${formatCountdownMs(otpHourlyRemainingMs)}",
+                            "3-codes/hour limit — try again in ${formatCountdownMs(otpHourlyRemainingMs)}"
+                        )
+                        otpResendRemainingMs > 0L -> com.example.ui.tr(
+                            "Kirim ulang dalam ${formatCountdownMs(otpResendRemainingMs)}",
+                            "Resend in ${formatCountdownMs(otpResendRemainingMs)}"
+                        )
+                        info != null -> com.example.ui.tr(
+                            "Kirim Ulang Kode ke Telegram",
+                            "Resend Code to Telegram"
+                        )
+                        else -> com.example.ui.tr(
+                            "Kirim Kode ke Telegram",
+                            "Send Code to Telegram"
+                        )
+                    },
+                    extraActionEnabled = !busy && !otpSending &&
+                        otpResendRemainingMs <= 0L && otpHourlyRemainingMs <= 0L,
                     onExtraAction = {
+                        otpSending = true
                         onBusyChange(true)
                         onErrorChange(null)
                         scope.launch {
                             when (val result = pinManager.sendOtp()) {
                                 HiddenFilesPinManager.OtpSendResult.Sent -> {
+                                    otpSending = false
+                                    refreshOtpDeadlines()
                                     onBusyChange(false)
                                     info = com.example.ui.tr(
                                         "Kode terkirim ke chat tujuan backup. Masukkan 6 digitnya di sini sebelum 10 menit.",
@@ -4115,6 +4184,8 @@ private fun HiddenPinFlowCard(
                                     )
                                 }
                             }
+                            otpSending = false
+                            refreshOtpDeadlines()
                         }
                     },
                     onCancel = onCancel
@@ -4201,6 +4272,7 @@ private fun HiddenPinPad(
     error: String?,
     onSubmit: (String) -> Unit,
     extraActionLabel: String? = null,
+    extraActionEnabled: Boolean = true,
     onExtraAction: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null
 ) {
@@ -4328,9 +4400,16 @@ private fun HiddenPinPad(
                     entered = ""
                     onExtraAction()
                 },
-                enabled = !busy
+                enabled = !busy && extraActionEnabled
             ) {
-                Text(extraActionLabel, color = glass.accentCyan)
+                Text(
+                    extraActionLabel,
+                    color = if (!busy && extraActionEnabled) {
+                        glass.accentCyan
+                    } else {
+                        glass.textSecondary
+                    }
+                )
             }
         }
         if (onCancel != null) {
