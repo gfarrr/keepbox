@@ -143,7 +143,9 @@ class HiddenFilesPinTest {
         val code = bot.lastCode()
         // Kode tidak plaintext di vault.
         assertFalse(store.getVaultSlot("hidden_files_pin")!!.contains(code))
-        // Cooldown kirim ulang.
+        // Cooldown kirim ulang + sisa waktu untuk hitungan mundur UI.
+        assertTrue(manager.otpResendRemainingMs() in 1L..60_000L)
+        assertEquals(0L, manager.otpHourlyLimitRemainingMs())
         assertTrue(manager.sendOtp() is HiddenFilesPinManager.OtpSendResult.Cooldown)
         val wrongCode = if (code == "000000") "111111" else "000000"
         val wrong = manager.verifyOtp(wrongCode)
@@ -226,6 +228,8 @@ class HiddenFilesPinTest {
             HiddenFilesPinManager.OtpVerifyResult.Success,
             manager.verifyOtp(resentCode)
         )
+        // Tiga kirim dalam sejam: UI menampilkan sisa batas per jam.
+        assertTrue(manager.otpHourlyLimitRemainingMs() > 0L)
     }
 
     @Test
