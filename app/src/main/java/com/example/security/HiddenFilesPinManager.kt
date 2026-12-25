@@ -143,6 +143,18 @@ class HiddenFilesPinManager(
         return (until - nowWall).coerceAtLeast(0L)
     }
 
+    /**
+     * Sisa masa berlaku kode OTP aktif (0 = tidak ada/kedaluwarsa/hangus).
+     * Dipakai UI untuk mempertahankan layar pemulihan saat pengguna
+     * pindah ke Telegram membaca kode, tanpa membuka brankas.
+     */
+    fun otpRemainingMs(nowWall: Long = clock()): Long {
+        val state = loadState()
+        if (state.optString("otpHash").isBlank()) return 0L
+        if (state.optInt("otpAttempts", 0) >= OTP_MAX_ATTEMPTS) return 0L
+        return (state.optLong("otpExpiresWall", 0L) - nowWall).coerceAtLeast(0L)
+    }
+
     /** Sisa jeda kirim ulang OTP untuk hitungan mundur UI (0 = boleh). */
     fun otpResendRemainingMs(nowWall: Long = clock()): Long {
         val lastSend = loadState().optLong("otpLastSendWall", 0L)
