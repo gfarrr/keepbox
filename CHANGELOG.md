@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.6 (Build 258)
+
+- **Tombol kirim kode lupa PIN lebih jelas:** setelah kode terkirim, tombol kirim ulang menjadi abu-abu dan tidak bisa ditekan selama jeda 60 detik, dengan hitungan mundur yang berjalan. Keadaan yang sama ditampilkan saat kode sedang dikirim dan saat batas 3 kode per jam tercapai, lengkap dengan sisa waktunya, lalu tombol aktif lagi dengan sendirinya.
+
 ### v1.9.5-beta.5 (Build 257)
 
 - **Perbaikan kode lupa PIN:** kolom kode/PIN kini dikosongkan setelah salah dan saat meminta kode baru, sehingga kode lama yang salah tidak terkirim ulang saat verifikasi kode berikutnya. State kode dimuat ulang setelah pengiriman Telegram agar tidak menimpa perubahan lain, dan cache vault terenkripsi dikunci pada isi berkas persis agar state kode terbaru tidak tertimpa salinan basi.
