@@ -1,5 +1,9 @@
 # Keepbox
 
+<p align="center">
+  <img src="screenshots/banner-keepbox.jpg" width="100%" alt="Keepbox — backup file ke bot Telegram kamu sendiri" />
+</p>
+
 halo, aku Far. ini Keepbox, app buat backup file aku sendiri ke bot telegram punyaku sendiri.
 
 100% free, data di tangan sendiri. tidak ada server, tidak ada langganan, tidak ada akun yang harus dibuat di tempatku. file kamu dikirim ke bot telegram kamu, ke chat kamu sendiri. aku nggak pegang data siapa-siapa.
@@ -8,33 +12,36 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini:
+ambil versi resmi terbaru di sini (sekarang **v1.9.5** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
 
+## yang baru di v1.9.5
+
+- **file tersembunyi** — lagu yang nggak kamu suka, atau file apa pun yang bikin koleksi berantakan, bisa disembunyikan dari menu titik tiga di Koleksi. aksesnya cuma lewat Pengaturan → File Tersembunyi, tampilannya grid cover 3 kolom kayak Koleksi. tujuannya biar dengerin musik enak, bukan jadi brankas rahasia wkwk.
+- **PIN opsional** — brankasnya bisa dikunci PIN 4-6 digit kalau kamu mau. PIN nggak pernah disimpan teks biasa, cuma hash-nya di vault terenkripsi, dan nggak pernah ikut diekspor. salah PIN berkali-kali ada jeda tunggunya, dan keluar dari halaman/Pengaturan langsung ngunci lagi.
+- **lupa PIN?** — bot backup kamu sendiri yang kirim kode pemulihan sekali pakai ke chat tujuan terverifikasi. masukin kodenya di app, terus pilih bikin PIN baru atau matikan PIN sekalian. layar kodenya dibikin beda jelas dari layar PIN, dan pindah ke Telegram buat lihat kode nggak ngereset apa-apa.
+- jujur ya: ini sembunyi dari tampilan app, **bukan enkripsi**. file-nya tetap kelihatan di galeri hp dan chat telegram tujuan, dan auto-backup-nya tetap jalan seperti biasa. kalau chat tujuanmu grup, semua anggota grup bisa baca kode pemulihannya, jadi pakai chat privat ya.
+
 ## screenshot
 
 <p align="center">
-  <img src="screenshots/screenshot-1-beranda.jpg" width="30%" alt="Beranda Keepbox" />
-  <img src="screenshots/screenshot-2-koleksi.jpg" width="30%" alt="Koleksi Keepbox" />
-  <img src="screenshots/screenshot-3-pemutar-musik.jpg" width="30%" alt="Pemutar musik Keepbox" />
+  <img src="screenshots/promo-beranda.jpg" width="30%" alt="Beranda Keepbox tema Senja Cyan" />
+  <img src="screenshots/promo-koleksi.jpg" width="30%" alt="Koleksi dan folder Keepbox" />
+  <img src="screenshots/promo-player-sampul.jpg" width="30%" alt="Pemutar musik Keepbox halaman Sampul" />
 </p>
+
 <p align="center">
-  <img src="screenshots/screenshot-4-aktivitas.jpg" width="30%" alt="Aktivitas Keepbox" />
-  <img src="screenshots/screenshot-6-liquid-glass.jpg" width="30%" alt="Tampilan Liquid Glass Keepbox" />
-  <img src="screenshots/screenshot-7-pengaturan-baru.jpg" width="30%" alt="Pengaturan ringkas Keepbox" />
+  <img src="screenshots/promo-player-lirik.jpg" width="30%" alt="Lirik tersinkron dan terjemahan Keepbox" />
+  <img src="screenshots/promo-player-antrian.jpg" width="30%" alt="Antrian pemutar musik Keepbox" />
+  <img src="screenshots/promo-aktivitas.jpg" width="30%" alt="Aktivitas transfer Keepbox" />
 </p>
+
 <p align="center">
-  <img src="screenshots/screenshot-8-folder.jpg" width="30%" alt="Tab Folder Keepbox" />
-  <img src="screenshots/screenshot-9-isi-folder.jpg" width="30%" alt="Isi folder Keepbox" />
-  <img src="screenshots/screenshot-10-pemutar-video.jpg" width="30%" alt="Pemutar video Keepbox" />
-</p>
-<p align="center">
-  <img src="screenshots/screenshot-11-folder-album.jpg" width="30%" alt="Folder album Keepbox" />
-  <img src="screenshots/screenshot-12-equalizer.jpg" width="30%" alt="Equalizer musik Keepbox" />
-  <img src="screenshots/screenshot-13-terjemahan-lirik.jpg" width="30%" alt="Terjemahan lirik Keepbox" />
+  <img src="screenshots/promo-pengaturan.jpg" width="30%" alt="Pengaturan dan bot Keepbox" />
+  <img src="screenshots/promo-katalog.jpg" width="30%" alt="Katalog dan File Terhapus Keepbox" />
 </p>
 
 ## fitur
@@ -43,8 +50,8 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 - **jalan sendiri habis restart** — ini yang paling lama kuperjuangkan. habis hp restart, tanpa dibuka pun app-nya bangun sendiri, standby, lalu backup file baru. ada beberapa pemicu berlapis (file baru, ngecas, layar nyala/unlock, jaringan balik, notifikasi) jadi kalau satu jalur dimatikan sistem, jalur lain yang bangunin.
 - **koleksi** — semua file yang sudah ke-backup bisa dilihat lagi dari dalam app, dikelompokkan foto / video / file / musik. ada tab **Love** buat file favorit, dan **Folder** custom kayak album/playlist: satu file boleh masuk banyak folder, folder cuma pengelompokan di app, file asli & backup-nya nggak dipindah.
 - **file tersembunyi** — lagu yang nggak kamu suka, atau file apa pun yang bikin koleksi berantakan, bisa disembunyikan dari menu titik tiga. aksesnya cuma lewat Pengaturan, bisa dikunci PIN opsional, dan kalau lupa PIN ada kode pemulihan yang dikirim bot kamu sendiri ke telegram. jujur ya: ini sembunyi dari tampilan app, **bukan enkripsi** — file-nya tetap kelihatan di galeri hp dan chat telegram, dan backup-nya tetap jalan. tujuannya biar dengerin musik enak, bukan jadi brankas rahasia wkwk.
-- **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
-- **equalizer & terjemahan lirik** — ada equalizer 5 band dengan preset, Bass Boost dan Treble Boost yang berdiri sendiri, plus lirik yang bisa diterjemahkan langsung di pemutar. bahasa app-nya juga bisa diganti indonesia/inggris.
+- **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. tampilannya didesain ulang: cover besar dengan glow ngikutin warna lagu, lirik tersinkron yang bisa diterjemahkan, antrian dengan thumbnail, geser ke bawah buat nutup. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
+- **equalizer & terjemahan lirik** — equalizer live dengan preset (termasuk Hipdut), Bass Boost dan Treble Boost yang berdiri sendiri, Penguat Suara -10 sampai +10 dB, plus lirik yang bisa diterjemahkan langsung di pemutar. bahasa app-nya juga bisa diganti indonesia/inggris.
 - **teruskan notifikasi (opsional, mati secara bawaan)** — kalau kamu mau, notifikasi dari aplikasi yang kamu pilih sendiri bisa diteruskan ke bot telegram ketiga yang terpisah. cuma aplikasi pilihanmu yang dibaca, sisanya nggak disentuh. nggak mau pakai? biarin aja mati, nggak ngaruh ke backup.
 - **bot log terpisah (opsional)** — log aktivitas bisa dikirim ke bot/group lain biar chat backup tetap bersih.
 - **file besar aman** — file gede dipecah jadi potongan-potongan, ada verifikasi SHA-256 biar ketahuan kalau ada yang rusak di jalan.
