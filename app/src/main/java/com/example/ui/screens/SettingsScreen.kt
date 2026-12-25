@@ -96,6 +96,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -269,27 +270,89 @@ fun SettingsScreen(
     var vaultUnlocked by remember { mutableStateOf(false) }
     var pinMode by remember { mutableStateOf(HiddenPinMode.NONE) }
     var otpPurpose by remember { mutableStateOf(HiddenOtpPurpose.UNLOCK) }
+    // Digit kode yang sudah diketik di-hoist ke sini (hanya memori, tidak
+    // pernah disimpan ke disk/bundle) agar pindah ke Telegram untuk
+    // melihat kode tidak menghapus ketikan saat kembali.
+    var otpEntered by remember { mutableStateOf("") }
+    var otpRecoveryDismissed by remember { mutableStateOf(false) }
     var pendingNewPin by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
     var pinBusy by remember { mutableStateOf(false) }
     var showPinActivationWarnings by remember { mutableStateOf(false) }
     val pinScope = rememberCoroutineScope()
     LaunchedEffect(selectedCategory, isActive) {
+        pinEnabled = pinManager.isPinEnabled()
         if (selectedCategory != SettingsCategory.HIDDEN_FILES || !isActive) {
             vaultUnlocked = false
-            pinMode = HiddenPinMode.NONE
             pendingNewPin = ""
-            pinError = null
+            // Pengecualian relock: pemulihan OTP yang kodenya masih
+            // berlaku dipertahankan (layar + digit), karena pengguna
+            // memang harus pindah ke Telegram untuk membaca kode.
+            // Brankas tetap terkunci dan kode tetap wajib diverifikasi.
+            val keepOtpRecovery = pinMode == HiddenPinMode.OTP &&
+                (pinBusy || pinManager.otpRemainingMs() > 0L)
+            if (!keepOtpRecovery) {
+                pinMode = HiddenPinMode.NONE
+                otpEntered = ""
+                pinError = null
+            }
+        } else if (
+            pinEnabled && !vaultUnlocked && pinMode == HiddenPinMode.NONE &&
+            !otpRecoveryDismissed && pinManager.otpRemainingMs() > 0L
+        ) {
+            // Proses sempat mati saat pengguna di Telegram: kembali ke
+            // layar kode (bukan PIN) selama kode masih berlaku. Digit
+            // yang sempat diketik tidak disimpan demi keamanan.
+            otpPurpose = HiddenOtpPurpose.UNLOCK
+            pinMode = HiddenPinMode.OTP
+        } else if (
+            pinMode == HiddenPinMode.OTP && !pinBusy &&
+            pinManager.otpRemainingMs() <= 0L && otpEntered.isNotEmpty()
+        ) {
+            // Kode kedaluwarsa selama pengguna pergi: kembali ke PIN
+            // dengan penjelasan, jangan diam-diam mengganti layar.
+            pinMode = HiddenPinMode.NONE
+            otpEntered = ""
+            pinError = com.example.ui.tr(
+                "Kode Telegram sudah tidak aktif/kedaluwarsa. Tekan Lupa PIN untuk minta kode baru.",
+                "The Telegram code is no longer active or has expired. Tap Forgot PIN to request a new one."
+            )
         }
-        pinEnabled = pinManager.isPinEnabled()
     }
+    val currentPinMode by rememberUpdatedState(pinMode)
+    val currentPinBusy by rememberUpdatedState(pinBusy)
     DisposableEffect(pinContext) {
         val activity = pinContext as? androidx.activity.ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                vaultUnlocked = false
-                pinMode = HiddenPinMode.NONE
-                pendingNewPin = ""
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    vaultUnlocked = false
+                    pendingNewPin = ""
+                    // Jangan relock ke PIN di tengah pemulihan OTP aktif:
+                    // pengguna sedang membuka Telegram untuk membaca kode.
+                    val keepOtpRecovery = currentPinMode == HiddenPinMode.OTP &&
+                        (currentPinBusy || pinManager.otpRemainingMs() > 0L)
+                    if (!keepOtpRecovery) {
+                        pinMode = HiddenPinMode.NONE
+                        otpEntered = ""
+                        pinError = null
+                    }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    pinEnabled = pinManager.isPinEnabled()
+                    if (
+                        currentPinMode == HiddenPinMode.OTP && !currentPinBusy &&
+                        pinManager.otpRemainingMs() <= 0L
+                    ) {
+                        pinMode = HiddenPinMode.NONE
+                        otpEntered = ""
+                        pinError = com.example.ui.tr(
+                            "Kode Telegram sudah tidak aktif/kedaluwarsa. Tekan Lupa PIN untuk minta kode baru.",
+                            "The Telegram code is no longer active or has expired. Tap Forgot PIN to request a new one."
+                        )
+                    }
+                }
+                else -> Unit
             }
         }
         activity?.lifecycle?.addObserver(observer)
@@ -1939,6 +2002,8 @@ fun SettingsScreen(
                         pinManager = pinManager,
                         busy = pinBusy,
                         error = pinError,
+                        otpEntered = otpEntered,
+                        onOtpEnteredChange = { otpEntered = it },
                         onBusyChange = { pinBusy = it },
                         onErrorChange = { pinError = it },
                         onUnlocked = {
@@ -1989,10 +2054,13 @@ fun SettingsScreen(
                         },
                         onForgotPin = { purpose ->
                             otpPurpose = purpose
+                            otpEntered = ""
+                            otpRecoveryDismissed = false
                             pinError = null
                             pinMode = HiddenPinMode.OTP
                         },
                         onOtpVerified = {
+                            otpEntered = ""
                             pinError = null
                             when (otpPurpose) {
                                 HiddenOtpPurpose.UNLOCK ->
@@ -2027,7 +2095,11 @@ fun SettingsScreen(
                             }
                         },
                         onCancel = {
+                            if (pinMode == HiddenPinMode.OTP) {
+                                otpRecoveryDismissed = true
+                            }
                             pinMode = HiddenPinMode.NONE
+                            otpEntered = ""
                             pendingNewPin = ""
                             pinError = null
                             if (!pinEnabled) vaultUnlocked = true
@@ -3919,6 +3991,8 @@ private fun HiddenPinFlowCard(
     pinManager: HiddenFilesPinManager,
     busy: Boolean,
     error: String?,
+    otpEntered: String,
+    onOtpEnteredChange: (String) -> Unit,
     onBusyChange: (Boolean) -> Unit,
     onErrorChange: (String?) -> Unit,
     onUnlocked: () -> Unit,
@@ -3934,7 +4008,16 @@ private fun HiddenPinFlowCard(
 ) {
     val glass = LocalLiquidGlassColors.current
     val scope = rememberCoroutineScope()
-    var info by remember(mode) { mutableStateOf<String?>(null) }
+    var info by remember(mode) {
+        mutableStateOf<String?>(
+            if (mode == HiddenPinMode.OTP && pinManager.otpRemainingMs() > 0L) {
+                com.example.ui.tr(
+                    "Kode Telegram masih berlaku. Boleh pindah ke Telegram untuk melihatnya; kembali ke sini, layar kode dan angka yang sudah dimasukkan tetap sama.",
+                    "Your Telegram code is still valid. You can switch to Telegram to read it; when you come back, this code screen and the digits you entered stay the same."
+                )
+            } else null
+        )
+    }
     var lockRemainingMs by remember(mode) {
         mutableStateOf(pinManager.lockoutRemainingMs())
     }
@@ -4056,13 +4139,19 @@ private fun HiddenPinFlowCard(
             }
             HiddenPinMode.OTP -> {
                 HiddenPinPad(
-                    title = com.example.ui.tr("Kode dari Telegram", "Telegram Code"),
+                    title = com.example.ui.tr("KODE TELEGRAM", "TELEGRAM CODE"),
                     subtitle = info ?: com.example.ui.tr(
-                        "Minta kode, lalu masukkan 6 digit yang dikirim Backup Bot ke chat tujuan backup. Kode berlaku 10 menit dan sekali pakai.",
-                        "Request a code, then enter the 6 digits the Backup Bot sends to the backup destination chat. The code lasts 10 minutes and works once."
+                        "Ini bukan PIN. Minta kode, buka Telegram untuk membacanya, lalu kembali ke sini dan masukkan 6 digitnya. Layar ini tetap sama selama kode berlaku (10 menit, sekali pakai).",
+                        "This is not your PIN. Request a code, open Telegram to read it, then come back here and enter its 6 digits. This screen stays the same while the code is valid (10 minutes, one use)."
                     ),
-                    submitLabel = com.example.ui.tr("Verifikasi Kode", "Verify Code"),
+                    submitLabel = com.example.ui.tr(
+                        "Verifikasi Kode Telegram",
+                        "Verify Telegram Code"
+                    ),
                     exactLength = 6,
+                    isOtp = true,
+                    enteredValue = otpEntered,
+                    onEnteredValueChange = onOtpEnteredChange,
                     busy = busy,
                     error = error,
                     onSubmit = { code ->
@@ -4138,8 +4227,8 @@ private fun HiddenPinFlowCard(
                                     refreshOtpDeadlines()
                                     onBusyChange(false)
                                     info = com.example.ui.tr(
-                                        "Kode terkirim ke chat tujuan backup. Masukkan 6 digitnya di sini sebelum 10 menit.",
-                                        "Code sent to the backup destination chat. Enter its 6 digits here within 10 minutes."
+                                        "Kode terkirim. Buka Telegram untuk melihatnya, lalu kembali ke sini — layar kode ini dan angka yang sudah kamu masukkan tidak akan berubah. Masukkan 6 digitnya sebelum 10 menit.",
+                                        "Code sent. Open Telegram to read it, then come back here — this code screen and any digits you entered will not change. Enter its 6 digits within 10 minutes."
                                     ) + if (pinManager.backupTargetIsGroup()) {
                                         com.example.ui.tr(
                                             " Tujuan adalah grup: semua anggota bisa membaca kode itu.",
@@ -4219,8 +4308,8 @@ private fun HiddenPinFlowCard(
                         )
                     } else {
                         com.example.ui.tr(
-                            "File Tersembunyi terkunci PIN.",
-                            "Hidden Files is PIN-locked."
+                            "Ini PIN 4-6 digit kamu, bukan kode Telegram.",
+                            "This is your 4-6 digit PIN, not a Telegram code."
                         )
                     },
                     submitLabel = when (mode) {
@@ -4270,6 +4359,9 @@ private fun HiddenPinPad(
     exactLength: Int?,
     busy: Boolean,
     error: String?,
+    isOtp: Boolean = false,
+    enteredValue: String? = null,
+    onEnteredValueChange: ((String) -> Unit)? = null,
     onSubmit: (String) -> Unit,
     extraActionLabel: String? = null,
     extraActionEnabled: Boolean = true,
@@ -4277,13 +4369,21 @@ private fun HiddenPinPad(
     onCancel: (() -> Unit)? = null
 ) {
     val glass = LocalLiquidGlassColors.current
-    var entered by remember(title) { mutableStateOf("") }
+    var localEntered by remember(title) { mutableStateOf("") }
+    // OTP memakai state hoisted dari parent agar digit bertahan saat
+    // pindah aplikasi; PIN tetap lokal dan hilang saat relock.
+    val entered = enteredValue ?: localEntered
+    fun updateEntered(value: String) {
+        if (onEnteredValueChange != null) onEnteredValueChange(value)
+        else localEntered = value
+    }
     // Kode/PIN yang salah harus dikosongkan: kalau titik tetap penuh,
     // ketikan kode baru berikutnya diabaikan (sudah mencapai batas)
     // dan tombol verifikasi mengirim ulang kode lama yang salah.
     LaunchedEffect(error) {
-        if (error != null) entered = ""
+        if (error != null) updateEntered("")
     }
+    val accent = if (isOtp) glass.accentCyan else glass.accentViolet
     val maxLength = exactLength ?: 6
     val canSubmit = !busy &&
         if (exactLength != null) entered.length == exactLength else entered.length in 4..6
@@ -4292,16 +4392,50 @@ private fun HiddenPinPad(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            Icons.Default.Lock,
-            contentDescription = null,
-            tint = glass.accentViolet,
-            modifier = Modifier.size(36.dp)
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .size(68.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.5.dp, accent.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (isOtp) Icons.AutoMirrored.Filled.Send else Icons.Default.Lock,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            Text(
+                if (isOtp) {
+                    com.example.ui.tr("BUKAN PIN • DARI TELEGRAM", "NOT YOUR PIN • FROM TELEGRAM")
+                } else {
+                    com.example.ui.tr("PIN FILE TERSEMBUNYI", "HIDDEN FILES PIN")
+                },
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                textAlign = TextAlign.Center
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            style = if (isOtp) {
+                MaterialTheme.typography.headlineMedium
+            } else {
+                MaterialTheme.typography.titleLarge
+            },
+            fontWeight = FontWeight.Bold,
             color = glass.textPrimary,
             textAlign = TextAlign.Center
         )
@@ -4313,18 +4447,51 @@ private fun HiddenPinPad(
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            repeat(maxLength) { index ->
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (index < entered.length) glass.accentCyan
-                            else glass.fieldSurface
+        if (isOtp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(6) { index ->
+                    val filled = index < entered.length
+                    val isNext = index == entered.length
+                    Box(
+                        modifier = Modifier
+                            .size(width = 38.dp, height = 50.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (filled) accent.copy(alpha = 0.20f)
+                                else glass.fieldSurface
+                            )
+                            .border(
+                                width = if (filled || isNext) 2.dp else 1.dp,
+                                color = if (filled || isNext) accent else glass.fieldBorder,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .testTag("hidden_otp_box_$index"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (filled) "•" else "",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                            textAlign = TextAlign.Center
                         )
-                        .border(1.dp, glass.fieldBorder, CircleShape)
-                )
+                    }
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(maxLength) { index ->
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (index < entered.length) accent
+                                else glass.fieldSurface
+                            )
+                            .border(1.dp, glass.fieldBorder, CircleShape)
+                    )
+                }
             }
         }
         if (error != null) {
@@ -4356,11 +4523,13 @@ private fun HiddenPinPad(
                                 .frostedGlassSurface(CircleShape, glass.glassSurface)
                                 .clip(CircleShape)
                                 .clickable(enabled = !busy) {
-                                    entered = when {
-                                        key == "del" -> entered.dropLast(1)
-                                        entered.length < maxLength -> entered + key
-                                        else -> entered
-                                    }
+                                    updateEntered(
+                                        when {
+                                            key == "del" -> entered.dropLast(1)
+                                            entered.length < maxLength -> entered + key
+                                            else -> entered
+                                        }
+                                    )
                                 }
                                 .testTag("hidden_pin_key_$key"),
                             contentAlignment = Alignment.Center
@@ -4386,7 +4555,7 @@ private fun HiddenPinPad(
         }
         LiquidGlassButton(
             text = submitLabel,
-            icon = Icons.Default.Lock,
+            icon = if (isOtp) Icons.AutoMirrored.Filled.Send else Icons.Default.Lock,
             enabled = canSubmit,
             testTag = "btn_hidden_pin_submit",
             onClick = { onSubmit(entered) }
@@ -4397,7 +4566,7 @@ private fun HiddenPinPad(
                 onClick = {
                     // Minta kode baru = mulai dari kosong, jangan sampai
                     // kode lama ikut terkirim lagi saat verifikasi.
-                    entered = ""
+                    updateEntered("")
                     onExtraAction()
                 },
                 enabled = !busy && extraActionEnabled
@@ -4405,7 +4574,7 @@ private fun HiddenPinPad(
                 Text(
                     extraActionLabel,
                     color = if (!busy && extraActionEnabled) {
-                        glass.accentCyan
+                        accent
                     } else {
                         glass.textSecondary
                     }
