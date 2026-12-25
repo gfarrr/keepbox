@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v1.9.5-beta.7 (Build 259)
+
+- **Layar kode Telegram tidak lagi tertukar dengan PIN:** layar lupa PIN kini tampil sangat berbeda dari layar PIN, dengan ikon kirim Telegram, label besar "KODE TELEGRAM", penanda "BUKAN PIN", dan enam kotak kode; layar PIN memakai ikon gembok, label PIN, dan titik PIN.
+- **Pindah ke Telegram tidak mereset pemulihan:** selama kode masih berlaku, membuka Telegram untuk membaca kode lalu kembali ke Keepbox mempertahankan layar kode dan angka yang sudah dimasukkan, bukan kembali ke layar PIN. Brankas tetap terkunci, kode tetap wajib diverifikasi dengan masa berlaku dan batas percobaan yang sama, dan perlindungan tangkapan layar tetap aktif. Bila kode kedaluwarsa selama pengguna pergi, aplikasi kembali ke PIN dengan penjelasan untuk meminta kode baru.
+
 ### v1.9.5-beta.6 (Build 258)
 
 - **Tombol kirim kode lupa PIN lebih jelas:** setelah kode terkirim, tombol kirim ulang menjadi abu-abu dan tidak bisa ditekan selama jeda 60 detik, dengan hitungan mundur yang berjalan. Keadaan yang sama ditampilkan saat kode sedang dikirim dan saat batas 3 kode per jam tercapai, lengkap dengan sisa waktunya, lalu tombol aktif lagi dengan sendirinya.
