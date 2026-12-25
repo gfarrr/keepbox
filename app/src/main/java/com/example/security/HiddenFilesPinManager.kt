@@ -143,6 +143,24 @@ class HiddenFilesPinManager(
         return (until - nowWall).coerceAtLeast(0L)
     }
 
+    /** Sisa jeda kirim ulang OTP untuk hitungan mundur UI (0 = boleh). */
+    fun otpResendRemainingMs(nowWall: Long = clock()): Long {
+        val lastSend = loadState().optLong("otpLastSendWall", 0L)
+        if (lastSend <= 0L) return 0L
+        return (OTP_RESEND_COOLDOWN_MS - (nowWall - lastSend)).coerceAtLeast(0L)
+    }
+
+    /** Sisa batas 3 kode/jam untuk UI (0 = belum kena batas). */
+    fun otpHourlyLimitRemainingMs(nowWall: Long = clock()): Long {
+        val sends = loadState().optJSONArray("otpSendWalls") ?: return 0L
+        val recent = (0 until sends.length())
+            .map { sends.optLong(it) }
+            .filter { nowWall - it < 60 * 60_000L }
+            .sorted()
+        if (recent.size < OTP_MAX_SENDS_PER_HOUR) return 0L
+        return (recent.first() + 60 * 60_000L - nowWall).coerceAtLeast(0L)
+    }
+
     suspend fun verifyPin(pin: String): PinResult = withContext(Dispatchers.IO) {
         val state = loadState()
         val hashB64 = state.optString("pinHash")
