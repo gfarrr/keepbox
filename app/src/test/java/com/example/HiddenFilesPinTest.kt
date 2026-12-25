@@ -144,6 +144,7 @@ class HiddenFilesPinTest {
         // Kode tidak plaintext di vault.
         assertFalse(store.getVaultSlot("hidden_files_pin")!!.contains(code))
         // Cooldown kirim ulang + sisa waktu untuk hitungan mundur UI.
+        assertTrue(manager.otpRemainingMs() in 1L..HiddenFilesPinManager.OTP_TTL_MS)
         assertTrue(manager.otpResendRemainingMs() in 1L..60_000L)
         assertEquals(0L, manager.otpHourlyLimitRemainingMs())
         assertTrue(manager.sendOtp() is HiddenFilesPinManager.OtpSendResult.Cooldown)
@@ -154,6 +155,7 @@ class HiddenFilesPinTest {
             HiddenFilesPinManager.OtpVerifyResult.Success,
             manager.verifyOtp(code)
         )
+        assertEquals(0L, manager.otpRemainingMs())
         // Sekali pakai + pesan kode dihapus dari chat.
         assertEquals(
             HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
@@ -230,6 +232,13 @@ class HiddenFilesPinTest {
         )
         // Tiga kirim dalam sejam: UI menampilkan sisa batas per jam.
         assertTrue(manager.otpHourlyLimitRemainingMs() > 0L)
+        // Kode baru yang masih aktif terdeteksi untuk mempertahankan
+        // layar pemulihan; lewat 10 menit tidak lagi aktif.
+        now += 60 * 60_000L
+        assertEquals(HiddenFilesPinManager.OtpSendResult.Sent, manager.sendOtp())
+        assertTrue(manager.otpRemainingMs() > 0L)
+        now += HiddenFilesPinManager.OTP_TTL_MS + 1L
+        assertEquals(0L, manager.otpRemainingMs())
     }
 
     @Test
