@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.6 (Build 268)
+- Seret antrian ke atas diperbaiki: swap tidak lagi keluar area terlihat (lagu tidak hilang/batal di tengah seretan), auto-scroll tepi atas meneruskan perpindahan.
+- Geser-hapus hanya aktif untuk geser kiri jauh yang disengaja dan mati selama seret vertikal; pegangan seret hanya membaca gerakan vertikal.
+- Baris yang diseret buram penuh, tidak ada bayangan tembus.
+
+
 ### v2.0.0-beta.5 (Build 267)
 
 - **Seret Antrian halus:** baris yang digeser mengikuti jari, baris lain bergeser dengan animasi penempatan (tidak melompat/patah-patah dan tidak ada bayangan ganda), dan menahan jari di tepi atas/bawah otomatis menggulir daftar sambil terus mengikuti jari.
