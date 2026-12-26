@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.0.1 (Build 275)
+- Tema warna baru **Abu**: abu-abu netral tenang dengan aksen perak-putih, tersedia mode gelap dan terang di pilihan tema Pengaturan. Tema lama dan tema bawaan tidak berubah; pilihan tema ikut tersimpan di index JSON seperti tema lain.
+
 ### v2.0.1-beta.1 (Build 274)
 - Tema warna baru **Abu**: abu-abu netral tenang dengan aksen perak-putih, tersedia mode gelap dan terang di pilihan tema Pengaturan. Tema lama dan tema bawaan tidak berubah; pilihan tema ikut tersimpan di index JSON seperti tema lain.
 

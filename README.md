@@ -12,11 +12,16 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.0.0** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.0.1** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.0.1
+
+- **tema Abu** — pilihan warna baru abu-abu netral tenang dengan aksen perak-putih, ada mode gelap dan terang di pengaturan. tema lama dan tema bawaan nggak berubah.
+- semua yang baru di v2.0.0 di bawah ini tetap ada.
 
 ## yang baru di v2.0.0
 
