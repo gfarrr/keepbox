@@ -3013,7 +3013,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleMusicAutoAdvance() {
         if (locator.isMusicEngineInitialized) {
-            locator.musicEngine.toggleAutoAdvance()
+            locator.musicEngine.cycleRepeatMode()
+        }
+    }
+
+    fun setMusicRepeatMode(mode: com.example.media.MusicRepeatMode) {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.setRepeatMode(mode)
         }
     }
 
