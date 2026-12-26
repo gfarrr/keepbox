@@ -40,12 +40,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+enum class MusicRepeatMode {
+    QUEUE, REPEAT_QUEUE, REPEAT_ONE, SINGLE;
+    fun next(): MusicRepeatMode = entries[(ordinal + 1) % entries.size]
+}
+
 data class BackgroundMusicState(
     val activeItem: BackupItemEntity? = null,
     val previewState: InAppMediaPreviewState? = null,
     val queue: List<BackupItemEntity> = emptyList(),
     val currentIndex: Int = -1,
     val autoAdvanceEnabled: Boolean = true,
+    val repeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
     val shuffleEnabled: Boolean = false,
     val shuffleOrderIds: List<String> = emptyList(),
     val isPlaying: Boolean = false,
@@ -62,7 +68,10 @@ data class BackgroundMusicState(
     val hasActiveSession: Boolean get() = activeItem != null
     val queuePositionLabel: String?
         get() = if (queue.isNotEmpty() && currentIndex in queue.indices) {
-            "${currentIndex + 1} / ${queue.size}"
+            val pos = if (shuffleEnabled && shuffleOrderIds.isNotEmpty()) {
+                shuffleOrderIds.indexOf(activeItem?.id).takeIf { it >= 0 } ?: currentIndex
+            } else currentIndex
+            "${pos + 1} / ${queue.size}"
         } else null
 
     /**
@@ -174,7 +183,22 @@ class BackgroundMusicEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val _musicState = MutableStateFlow(BackgroundMusicState())
+    private val repeatPrefs by lazy {
+        appContext.getSharedPreferences("music_repeat_mode", Context.MODE_PRIVATE)
+    }
+    private val initialRepeatMode: MusicRepeatMode
+        get() = runCatching {
+            MusicRepeatMode.valueOf(
+                repeatPrefs.getString("mode", MusicRepeatMode.QUEUE.name)
+                    ?: MusicRepeatMode.QUEUE.name
+            )
+        }.getOrDefault(MusicRepeatMode.QUEUE)
+    private val _musicState = MutableStateFlow(
+        BackgroundMusicState(
+            repeatMode = initialRepeatMode,
+            autoAdvanceEnabled = initialRepeatMode != MusicRepeatMode.SINGLE
+        )
+    )
     val musicState: StateFlow<BackgroundMusicState> = _musicState.asStateFlow()
 
     private val _previewStateFlow = MutableStateFlow<InAppMediaPreviewState?>(null)
@@ -247,7 +271,8 @@ class BackgroundMusicEngine(
     private var suppressPlayWhenReadyCallback: Boolean = false
 
     private val queueLock = Any()
-    private val shuffleBackStack = mutableListOf<String>()
+    private data class HistoryEntry(val item: BackupItemEntity, val queue: List<BackupItemEntity>)
+    private val shuffleBackStack = mutableListOf<HistoryEntry>()
     private val shuffleVisitedIds = mutableSetOf<String>()
     private val shuffleOrderIds = mutableListOf<String>()
 
@@ -520,21 +545,22 @@ class BackgroundMusicEngine(
     fun hasNextTrack(): Boolean {
         val snap = _musicState.value
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
-        return if (snap.shuffleEnabled) {
-            snap.queue.size > 1
-        } else {
-            snap.currentIndex < snap.queue.lastIndex
+        if (snap.shuffleEnabled) {
+            if (snap.queue.size <= 1) return snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE
+            val order = snap.shuffleOrderIds
+            val at = order.indexOf(snap.activeItem?.id)
+            return at < 0 || at < order.lastIndex ||
+                snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE
         }
+        return snap.currentIndex < snap.queue.lastIndex ||
+            snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE
     }
 
     fun hasPreviousTrack(): Boolean {
         val snap = _musicState.value
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
-        return if (snap.shuffleEnabled) {
-            synchronized(queueLock) { shuffleBackStack.isNotEmpty() } || snap.currentIndex > 0
-        } else {
+        return synchronized(queueLock) { shuffleBackStack.isNotEmpty() } ||
             snap.currentIndex > 0
-        }
     }
 
     /**
@@ -575,15 +601,18 @@ class BackgroundMusicEngine(
         shuffleEnabled: Boolean
     ): Pair<Boolean, Boolean> {
         if (queue.isEmpty() || currentIndex !in queue.indices) return false to false
-        val hasPrev = if (shuffleEnabled) {
-            synchronized(queueLock) { shuffleBackStack.isNotEmpty() } || currentIndex > 0
-        } else {
+        val hasPrev = synchronized(queueLock) { shuffleBackStack.isNotEmpty() } ||
             currentIndex > 0
-        }
+        val snapMode = _musicState.value.repeatMode
         val hasNext = if (shuffleEnabled) {
-            queue.size > 1
+            if (queue.size <= 1) snapMode == MusicRepeatMode.REPEAT_QUEUE
+            else {
+                val order = synchronized(queueLock) { shuffleOrderIds.toList() }
+                val at = order.indexOf(queue.getOrNull(currentIndex)?.id)
+                at < 0 || at < order.lastIndex || snapMode == MusicRepeatMode.REPEAT_QUEUE
+            }
         } else {
-            currentIndex < queue.lastIndex
+            currentIndex < queue.lastIndex || snapMode == MusicRepeatMode.REPEAT_QUEUE
         }
         return hasPrev to hasNext
     }
@@ -604,12 +633,25 @@ class BackgroundMusicEngine(
         return snap.activeItem != null && (snap.isPlaying || snap.isPreparing || snap.isBuffering)
     }
 
-    fun toggleAutoAdvance() {
-        updateMusicStateAndNotify { it.copy(autoAdvanceEnabled = !it.autoAdvanceEnabled) }
+    fun cycleRepeatMode() = setRepeatMode(_musicState.value.repeatMode.next())
+
+    fun setRepeatMode(mode: MusicRepeatMode) {
+        runCatching { repeatPrefs.edit().putString("mode", mode.name).apply() }
+        updateMusicStateAndNotify { st ->
+            val (hasPrev, hasNext) = computeNavFlags(st.queue, st.currentIndex, st.shuffleEnabled)
+            st.copy(
+                repeatMode = mode,
+                autoAdvanceEnabled = mode != MusicRepeatMode.SINGLE,
+                hasPrevious = hasPrev,
+                hasNext = hasNext
+            )
+        }
     }
 
+    fun toggleAutoAdvance() = cycleRepeatMode()
+
     fun setAutoAdvanceEnabled(enabled: Boolean) {
-        updateMusicStateAndNotify { it.copy(autoAdvanceEnabled = enabled) }
+        setRepeatMode(if (enabled) MusicRepeatMode.QUEUE else MusicRepeatMode.SINGLE)
     }
 
     fun toggleShuffle() {
@@ -618,7 +660,7 @@ class BackgroundMusicEngine(
 
     fun setShuffleEnabled(enabled: Boolean) {
         synchronized(queueLock) {
-            shuffleBackStack.clear()
+            // Riwayat Previous dipertahankan saat acak dinyalakan/dimatikan.
             shuffleVisitedIds.clear()
             _musicState.value.activeItem?.id?.let { shuffleVisitedIds.add(it) }
             if (!enabled) shuffleOrderIds.clear()
@@ -689,8 +731,12 @@ class BackgroundMusicEngine(
         }
 
         synchronized(queueLock) {
-            shuffleBackStack.clear()
-            shuffleVisitedIds.clear()
+            // Tap manual lagu berbeda: lagu yang ditinggalkan masuk
+            // riwayat, bukan riwayatnya yang dihapus.
+            val prev = currentSnap.activeItem
+            if (prev != null && prev.id != item.id) {
+                pushHistoryLocked(prev, currentSnap.queue.ifEmpty { listOf(prev) })
+            }
             shuffleVisitedIds.add(item.id)
         }
         playTrackAtIndex(
@@ -730,7 +776,7 @@ class BackgroundMusicEngine(
         val snap = _musicState.value
         if (snap.queue.none { it.id == deletedItemId } && snap.activeItem?.id != deletedItemId) return
         synchronized(queueLock) {
-            shuffleBackStack.removeAll { it == deletedItemId }
+            shuffleBackStack.removeAll { it.item.id == deletedItemId }
             shuffleVisitedIds.remove(deletedItemId)
         }
         val remaining = snap.queue.filterNot { it.id == deletedItemId }
@@ -749,8 +795,7 @@ class BackgroundMusicEngine(
     fun skipToNext(): Boolean {
         val snap = _musicState.value
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
-        if (!snap.shuffleEnabled && snap.currentIndex >= snap.queue.lastIndex) return false
-        if (snap.shuffleEnabled && snap.queue.size <= 1) return false
+        if (!hasNextTrack()) return false
 
         if (isOnlineSafe()) {
             activeQueueScanJob?.cancel()
@@ -790,17 +835,13 @@ class BackgroundMusicEngine(
     fun skipToPrevious(): Boolean {
         val snap = _musicState.value
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
-        if (!snap.shuffleEnabled && snap.currentIndex <= 0) return false
-        if (snap.shuffleEnabled) {
-            val hasBack = synchronized(queueLock) { shuffleBackStack.isNotEmpty() }
-            if (!hasBack && snap.currentIndex <= 0) return false
-        }
+        if (!hasPreviousTrack()) return false
 
         if (isOnlineSafe()) {
             activeQueueScanJob?.cancel()
             navScanToken.incrementAndGet()
-            val prevIndex = pickPreviousTrackIndexLocked(snap) ?: return false
-            playTrackAtIndex(snap.queue, prevIndex, autoPlay = true)
+            val prev = pickPreviousLocked(snap) ?: return false
+            playTrackAtIndex(prev.second, prev.first, autoPlay = true)
             return true
         }
 
@@ -809,15 +850,12 @@ class BackgroundMusicEngine(
         activeQueueScanJob?.cancel()
         activeQueueScanJob = engineScope.launch(Dispatchers.IO) {
             val orchestrator = orchestratorProvider()
-            val prevIndex = findPreviousOfflinePlayableIndexOnIo(
-                snap = snap,
-                orchestrator = orchestrator
-            )
+            val prev = findPreviousOfflinePlayableOnIo(snap, orchestrator)
             if (playGeneration.get() != expectedGen || navScanToken.get() != scanId) return@launch
-            if (prevIndex != null && prevIndex in snap.queue.indices) {
+            if (prev != null && prev.first in prev.second.indices) {
                 playTrackAtIndex(
-                    queue = snap.queue,
-                    targetIndex = prevIndex,
+                    queue = prev.second,
+                    targetIndex = prev.first,
                     autoPlay = true,
                     cancelQueueScan = false
                 )
@@ -826,50 +864,42 @@ class BackgroundMusicEngine(
         return true
     }
 
-    private fun pickPreviousTrackIndexLocked(snap: BackgroundMusicState): Int? {
-        return if (snap.shuffleEnabled) {
-            synchronized(queueLock) {
-                var resolved: Int? = null
-                while (shuffleBackStack.isNotEmpty() && resolved == null) {
-                    val prevId = shuffleBackStack.removeAt(shuffleBackStack.lastIndex)
-                    val found = snap.queue.indexOfFirst { it.id == prevId }
-                    if (found >= 0 && found != snap.currentIndex) {
-                        resolved = found
-                    }
-                }
-                resolved ?: if (snap.currentIndex > 0) snap.currentIndex - 1 else null
+    /** Previous = riwayat nyata dulu; fallback urutan antrean hanya bila riwayat kosong. */
+    private fun pickPreviousLocked(snap: BackgroundMusicState): Pair<Int, List<BackupItemEntity>>? {
+        synchronized(queueLock) {
+            while (shuffleBackStack.isNotEmpty()) {
+                val entry = shuffleBackStack.removeAt(shuffleBackStack.lastIndex)
+                if (entry.item.id == snap.activeItem?.id) continue
+                val inCurrent = snap.queue.indexOfFirst { it.id == entry.item.id }
+                if (inCurrent >= 0) return inCurrent to snap.queue
+                val inOwn = entry.queue.indexOfFirst { it.id == entry.item.id }
+                if (inOwn >= 0) return inOwn to entry.queue
             }
-        } else {
-            val idx = snap.currentIndex - 1
-            if (idx in snap.queue.indices) idx else null
         }
+        val idx = snap.currentIndex - 1
+        return if (idx in snap.queue.indices) idx to snap.queue else null
     }
 
-    private fun findPreviousOfflinePlayableIndexOnIo(
+    private fun findPreviousOfflinePlayableOnIo(
         snap: BackgroundMusicState,
         orchestrator: BackupAndRestoreOrchestrator
-    ): Int? {
+    ): Pair<Int, List<BackupItemEntity>>? {
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return null
-        fun isOfflineReady(idx: Int): Boolean =
-            runCatching { orchestrator.isLocalSourceOrPreviewAvailable(snap.queue[idx]) }.getOrDefault(false)
-
-        if (snap.shuffleEnabled) {
-            while (true) {
-                val candidateId = synchronized(queueLock) {
-                    if (shuffleBackStack.isEmpty()) null
-                    else shuffleBackStack.removeAt(shuffleBackStack.lastIndex)
-                } ?: break
-                val found = snap.queue.indexOfFirst { it.id == candidateId }
-                if (found in snap.queue.indices && found != snap.currentIndex && isOfflineReady(found)) {
-                    return found
-                }
-            }
+        fun ready(item: BackupItemEntity): Boolean =
+            runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }.getOrDefault(false)
+        while (true) {
+            val entry = synchronized(queueLock) {
+                if (shuffleBackStack.isEmpty()) null
+                else shuffleBackStack.removeAt(shuffleBackStack.lastIndex)
+            } ?: break
+            if (entry.item.id == snap.activeItem?.id || !ready(entry.item)) continue
+            val inCurrent = snap.queue.indexOfFirst { it.id == entry.item.id }
+            if (inCurrent >= 0) return inCurrent to snap.queue
+            val inOwn = entry.queue.indexOfFirst { it.id == entry.item.id }
+            if (inOwn >= 0) return inOwn to entry.queue
         }
-
         for (idx in (snap.currentIndex - 1) downTo 0) {
-            if (isOfflineReady(idx)) {
-                return idx
-            }
+            if (ready(snap.queue[idx])) return idx to snap.queue
         }
         return null
     }
@@ -920,9 +950,16 @@ class BackgroundMusicEngine(
         if (queue.size <= 1) return null
         // Ikuti urutan acak yang ditampilkan di Antrian: lewati yang
         // hanya di cloud, ambil berikutnya yang siap offline.
-        val order = ensureShuffleOrder(queue, activeId)
-        val startAt = order.indexOf(activeId).coerceAtLeast(0)
-        for (step in 1 until order.size) {
+        var order = ensureShuffleOrder(queue, activeId)
+        var startAt = order.indexOf(activeId).coerceAtLeast(0)
+        val repeatQueue = _musicState.value.repeatMode == MusicRepeatMode.REPEAT_QUEUE
+        if (startAt >= order.lastIndex) {
+            if (!repeatQueue || activeId == null) return null
+            order = reshuffleCycleLocked(queue, activeId)
+            startAt = -1
+        }
+        val maxStep = if (repeatQueue) order.size - 1 else order.lastIndex - startAt
+        for (step in 1..maxStep) {
             val candidateId = order[(startAt + step) % order.size]
             val candidateIdx = queue.indexOfFirst { it.id == candidateId }
             if (candidateIdx !in queue.indices) continue
@@ -946,8 +983,13 @@ class BackgroundMusicEngine(
     ): Int? {
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return null
         if (!snap.shuffleEnabled) {
-            val sequential = snap.currentIndex + 1
-            return if (sequential in snap.queue.indices) {
+            var sequential = snap.currentIndex + 1
+            if (sequential !in snap.queue.indices &&
+                snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE && snap.queue.isNotEmpty()
+            ) sequential = 0
+            return if (sequential in snap.queue.indices && sequential != snap.currentIndex ||
+                sequential in snap.queue.indices && snap.queue.size == 1
+            ) {
                 if (recordHistory) {
                     synchronized(queueLock) {
                         snap.activeItem?.id?.let { pushShuffleBackStackLocked(it) }
@@ -957,12 +999,21 @@ class BackgroundMusicEngine(
             } else null
         }
 
-        if (snap.queue.size <= 1) return null
         val activeId = snap.activeItem?.id ?: return null
-        val order = ensureShuffleOrder(snap.queue, activeId)
+        if (snap.queue.size <= 1) {
+            return if (snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE) snap.currentIndex else null
+        }
+        var order = ensureShuffleOrder(snap.queue, activeId)
         val at = order.indexOf(activeId)
         if (at < 0) return null
-        val chosenId = order[(at + 1) % order.size]
+        if (at >= order.lastIndex) {
+            if (snap.repeatMode != MusicRepeatMode.REPEAT_QUEUE) return null
+            // Putaran baru diacak ulang; pembuka bukan lagu yang baru selesai.
+            order = reshuffleCycleLocked(snap.queue, activeId)
+        }
+        val chosenId = if (at >= order.lastIndex || order.firstOrNull() != activeId && at == order.lastIndex) {
+            order.first()
+        } else order[(at + 1) % order.size]
         val chosen = snap.queue.indexOfFirst { it.id == chosenId }
         if (chosen !in snap.queue.indices || chosen == snap.currentIndex) return null
         synchronized(queueLock) {
@@ -973,13 +1024,31 @@ class BackgroundMusicEngine(
         return chosen
     }
 
-    private fun pushShuffleBackStackLocked(itemId: String) {
-        if (shuffleBackStack.lastOrNull() != itemId) {
-            shuffleBackStack.add(itemId)
-            if (shuffleBackStack.size > 100) {
-                shuffleBackStack.removeAt(0)
-            }
+    private fun reshuffleCycleLocked(
+        queue: List<BackupItemEntity>,
+        justFinishedId: String
+    ): List<String> = synchronized(queueLock) {
+        val ids = queue.map { it.id }
+        val opener = ids.filter { it != justFinishedId }.shuffled(randomProvider).firstOrNull()
+            ?: justFinishedId
+        val rest = ids.filter { it != opener }.shuffled(randomProvider)
+        shuffleOrderIds.clear()
+        shuffleOrderIds.add(opener)
+        shuffleOrderIds.addAll(rest)
+        shuffleOrderIds.toList()
+    }
+
+    private fun pushHistoryLocked(item: BackupItemEntity, queue: List<BackupItemEntity>) {
+        if (shuffleBackStack.lastOrNull()?.item?.id != item.id) {
+            shuffleBackStack.add(HistoryEntry(item, queue))
+            if (shuffleBackStack.size > 100) shuffleBackStack.removeAt(0)
         }
+    }
+
+    private fun pushShuffleBackStackLocked(itemId: String) {
+        val snap = _musicState.value
+        val item = snap.queue.firstOrNull { it.id == itemId } ?: snap.activeItem ?: return
+        pushHistoryLocked(item, snap.queue.ifEmpty { listOf(item) })
     }
 
     fun togglePlayPause() {
@@ -1081,10 +1150,11 @@ class BackgroundMusicEngine(
         }
 
         _previewStateFlow.value = null
-        val prevAutoAdvance = _musicState.value.autoAdvanceEnabled
+        val prevMode = _musicState.value.repeatMode
         val prevShuffle = _musicState.value.shuffleEnabled
         val resetState = BackgroundMusicState(
-            autoAdvanceEnabled = prevAutoAdvance,
+            autoAdvanceEnabled = prevMode != MusicRepeatMode.SINGLE,
+            repeatMode = prevMode,
             shuffleEnabled = prevShuffle
         )
         _musicState.value = resetState
@@ -1121,7 +1191,17 @@ class BackgroundMusicEngine(
         lastHandledEndedGeneration = currentGen
 
         val snap = _musicState.value
-        if (!snap.autoAdvanceEnabled || (!snap.shuffleEnabled && snap.currentIndex >= snap.queue.lastIndex)) {
+        if (snap.repeatMode == MusicRepeatMode.SINGLE) {
+            markPlaybackEndedCleanly()
+            return
+        }
+        if (snap.repeatMode == MusicRepeatMode.REPEAT_ONE &&
+            snap.currentIndex in snap.queue.indices
+        ) {
+            playTrackAtIndex(snap.queue, snap.currentIndex, autoPlay = true)
+            return
+        }
+        if (snap.repeatMode == MusicRepeatMode.QUEUE && !hasNextTrack()) {
             markPlaybackEndedCleanly()
             return
         }
@@ -1150,7 +1230,8 @@ class BackgroundMusicEngine(
                 activeId = snap.activeItem?.id,
                 shuffleEnabled = snap.shuffleEnabled,
                 orchestrator = orchestrator,
-                wrapAroundIfStartingFromCloud = false,
+                wrapAroundIfStartingFromCloud =
+                    snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE,
                 recordHistory = true
             )
             if (playGeneration.get() != currentGen || navScanToken.get() != scanId) return@launch
