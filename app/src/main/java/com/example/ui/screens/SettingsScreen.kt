@@ -138,6 +138,7 @@ import com.example.ui.BotFormInputState
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassSwitch
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidOptionChip
 import com.example.ui.components.LiquidSectionHeader
 import com.example.ui.components.LiquidSegmentOption
@@ -268,6 +269,18 @@ fun SettingsScreen(
     }
     var pinEnabled by remember { mutableStateOf(pinManager.isPinEnabled()) }
     var vaultUnlocked by remember { mutableStateOf(false) }
+    // Tab brankas Foto/Video/Musik/File (beta.10): hanya state sesi,
+    // hitungan hanya tampil di dalam brankas yang sudah terbuka.
+    var hiddenVaultTab by remember { mutableStateOf(HiddenVaultTab.PHOTO) }
+    val hiddenItemsByTab = remember(hiddenItems) {
+        hiddenItems.groupBy { hiddenVaultTabOf(it.category, it.displayName, it.mimeType) }
+    }
+    LaunchedEffect(vaultUnlocked, hiddenItemsByTab) {
+        if (vaultUnlocked && hiddenItemsByTab[hiddenVaultTab].isNullOrEmpty()) {
+            HiddenVaultTab.entries.firstOrNull { !hiddenItemsByTab[it].isNullOrEmpty() }
+                ?.let { hiddenVaultTab = it }
+        }
+    }
     var pinMode by remember { mutableStateOf(HiddenPinMode.NONE) }
     var otpPurpose by remember { mutableStateOf(HiddenOtpPurpose.UNLOCK) }
     // Digit kode yang sudah diketik di-hoist ke sini (hanya memori, tidak
@@ -2158,7 +2171,43 @@ fun SettingsScreen(
                         }
                     }
                 }
-                if (hiddenItems.isEmpty()) {
+                item {
+                    LiquidHorizontalChipRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        rowModifier = Modifier.testTag("hidden_vault_tabs")
+                    ) {
+                        HiddenVaultTab.entries.forEach { tab ->
+                            val selected = tab == hiddenVaultTab
+                            val count = hiddenItemsByTab[tab]?.size ?: 0
+                            Column(
+                                modifier = Modifier
+                                    .clickable { hiddenVaultTab = tab }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag("hidden_tab_${tab.name.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "${tab.label} ($count)",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) glass.textPrimary else glass.textSecondary,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(22.dp)
+                                        .height(2.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(if (selected) glass.accentCyan else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+                }
+                val visibleHiddenItems = hiddenItemsByTab[hiddenVaultTab].orEmpty()
+                if (visibleHiddenItems.isEmpty()) {
                     item {
                         LiquidGlassCard {
                             Column(
@@ -2173,7 +2222,14 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    com.example.ui.tr("Belum Ada File Tersembunyi", "No Hidden Files Yet"),
+                                    if (hiddenItems.isEmpty()) {
+                                        com.example.ui.tr("Belum Ada File Tersembunyi", "No Hidden Files Yet")
+                                    } else {
+                                        com.example.ui.tr(
+                                            "Belum Ada ${hiddenVaultTab.label} Tersembunyi",
+                                            "No Hidden ${hiddenVaultTab.labelEn} Yet"
+                                        )
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = glass.textPrimary,
                                     textAlign = TextAlign.Center
@@ -2193,7 +2249,7 @@ fun SettingsScreen(
                     }
                 } else {
                     items(
-                        items = hiddenItems.chunked(3),
+                        items = visibleHiddenItems.chunked(3),
                         key = { row -> "hidden_row_" + row.joinToString("_") { it.id } }
                     ) { rowItems ->
                         Row(
@@ -3971,6 +4027,33 @@ private fun HiddenVaultGridCell(
             color = glass.textSecondary,
             maxLines = 1
         )
+    }
+}
+
+/** Tab File Tersembunyi: Foto/Video/Musik/File, seperti Koleksi. */
+internal enum class HiddenVaultTab(val label: String, val labelEn: String) {
+    PHOTO("Foto", "Photos"),
+    VIDEO("Video", "Videos"),
+    MUSIC("Musik", "Music"),
+    FILE("File", "Files")
+}
+
+/**
+ * Klasifikasi tab brankas memakai aturan yang sama dengan sel grid dan
+ * pemutaran: kategori tersimpan atau keluarga format dari nama/mime.
+ * Musik di antrean pemutaran tetap hanya lagu (filter audio di ViewModel),
+ * jadi tab Musik tidak pernah mencampur foto/video/file ke antrean.
+ */
+internal fun hiddenVaultTabOf(category: String, displayName: String, mimeType: String?): HiddenVaultTab {
+    val descriptor = UniversalFileFormatResolver.resolve(displayName, mimeType)
+    return when {
+        category == "PHOTO" || descriptor.formatFamily == UniversalFormatFamily.PHOTO ->
+            HiddenVaultTab.PHOTO
+        category == "VIDEO" || descriptor.formatFamily == UniversalFormatFamily.VIDEO ->
+            HiddenVaultTab.VIDEO
+        category == "MUSIC" || descriptor.formatFamily == UniversalFormatFamily.AUDIO ->
+            HiddenVaultTab.MUSIC
+        else -> HiddenVaultTab.FILE
     }
 }
 
