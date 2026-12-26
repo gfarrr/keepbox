@@ -3753,7 +3753,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     fun restoreItem(item: BackupItemEntity) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             postMessage(tr("Mengunduh & memverifikasi file asli '${item.displayName}'...", "Downloading & verifying the original file '${item.displayName}'..."))
-            val res = locator.orchestrator.restoreBackedUpFile(item)
+            // Job milik scope orchestrator: keluar aplikasi tidak membatalkan
+            // unduhan; ViewModel hanya mengamati hasilnya selama masih hidup.
+            val res = locator.orchestrator.startRestoreDownload(item).await()
             res.onSuccess { path ->
                 postMessage(tr("Unduhan selesai & SHA-256 cocok! Disimpan di: $path", "Download complete & SHA-256 matches! Saved to: $path"))
                 if (_selectedDetailItem.value?.id == item.id) {
