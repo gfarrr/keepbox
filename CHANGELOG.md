@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.5 (Build 267)
+
+- **Seret Antrian halus:** baris yang digeser mengikuti jari, baris lain bergeser dengan animasi penempatan (tidak melompat/patah-patah dan tidak ada bayangan ganda), dan menahan jari di tepi atas/bawah otomatis menggulir daftar sambil terus mengikuti jari.
+- **Frame seretan diringankan:** gerakan jari hanya menggerakkan lapisan baris yang diseret, dekode cover baru dijeda selama seretan, dan scroll daftar dikunci selama pegangan diseret agar gestur tidak berebut.
+
 ### v2.0.0-beta.4 (Build 266)
 
 - **Latar merah Antrian tidak bocor lagi:** baris antrean kini buram (opaque) dan latar merah "Hapus dari antrian" hanya muncul saat baris benar-benar digeser, bukan di semua baris.
