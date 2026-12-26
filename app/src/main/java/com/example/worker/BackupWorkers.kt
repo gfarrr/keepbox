@@ -1512,6 +1512,8 @@ object SystemDiagnosticTracker {
                 !Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
                 status != "RETRY" &&
                 status != "ENQUEUED_RETRY" &&
+                status != "CANCELLED" &&
+                status != "CANCELLED_RECOVERING" &&
                 status != "RECOVERED"
             ) {
                 schedulingFailed = true
@@ -1623,7 +1625,11 @@ object SystemDiagnosticTracker {
                         return@launch
                     }
 
-                    val isFailureOrError = status.contains("FAIL", ignoreCase = true) ||
+                    val isRecoveringCancellation = status in setOf(
+                        "CANCELLED", "CANCELLED_RECOVERING", "RETRY", "ENQUEUED_RETRY", "RECOVERED"
+                    )
+                    val isFailureOrError = isRecoveringCancellation ||
+                        status.contains("FAIL", ignoreCase = true) ||
                         status.contains("ERROR", ignoreCase = true) ||
                         eventType.contains("FAIL", ignoreCase = true) ||
                         eventType.contains("ERROR", ignoreCase = true) ||
@@ -1632,7 +1638,7 @@ object SystemDiagnosticTracker {
                         return@launch
                     }
 
-                    val logLevel = "ERROR"
+                    val logLevel = if (isRecoveringCancellation) "WARN" else "ERROR"
                     val logCategory = when {
                         eventType.contains("SERVICE", ignoreCase = true) || eventType.contains("STANDBY", ignoreCase = true) || eventType.contains("HEARTBEAT", ignoreCase = true) -> "STANDBY"
                         eventType.contains("RECOVERY", ignoreCase = true) || eventType.contains("RESTART", ignoreCase = true) || eventType.contains("BOOT", ignoreCase = true) -> "RECOVERY"
@@ -1688,6 +1694,7 @@ object SystemDiagnosticTracker {
             upperStatus.contains("TIMEOUT") ||
             upperStatus.contains("INTERRUPTED") ||
             upperStatus.contains("OVERLAP_DETECTED") ||
+            upperStatus == "CANCELLED_RECOVERING" ||
             upperStatus == "SLOW_OP" ||
             upperStatus == "WARN"
 
@@ -2457,8 +2464,15 @@ class BackupForegroundService : Service() {
                         )
 
                         // Jika masih ada proses download/restore yang sedang berlangsung, tunggu hingga selesai
+                        var wakeLockRenewedAt = SystemClock.elapsedRealtime()
                         while (isActive && locator.orchestrator.hasActiveTransfersOrDownloads()) {
                             delay(80L)
+                            // Download besar bisa >10 menit: perpanjang wake lock
+                            // selama transfer/download masih aktif.
+                            if (SystemClock.elapsedRealtime() - wakeLockRenewedAt > 5 * 60_000L) {
+                                wakeLockRenewedAt = SystemClock.elapsedRealtime()
+                                runCatching { activeWakeLock?.acquire(10 * 60_000L) }
+                            }
                         }
 
                         val remainingAfterPass = locator.dao.getPendingItemsForWorker()
@@ -6254,17 +6268,25 @@ class BackupSyncWorker(
                         if (isCancelled) "CANCEL_RECOVERY:$triggerSource" else "RETRY_RECOVERY:$triggerSource"
                     )
                 }
-                SystemDiagnosticTracker.record(
-                    appCtx,
-                    eventType = "WORK_FAILED",
-                    componentName = "MediaContentTriggerWorker",
-                    status = outcomeLabel,
-                    details = t.message ?: "Kegagalan MediaContentTriggerWorker",
-                    exceptionClass = t.javaClass.simpleName
-                )
+                // Pembatalan yang masuk jalur recovery (digantikan scan lebih
+                // baru / dihentikan OS lalu dijadwalkan ulang) bukan kegagalan:
+                // satu event SCHEDULER_CANCELLED level WARN, bukan WORK_FAILED +
+                // SCHEDULER_FAILED ERROR ganda.
+                if (!isCancelled) {
+                    SystemDiagnosticTracker.record(
+                        appCtx,
+                        eventType = "WORK_FAILED",
+                        componentName = "MediaContentTriggerWorker",
+                        status = outcomeLabel,
+                        details = t.message ?: "Kegagalan MediaContentTriggerWorker",
+                        exceptionClass = t.javaClass.simpleName
+                    )
+                }
+                val pendingAttempt = Regex("attempt=(\\d+)").find(triggerSource)
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
                 SystemDiagnosticTracker.recordSchedulerEvent(
                     context = appCtx,
-                    eventType = "SCHEDULER_FAILED",
+                    eventType = if (isCancelled) "SCHEDULER_CANCELLED" else "SCHEDULER_FAILED",
                     uniqueWorkName = trackedWorkName,
                     workId = workId,
                     schedulerType = "WORK_MANAGER",
@@ -6275,11 +6297,24 @@ class BackupSyncWorker(
                         isContentUriTriggerWork -> "RECOVERED"
                         else -> "FAILED_PERMANENT"
                     },
+                    existingWorkPolicy = when {
+                        isContentUriTriggerWork -> "APPEND_OR_REPLACE"
+                        pendingAttempt > 0 -> "REPLACE"
+                        else -> "KEEP"
+                    },
                     runAttemptCount = runAttemptCount,
                     durationMs = durationMs,
-                    resultStatus = if (isContentUriTriggerWork) "RECOVERED" else outcomeLabel,
-                    errorClass = t.javaClass.simpleName,
-                    errorReason = t.message ?: "Worker error",
+                    resultStatus = when {
+                        isCancelled -> "CANCELLED_RECOVERING"
+                        isContentUriTriggerWork -> "RECOVERED"
+                        else -> outcomeLabel
+                    },
+                    errorClass = if (isCancelled) null else t.javaClass.simpleName,
+                    errorReason = if (isCancelled) {
+                        "Scan dibatalkan/digantikan; event ditandai dan dijadwalkan ulang otomatis."
+                    } else {
+                        t.message ?: "Worker error"
+                    },
                     constraintsSummary = "contentUriTrigger=$isContentUriTriggerWork,network=NOT_REQUIRED"
                 )
                 SystemDiagnosticTracker.recordMemorySnapshot(
@@ -6649,27 +6684,38 @@ class BackupSyncWorker(
                     isTransient -> "RETRY"
                     else -> "FAILURE"
                 }
-                SystemDiagnosticTracker.record(
-                    appCtx,
-                    eventType = "WORK_FAILED",
-                    componentName = "PeriodicReconciliationWorker",
-                    status = outcomeLabel,
-                    details = t.message ?: "Kegagalan PeriodicReconciliationWorker",
-                    exceptionClass = t.javaClass.simpleName
-                )
+                if (!isCancelled) {
+                    SystemDiagnosticTracker.record(
+                        appCtx,
+                        eventType = "WORK_FAILED",
+                        componentName = "PeriodicReconciliationWorker",
+                        status = outcomeLabel,
+                        details = t.message ?: "Kegagalan PeriodicReconciliationWorker",
+                        exceptionClass = t.javaClass.simpleName
+                    )
+                }
                 SystemDiagnosticTracker.recordSchedulerEvent(
                     context = appCtx,
-                    eventType = "SCHEDULER_FAILED",
+                    eventType = if (isCancelled) "SCHEDULER_CANCELLED" else "SCHEDULER_FAILED",
                     uniqueWorkName = WORK_PERIODIC_RECONCILIATION,
                     workId = workId,
                     schedulerType = "WORK_MANAGER",
                     triggerSource = triggerSource,
-                    workState = if (isTransient || isCancelled) "ENQUEUED_RETRY" else "FAILED_PERMANENT",
+                    workState = when {
+                        isCancelled -> "CANCELLED_RECOVERING"
+                        isTransient -> "ENQUEUED_RETRY"
+                        else -> "FAILED_PERMANENT"
+                    },
+                    existingWorkPolicy = "KEEP",
                     runAttemptCount = runAttemptCount,
                     durationMs = durationMs,
-                    resultStatus = outcomeLabel,
-                    errorClass = t.javaClass.simpleName,
-                    errorReason = t.message ?: "Periodic reconciliation error",
+                    resultStatus = if (isCancelled) "CANCELLED_RECOVERING" else outcomeLabel,
+                    errorClass = if (isCancelled) null else t.javaClass.simpleName,
+                    errorReason = if (isCancelled) {
+                        "Rekonsiliasi dibatalkan; event ditandai dan dijadwalkan ulang otomatis."
+                    } else {
+                        t.message ?: "Periodic reconciliation error"
+                    },
                     constraintsSummary = "interval=${PERIODIC_RECONCILIATION_INTERVAL_MINUTES}m,network=NOT_REQUIRED"
                 )
                 if (isTransient || isCancelled) Result.retry() else Result.failure()
