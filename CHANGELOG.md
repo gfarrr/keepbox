@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.8 (Build 270)
+- Seret antrian jauh tidak lelet lagi: pertukaran baris kini proporsional dengan jarak jari (maksimal tiga per frame, target tidak pernah melebihi posisi jari) dan auto-scroll tepi lebih cepat — seret ke bawah jauh mengikuti jari, seret ke atas tidak kendat-kendut (animasi baris lain tanpa pantulan, bayangan baris seretan lebih ringan).
+- Banner/garis offline di player dihapus; status offline cukup ditunjukkan label chip "Sumber: Lokal (sementara)".
+
 ### v2.0.0-beta.7 (Build 269)
 - Seret antrian satu pemilik gerakan: maksimal satu pertukaran baris per frame, sisa offset dibatasi, baris selalu dekat posisi jari — tidak ada lagi loncat-loncat/teleport, termasuk seret jauh ke atas melewati lagu yang diputar.
 - Bug lagu hilang + antrian macet saat seret ke atas diperbaiki: baris yang diseret selalu disisakan satu baris penyangga di dalam layar, dan penjaga otomatis memulihkan antrian bila gestur batal di tengah.
