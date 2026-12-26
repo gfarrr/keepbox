@@ -1,5 +1,13 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.7 (Build 269)
+- Seret antrian satu pemilik gerakan: maksimal satu pertukaran baris per frame, sisa offset dibatasi, baris selalu dekat posisi jari — tidak ada lagi loncat-loncat/teleport, termasuk seret jauh ke atas melewati lagu yang diputar.
+- Bug lagu hilang + antrian macet saat seret ke atas diperbaiki: baris yang diseret selalu disisakan satu baris penyangga di dalam layar, dan penjaga otomatis memulihkan antrian bila gestur batal di tengah.
+- Pelepasan pegangan tidak melompat: urutan hasil seretan langsung menjadi urutan tampil tanpa dibuat ulang.
+- Perbatasan sudah-diputar/belum-diputar dihitung dari urutan selama seretan dan redupnya lewat warna (tanpa lapisan transparan per baris), jadi transisinya tidak leg lagi.
+- Geser-hapus: jentikan pendek tidak lagi menghapus, ada getaran saat melewati ambang hapus, dan latar merah menguat bertahap mengikuti jarak geser.
+- Auto-scroll tepi lebih pelan dan proporsional; lagu berganti tidak menggerakkan daftar saat pegangan sedang diseret.
+
 ### v2.0.0-beta.6 (Build 268)
 - Seret antrian ke atas diperbaiki: swap tidak lagi keluar area terlihat (lagu tidak hilang/batal di tengah seretan), auto-scroll tepi atas meneruskan perpindahan.
 - Geser-hapus hanya aktif untuk geser kiri jauh yang disengaja dan mati selama seret vertikal; pegangan seret hanya membaca gerakan vertikal.
