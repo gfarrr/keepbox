@@ -1823,7 +1823,7 @@ fun InAppVideoPlayerWithControls(
     }
 }
 
-@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
+@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun InAppMusicPlayerView(
     state: InAppMediaPreviewState,
@@ -3071,9 +3071,18 @@ fun InAppMusicPlayerView(
                                 .testTag("text_music_artist_album")
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // FlowRow: di layar sempit/navigasi tombol
+                        // chip Sumber turun ke baris berikut,
+                        // bukan menyempitkan teks chip FLAC.
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                8.dp,
+                                Alignment.CenterHorizontally
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             LiquidStatusPill(
                                 text = "${descriptor.badgeText} • ${BackupAndRestoreOrchestrator.formatBytes(state.item.sizeBytes)}",
