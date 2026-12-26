@@ -37,6 +37,7 @@ import com.example.ui.InAppMediaPreviewState
 import com.example.ui.MainBackupViewModel
 import com.example.ui.screens.BufferedSeekBarWithGrayShadow
 import com.example.ui.screens.InAppMusicPlayerView
+import com.example.ui.screens.playerCoverLayout
 import com.example.ui.screens.queueDragSwap
 import com.example.ui.screens.LiquidMusicMiniPlayerBar
 import com.example.ui.theme.TelegramAutoBackupTheme
@@ -863,6 +864,25 @@ class BackgroundMusicPlayerTest {
         assertEquals(9 to 36f, queueDragSwap(500f, 72f, 8, 9))
         // Di batas terlihat tidak swap keluar, offset tetap dekat jari.
         assertEquals(5 to -54f, queueDragSwap(-300f, 72f, 5, 20, minIndex = 5, maxIndex = 12))
+    }
+
+    @Test
+    fun `player cover layout reserves status slot for long titles`() {
+        // Judul panjang 2 baris (kasus Far): sampul menyusut
+        // secukupnya agar judul+artis+chip+slot status muat.
+        val longTitle = playerCoverLayout(376f, 360f, 46, listOf(16, 13))
+        assertEquals(176f, longTitle.textReserveDp, 0.01f)
+        assertEquals(200f, longTitle.coverSideDp, 0.01f)
+        assertTrue(longTitle.topDp + longTitle.coverSideDp +
+            longTitle.textReserveDp <= 376f)
+        // Judul 1 baris: ukuran sampul lama dipertahankan.
+        val shortTitle = playerCoverLayout(376f, 360f, 12, listOf(16, 13))
+        assertEquals(144f, shortTitle.textReserveDp, 0.01f)
+        assertEquals(232f, shortTitle.coverSideDp, 0.01f)
+        // Layar sempit chip membungkus 2 baris: cadangan naik.
+        val narrow = playerCoverLayout(376f, 300f, 46, listOf(16, 24))
+        assertEquals(202f, narrow.textReserveDp, 0.01f)
+        assertTrue(narrow.coverSideDp + narrow.textReserveDp <= 376f)
     }
 
     @Test
