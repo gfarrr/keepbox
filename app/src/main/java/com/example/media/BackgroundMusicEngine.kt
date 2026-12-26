@@ -54,6 +54,22 @@ internal fun effectiveMusicSourceMode(choice: MusicSourceMode, isOnline: Boolean
 internal fun isCloudBackedMusicItem(item: BackupItemEntity): Boolean =
     item.totalParts > 0 && item.uploadedParts >= item.totalParts
 
+/**
+ * Definisi Sumber Putar menurut status lagu (Far):
+ * Cloud saja = HANYA status Cloud (ter-backup penuh, tanpa file lokal);
+ * Lokal = file lokal tersedia (status Lokal maupun Lokal+Cloud);
+ * Keduanya = semua. Lagu Lokal+Cloud TIDAK masuk Cloud saja.
+ */
+internal fun isCloudOnlyMusicItem(item: BackupItemEntity, localAvailable: Boolean): Boolean =
+    isCloudBackedMusicItem(item) && !localAvailable
+
+/** Snapshot penghapusan antrean untuk Urungkan. */
+data class RemovedQueueItem(
+    val item: BackupItemEntity,
+    val queueIndex: Int,
+    val shuffleIndex: Int
+)
+
 data class BackgroundMusicState(
     val activeItem: BackupItemEntity? = null,
     val previewState: InAppMediaPreviewState? = null,
@@ -92,8 +108,8 @@ data class BackgroundMusicState(
 
     /**
      * Urutan yang ditampilkan di panel Antrian. Shuffle nyala: siklus
-     * acak yang sudah ditentukan mesin, diputar mulai lagu aktif,
-     * jadi lagu di bawahnya adalah urutan berikutnya yang sebenarnya.
+     * acak yang sudah ditentukan mesin dalam siklus penuh; lagu
+     * aktif di posisi siklusnya, berikutnya ada di bawahnya.
      * Shuffle mati: urutan antrean biasa.
      */
     val displayQueue: List<BackupItemEntity>
@@ -101,11 +117,10 @@ data class BackgroundMusicState(
             if (!shuffleEnabled || shuffleOrderIds.isEmpty() || queue.isEmpty()) return queue
             val byId = queue.associateBy { it.id }
             val ordered = shuffleOrderIds.mapNotNull { byId[it] }
-            if (ordered.size != queue.size) return queue
-            val activeId = activeItem?.id ?: return ordered
-            val start = ordered.indexOfFirst { it.id == activeId }
-            if (start <= 0) return ordered
-            return ordered.drop(start) + ordered.take(start)
+            // Siklus penuh tanpa rotasi: nomor baris = posisi siklus,
+            // baris di atas lagu aktif = sudah diputar (redup di UI),
+            // di bawahnya = berikutnya yang sebenarnya.
+            return if (ordered.size == queue.size) ordered else queue
         }
 }
 
@@ -634,7 +649,8 @@ class BackgroundMusicEngine(
             }
         } else {
             shuffleOrderIds.retainAll(idSet)
-            val missing = ids.filter { it !in shuffleOrderIds }.shuffled(randomProvider)
+            val present = shuffleOrderIds.toHashSet()
+            val missing = ids.filter { it !in present }.shuffled(randomProvider)
             shuffleOrderIds.addAll(missing)
         }
         shuffleOrderIds.toList()
@@ -733,7 +749,12 @@ class BackgroundMusicEngine(
         item: BackupItemEntity,
         queue: List<BackupItemEntity> = listOf(item)
     ) {
-        val normalizedQueue = normalizeAudioQueue(item = item, queue = queue)
+        // Tap dari Antrian meneruskan daftar yang sama persis:
+        // lewati normalisasi O(n) di main thread (penyebab lag/ANR
+        // saat memilih lagu jauh di antrean besar mode acak).
+        val normalizedQueue = if (queue === _musicState.value.queue &&
+            queue.any { it.id == item.id }
+        ) queue else normalizeAudioQueue(item = item, queue = queue)
         val targetIndex = normalizedQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         val currentSnap = _musicState.value
 
@@ -810,6 +831,120 @@ class BackgroundMusicEngine(
                     queue = updatedQueue,
                     shuffleOrderIds = order,
                     currentIndex = newIdx,
+                    hasPrevious = hasPrev,
+                    hasNext = hasNext
+                )
+            }
+        }
+    }
+
+
+    /**
+     * Geser-kiri di Antrian: keluarkan lagu dari antrean (bukan
+     * menghapus file). Lagu aktif dilindungi. Mengembalikan snapshot
+     * untuk Urungkan, atau null bila tidak boleh dihapus.
+     */
+    fun removeQueueItem(itemId: String): RemovedQueueItem? {
+        val snap = _musicState.value
+        if (snap.activeItem?.id == itemId || snap.queue.size <= 1) return null
+        val queueIndex = snap.queue.indexOfFirst { it.id == itemId }
+        if (queueIndex < 0) return null
+        val removed = RemovedQueueItem(
+            item = snap.queue[queueIndex],
+            queueIndex = queueIndex,
+            shuffleIndex = synchronized(queueLock) {
+                shuffleOrderIds.indexOf(itemId).also { shuffleOrderIds.remove(itemId) }
+            }
+        )
+        synchronized(queueLock) {
+            shuffleBackStack.removeAll { it.item.id == itemId }
+            shuffleVisitedIds.remove(itemId)
+        }
+        val newQueue = snap.queue.filterNot { it.id == itemId }
+        val newIndex = newQueue.indexOfFirst { it.id == snap.activeItem?.id }
+            .takeIf { it >= 0 } ?: snap.currentIndex.coerceIn(0, newQueue.lastIndex)
+        val order = if (snap.shuffleEnabled) {
+            synchronized(queueLock) { shuffleOrderIds.toList() }
+        } else emptyList()
+        updateMusicStateAndNotify { st ->
+            val (hasPrev, hasNext) = computeNavFlags(newQueue, newIndex, st.shuffleEnabled)
+            st.copy(
+                queue = newQueue,
+                shuffleOrderIds = order,
+                currentIndex = newIndex,
+                hasPrevious = hasPrev,
+                hasNext = hasNext
+            )
+        }
+        return removed
+    }
+
+    /** Urungkan penghapusan antrean: kembalikan ke posisi semula. */
+    fun restoreQueueItem(removed: RemovedQueueItem) {
+        val snap = _musicState.value
+        if (snap.queue.any { it.id == removed.item.id }) return
+        val newQueue = snap.queue.toMutableList().apply {
+            add(removed.queueIndex.coerceIn(0, size), removed.item)
+        }
+        val order = if (snap.shuffleEnabled) {
+            synchronized(queueLock) {
+                if (removed.item.id !in shuffleOrderIds) {
+                    shuffleOrderIds.add(
+                        removed.shuffleIndex.coerceIn(0, shuffleOrderIds.size),
+                        removed.item.id
+                    )
+                }
+                shuffleOrderIds.toList()
+            }
+        } else emptyList()
+        val newIndex = newQueue.indexOfFirst { it.id == snap.activeItem?.id }
+            .takeIf { it >= 0 } ?: snap.currentIndex.coerceIn(0, newQueue.lastIndex)
+        updateMusicStateAndNotify { st ->
+            val (hasPrev, hasNext) = computeNavFlags(newQueue, newIndex, st.shuffleEnabled)
+            st.copy(
+                queue = newQueue,
+                shuffleOrderIds = order,
+                currentIndex = newIndex,
+                hasPrevious = hasPrev,
+                hasNext = hasNext
+            )
+        }
+    }
+
+    /**
+     * Seret pegangan di Antrian: urutan tampil baru (id) menjadi
+     * urutan putar sebenarnya. Acak nyala: siklus acak yang diubah
+     * (urutan asli Koleksi tetap, unshuffle selamat). Acak mati:
+     * antrean itu sendiri yang diurut ulang.
+     */
+    fun reorderQueueByIds(displayIds: List<String>) {
+        val snap = _musicState.value
+        if (snap.queue.isEmpty() || displayIds.size != snap.queue.size) return
+        val byId = snap.queue.associateBy { it.id }
+        if (displayIds.any { it !in byId } || displayIds.toSet().size != displayIds.size) return
+        if (snap.shuffleEnabled) {
+            synchronized(queueLock) {
+                shuffleOrderIds.clear()
+                shuffleOrderIds.addAll(displayIds)
+            }
+            updateMusicStateAndNotify { st ->
+                val (hasPrev, hasNext) =
+                    computeNavFlags(st.queue, st.currentIndex, true)
+                st.copy(
+                    shuffleOrderIds = displayIds,
+                    hasPrevious = hasPrev,
+                    hasNext = hasNext
+                )
+            }
+        } else {
+            val newQueue = displayIds.mapNotNull { byId[it] }
+            val newIndex = newQueue.indexOfFirst { it.id == snap.activeItem?.id }
+                .takeIf { it >= 0 } ?: snap.currentIndex.coerceIn(0, newQueue.lastIndex)
+            updateMusicStateAndNotify { st ->
+                val (hasPrev, hasNext) = computeNavFlags(newQueue, newIndex, false)
+                st.copy(
+                    queue = newQueue,
+                    currentIndex = newIndex,
                     hasPrevious = hasPrev,
                     hasNext = hasNext
                 )
@@ -937,7 +1072,11 @@ class BackgroundMusicEngine(
         fun ready(item: BackupItemEntity): Boolean = when (sourceMode) {
             MusicSourceMode.LOCAL ->
                 runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }.getOrDefault(false)
-            MusicSourceMode.CLOUD -> isCloudBackedMusicItem(item)
+            MusicSourceMode.CLOUD -> isCloudOnlyMusicItem(
+                item,
+                runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }
+                    .getOrDefault(false)
+            )
             MusicSourceMode.BOTH -> true
         }
         // Riwayat yang tidak cocok sumber dilewati, bukan dihapus:
@@ -981,7 +1120,12 @@ class BackgroundMusicEngine(
                     MusicSourceMode.LOCAL -> runCatching {
                         orchestrator.isLocalSourceOrPreviewAvailable(queue[idx])
                     }.getOrDefault(false)
-                    MusicSourceMode.CLOUD -> isCloudBackedMusicItem(queue[idx])
+                    MusicSourceMode.CLOUD -> isCloudOnlyMusicItem(
+                        queue[idx],
+                        runCatching {
+                            orchestrator.isLocalSourceOrPreviewAvailable(queue[idx])
+                        }.getOrDefault(false)
+                    )
                     MusicSourceMode.BOTH -> true
                 }
             }
@@ -1444,7 +1588,7 @@ class BackgroundMusicEngine(
             val effectiveSource = effectiveSourceModeNow()
             val sourceMismatch = when (effectiveSource) {
                 MusicSourceMode.LOCAL -> !isLocalAvailable
-                MusicSourceMode.CLOUD -> !isCloudBackedMusicItem(item)
+                MusicSourceMode.CLOUD -> !isCloudOnlyMusicItem(item, isLocalAvailable)
                 MusicSourceMode.BOTH -> false
             }
             if (sourceMismatch) {
@@ -1471,7 +1615,7 @@ class BackgroundMusicEngine(
                 }
                 val offlineMsg = when (effectiveSource) {
                     MusicSourceMode.CLOUD ->
-                        "Sumber Cloud saja: tidak ada lagu lain yang sudah ter-backup di antrean"
+                        "Sumber Cloud saja: tidak ada lagu lain berstatus Cloud saja di antrean"
                     else ->
                         "Mode offline: lagu ini hanya di cloud & tidak ada file offline lain di perangkat"
                 }
@@ -1665,7 +1809,8 @@ class BackgroundMusicEngine(
                 val effectiveSource = effectiveSourceModeNow()
                 if (snapNow.autoAdvanceEnabled &&
                     ((effectiveSource == MusicSourceMode.LOCAL && !isLocalAvailable) ||
-                        (effectiveSource == MusicSourceMode.CLOUD && !isCloudBackedMusicItem(item)))
+                        (effectiveSource == MusicSourceMode.CLOUD &&
+                            !isCloudOnlyMusicItem(item, isLocalAvailable)))
                 ) {
                     val fallbackIndex = findNextOfflinePlayableIndexOnIo(
                         queue = queue,
