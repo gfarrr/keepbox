@@ -2602,9 +2602,27 @@ fun InAppMusicPlayerView(
             val sampulAreaHeightDp =
                 (playerOuterHeight - controlsReserveDp - 8.dp)
                     .coerceAtLeast(0.dp)
-            val coverSideDp = minOf(playerOuterWidth, sampulAreaHeightDp * 0.62f)
-            val bigCoverTopDp = ((sampulAreaHeightDp - coverSideDp - 150.dp) / 2)
-                .coerceAtLeast(0.dp)
+            // Cadangan teks di bawah sampul dihitung dari isi
+            // sebenarnya (judul 1-2 baris, artis, chip yang bisa
+            // membungkus, slot status tetap): rumus lama tetap
+            // 150dp membuat teks buffering biru kepotong panel
+            // kontrol saat judul panjang 2 baris (tes Far).
+            val coverLayout = playerCoverLayout(
+                areaHeightDp = sampulAreaHeightDp.value,
+                outerWidthDp = playerOuterWidth.value,
+                titleLength = displayTitle.length,
+                chipTextLengths = listOf(
+                    descriptor.badgeText.length + 12,
+                    when {
+                        sourceTemporaryLocal -> 24
+                        sourceMode == MusicSourceMode.LOCAL -> 13
+                        sourceMode == MusicSourceMode.CLOUD -> 13
+                        else -> 16
+                    }
+                )
+            )
+            val coverSideDp = coverLayout.coverSideDp.dp
+            val bigCoverTopDp = coverLayout.topDp.dp
             val coverTargetRect = with(playerViewDensity) {
                 if (playerPageKey == 0) {
                     val left = ((playerMaxWidth - coverSideDp) / 2).toPx()
@@ -3505,21 +3523,30 @@ fun InAppMusicPlayerView(
                                     .testTag("chip_music_source")
                             )
                         }
-                        if (showBuffering && !hasPlayerError) {
-                            Spacer(Modifier.height(8.dp))
-                            MusicBufferingLine(
-                                curSec = bufferedSecCurrent,
-                                targetSec = bufferedSecTarget
-                            )
-                        } else if (playerErrorNote != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = playerErrorNote ?: "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = glass.statusError,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        // Slot status tinggi tetap selalu dipesan
+                        // (sudah masuk cadangan rumus sampul), jadi
+                        // teks buffering/error tidak pernah kepotong
+                        // panel kontrol dan layout tidak lompat saat
+                        // status muncul/hilang.
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier.height(22.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (showBuffering && !hasPlayerError) {
+                                MusicBufferingLine(
+                                    curSec = bufferedSecCurrent,
+                                    targetSec = bufferedSecTarget
+                                )
+                            } else if (playerErrorNote != null) {
+                                Text(
+                                    text = playerErrorNote ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = glass.statusError,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -4625,6 +4652,48 @@ fun LiquidMusicMiniPlayerBar(
  * tinggi baris, tentukan indeks tujuan + sisa offset. Murni agar
  * bisa dites; UI hanya menerapkan perpindahan daftarnya.
  */
+/** Hasil tata letak sampul player (semua dp). */
+internal data class PlayerCoverLayout(
+    val coverSideDp: Float,
+    val topDp: Float,
+    val textReserveDp: Float
+)
+
+/**
+ * Ukuran sampul besar + cadangan teks di bawahnya.
+ *
+ * Cadangan = spacer 16 + judul (32/baris, maks 2) + spacer 4 +
+ * artis 20 + spacer 10 + chip (26, atau 58 bila membungkus 2
+ * baris di layar sempit) + spacer 8 + slot status tetap 22.
+ * Sampul tidak pernah lebih besar dari sisa area setelah
+ * cadangan itu, jadi judul panjang 2 baris + chip + teks
+ * buffering selalu muat di atas panel kontrol. Judul 1 baris
+ * mempertahankan ukuran lama (0,62 tinggi area).
+ */
+internal fun playerCoverLayout(
+    areaHeightDp: Float,
+    outerWidthDp: Float,
+    titleLength: Int,
+    chipTextLengths: List<Int>
+): PlayerCoverLayout {
+    val charsPerLine = ((outerWidthDp - 32f) / 12f).coerceAtLeast(18f)
+    val titleLines = kotlin.math.ceil(titleLength / charsPerLine)
+        .toInt().coerceIn(1, 2)
+    // Lebar pill kira-kira 7dp/karakter + ikon/padding 36dp.
+    val chipsWidth = chipTextLengths.sumOf { it * 7 + 36 } + 8
+    val chipHeight = if (chipsWidth > outerWidthDp - 32f) 58f else 26f
+    val textReserve = 16f + titleLines * 32f + 4f + 20f + 10f +
+        chipHeight + 8f + 22f
+    val coverSide = minOf(
+        outerWidthDp,
+        areaHeightDp * 0.62f,
+        (areaHeightDp - textReserve).coerceAtLeast(0f)
+    )
+    val top = ((areaHeightDp - coverSide - textReserve) / 2f)
+        .coerceAtLeast(0f)
+    return PlayerCoverLayout(coverSide, top, textReserve)
+}
+
 internal fun queueDragSwap(
     offsetY: Float,
     rowPx: Float,
