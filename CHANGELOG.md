@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.10 (Build 272)
+- File Tersembunyi lebih rapi dengan tab Foto / Video / Musik / File seperti Koleksi, lengkap dengan jumlah tiap tab dan keadaan kosong per tab. Foto, video, lagu, dan file lain tidak campur aduk lagi; memutar lagu dari brankas tetap hanya mengantre lagu. PIN, pemulihan kode Telegram, dan aturan anti-bocor tidak berubah.
+
 ### v2.0.0-beta.9 (Build 271)
 - Teks status biru (buffering) di player tidak kepotong lagi saat judul lagu panjang dua baris: ukuran sampul kini menyesuaikan cadangan ruang judul/artis/chip, dan slot status selalu dipesan tetap sehingga layout tidak lompat saat status muncul/hilang.
 
