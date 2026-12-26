@@ -30,6 +30,7 @@ import com.example.media.BackgroundMusicState
 import com.example.media.CoverColorExtractor
 import com.example.media.MusicPlaybackService
 import com.example.media.MusicRepeatMode
+import com.example.media.MusicSourceMode
 import com.example.network.NetworkPolicyManager
 import com.example.security.SecureTokenStore
 import com.example.ui.InAppMediaPreviewState
@@ -713,6 +714,62 @@ class BackgroundMusicPlayerTest {
         assertEquals("rep_a", musicEngine.musicState.value.activeItem?.id)
         assertFalse(musicEngine.musicState.value.isPlaying)
         musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+    }
+
+    @Test
+    fun `source choice local cloud both and temporary offline restore`() = runBlocking {
+        val localOnly = createDummyMp3Item("src_local", "SrcLocal.mp3", 3_000L).copy(
+            status = JobStatus.NOT_BACKED_UP.name, totalParts = 1, uploadedParts = 0, backedUpAt = null
+        )
+        val cloudOnly = createCloudOnlyMp3Item("src_cloud", "SrcCloud.mp3", 2_000L)
+        val local2 = createDummyMp3Item("src_local2", "SrcLocal2.mp3", 1_000L).copy(
+            status = JobStatus.NOT_BACKED_UP.name, totalParts = 1, uploadedParts = 0, backedUpAt = null
+        )
+        val queue = listOf(localOnly, cloudOnly, local2)
+        queue.forEach { db.backupDao().upsertItem(it) }
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.setShuffleEnabled(false)
+
+        // Lokal saja saat online: cloud dilewati, tetap di antrean.
+        onlineFlag.set(true)
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        assertFalse(musicEngine.musicState.value.sourceTemporaryLocal)
+        musicEngine.playTrack(localOnly, queue)
+        waitUntilReady("src_local")
+        assertTrue(musicEngine.skipToNext())
+        waitUntilReady("src_local2")
+        assertEquals(listOf("src_local", "src_cloud", "src_local2"),
+            musicEngine.musicState.value.queue.map { it.id })
+
+        // Cloud saja: lagu lokal-saja dilewati menuju lagu ter-backup.
+        musicEngine.setSourceMode(MusicSourceMode.CLOUD)
+        musicEngine.playTrack(localOnly, queue)
+        withTimeout(5_000L) {
+            while (musicEngine.musicState.value.activeItem?.id != "src_cloud") {
+                shadowOf(Looper.getMainLooper()).idle(); delay(20L)
+            }
+        }
+
+        // Jaringan hilang: pilihan awal Cloud tetap, efektif lokal sementara.
+        onlineFlag.set(false)
+        musicEngine.refreshSourceOnlineState()
+        assertEquals(MusicSourceMode.CLOUD, musicEngine.musicState.value.sourceMode)
+        assertEquals(MusicSourceMode.LOCAL, musicEngine.musicState.value.effectiveSourceMode)
+        assertTrue(musicEngine.musicState.value.sourceTemporaryLocal)
+        // Jaringan pulih: kembali ke pilihan awal.
+        onlineFlag.set(true)
+        musicEngine.refreshSourceOnlineState()
+        assertEquals(MusicSourceMode.CLOUD, musicEngine.musicState.value.effectiveSourceMode)
+        assertFalse(musicEngine.musicState.value.sourceTemporaryLocal)
+
+        // Pilihan awal lokal tetap lokal walau offline/online.
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        onlineFlag.set(false)
+        musicEngine.refreshSourceOnlineState()
+        assertFalse(musicEngine.musicState.value.sourceTemporaryLocal)
+        assertEquals(MusicSourceMode.LOCAL, musicEngine.musicState.value.effectiveSourceMode)
+        onlineFlag.set(true)
+        musicEngine.setSourceMode(MusicSourceMode.BOTH)
     }
 
     @Test
