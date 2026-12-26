@@ -773,6 +773,75 @@ class BackgroundMusicPlayerTest {
     }
 
     @Test
+    fun `cloud only source excludes local plus cloud status`() = runBlocking {
+        // Dummy bawaan: file lokal ada + ter-backup penuh = Lokal+Cloud.
+        val localCloud = createDummyMp3Item("src_lc", "SrcLC.mp3", 3_000L)
+        val cloudOnly = createCloudOnlyMp3Item("src_co", "SrcCO.mp3", 2_000L)
+        val queue = listOf(localCloud, cloudOnly)
+        queue.forEach { db.backupDao().upsertItem(it) }
+        onlineFlag.set(true)
+        musicEngine.setShuffleEnabled(false)
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+
+        // Cloud saja: Lokal+Cloud dilewati, hanya status Cloud murni.
+        musicEngine.setSourceMode(MusicSourceMode.CLOUD)
+        musicEngine.playTrack(localCloud, queue)
+        withTimeout(5_000L) {
+            while (musicEngine.musicState.value.activeItem?.id != "src_co") {
+                shadowOf(Looper.getMainLooper()).idle(); delay(20L)
+            }
+        }
+
+        // Lokal saja: Lokal+Cloud termasuk lokal, Cloud murni dilewati.
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        musicEngine.playTrack(cloudOnly, queue)
+        waitUntilReady("src_lc")
+        musicEngine.setSourceMode(MusicSourceMode.BOTH)
+    }
+
+    @Test
+    fun `queue remove undo reorder and active protection`() = runBlocking {
+        val tracks = (1..4).map { idx ->
+            createDummyMp3Item("qg_$idx", "Qg_$idx.mp3", idx * 1_000L).also {
+                db.backupDao().upsertItem(it)
+            }
+        }
+        onlineFlag.set(true)
+        musicEngine.setSourceMode(MusicSourceMode.BOTH)
+        musicEngine.setShuffleEnabled(false)
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.playTrack(tracks[0], tracks)
+        waitUntilReady("qg_1")
+
+        // Lagu aktif tidak bisa dikeluarkan dari antrean.
+        assertEquals(null, musicEngine.removeQueueItem("qg_1"))
+        // Geser-kiri lalu Urungkan mengembalikan posisi semula.
+        val removed = musicEngine.removeQueueItem("qg_3")
+        assertTrue(removed != null)
+        assertEquals(listOf("qg_1", "qg_2", "qg_4"),
+            musicEngine.musicState.value.queue.map { it.id })
+        musicEngine.restoreQueueItem(removed!!)
+        assertEquals(listOf("qg_1", "qg_2", "qg_3", "qg_4"),
+            musicEngine.musicState.value.queue.map { it.id })
+
+        // Seret pegangan (acak mati): antrean diurut ulang, aktif mengikuti.
+        musicEngine.reorderQueueByIds(listOf("qg_2", "qg_1", "qg_4", "qg_3"))
+        assertEquals(listOf("qg_2", "qg_1", "qg_4", "qg_3"),
+            musicEngine.musicState.value.displayQueue.map { it.id })
+        assertEquals(1, musicEngine.musicState.value.currentIndex)
+
+        // Acak nyala: yang diubah siklus acak, tampil = siklus penuh.
+        musicEngine.setShuffleEnabled(true)
+        val cycle = musicEngine.musicState.value.displayQueue.map { it.id }.toMutableList()
+        val first = cycle.removeAt(0)
+        cycle.add(first)
+        musicEngine.reorderQueueByIds(cycle)
+        assertEquals(cycle, musicEngine.musicState.value.shuffleOrderIds)
+        assertEquals(cycle, musicEngine.musicState.value.displayQueue.map { it.id })
+        musicEngine.setShuffleEnabled(false)
+    }
+
+    @Test
     fun `shuffle position label follows shuffle cycle`() = runBlocking {
         val tracks = (1..4).map { idx ->
             createDummyMp3Item("lbl_$idx", "Lbl_$idx.mp3", 2_000L).also {
