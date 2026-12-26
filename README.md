@@ -12,18 +12,21 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v1.9.6** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.0.0** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
 
-## yang baru di v1.9.6
+## yang baru di v2.0.0
 
-- **download jalan di latar belakang** — ngunduh file yang udah ke-backup sekarang nggak batal lagi pas kamu keluar app, tekan Back, atau geser dari Recents. progresnya tetap kelihatan di notifikasi, ada tombol Jeda/Batal, dan ada notifikasi pas selesai atau gagal.
-- **lanjut dari bagian terakhir** — kalau download keputus, termasuk proses app dihentikan sistem, bagian yang udah terunduh dan terverifikasi dipertahankan. pas engine bangun lagi, download lanjut dari bagian yang belum ada, bukan ngulang dari nol wkwk.
-- **log scan nggak nakut-nakutin lagi** — scan yang dibatalkan karena digantikan scan lebih baru sekarang dicatat sekali sebagai peringatan, bukan dua kali error. backup-nya dari kemarin juga aman, cuma label log-nya aja yang kemarin lebay.
-- file tersembunyi + PIN dari v1.9.5 tetap ada, nggak berubah.
+- **antrian musik beneran bisa diatur** — tiap lagu di antrian ada nomornya, yang sudah diputar redup ada centangnya, geser kiri buat ngeluarin lagu dari antrian (ada tombol Urungkan), dan pegangan di kanan buat seret pindah nomor. seretnya ngikutin jari, tahan di tepi atas/bawah daftarnya jalan sendiri, termasuk pas mode acak nyala.
+- **previous nggak nyasar lagi** — habis nekan lagu lain manual, tombol previous balik ke lagu yang barusan kamu dengar, bukan ke urutan koleksi. nyala/matiin acak juga nggak ngapus riwayat lagi.
+- **4 mode ulang** — Antrian, Ulangi Antrian, Ulangi Lagu, dan Satu Lagu. tekan tombol ulang buat gilir, tahan buat milih langsung. tombol acak tetap satu tugas: nyala atau mati wkwk.
+- **pilih sumber putar** — chip Sumber di player buat milih Lokal Saja, Cloud Saja, atau Keduanya. cloud saja beneran cuma lagu yang statusnya cloud murni, lokal mencakup yang lokal+cloud. jaringan hilang? otomatis pindah lokal dulu, jaringan balik ya balik ke pilihan awalmu.
+- **sesi antrian selamat** — antrian, lagu aktif, mode, sumber, dan posisi tersimpan. proses app dibunuh sistem atau hp restart, buka lagi antriannya balik dalam keadaan jeda, tinggal tekan play lanjut dari posisi terakhir.
+- **file tersembunyi lebih rapi** — sekarang ada tab Foto / Video / Musik / File, nggak campur aduk lagi. PIN dan kode pemulihan telegram dari sebelumnya tetap sama.
+- download latar belakang + lanjut dari bagian terakhir dari v1.9.6 tetap ada, nggak berubah.
 
 ## screenshot
 
@@ -49,8 +52,8 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 - **backup otomatis ke bot telegram sendiri** — foto, video, dan musik dari galeri ke-backup sendiri di latar belakang, tanpa perlu buka app-nya. dokumen & file lain bisa lewat pilih file atau folder pantauan (SAF) yang kamu tentukan sendiri.
 - **jalan sendiri habis restart** — ini yang paling lama kuperjuangkan. habis hp restart, tanpa dibuka pun app-nya bangun sendiri, standby, lalu backup file baru. ada beberapa pemicu berlapis (file baru, ngecas, layar nyala/unlock, jaringan balik, notifikasi) jadi kalau satu jalur dimatikan sistem, jalur lain yang bangunin.
 - **koleksi** — semua file yang sudah ke-backup bisa dilihat lagi dari dalam app, dikelompokkan foto / video / file / musik. ada tab **Love** buat file favorit, dan **Folder** custom kayak album/playlist: satu file boleh masuk banyak folder, folder cuma pengelompokan di app, file asli & backup-nya nggak dipindah.
-- **file tersembunyi** — lagu yang nggak kamu suka, atau file apa pun yang bikin koleksi berantakan, bisa disembunyikan dari menu titik tiga. aksesnya cuma lewat Pengaturan, bisa dikunci PIN opsional, dan kalau lupa PIN ada kode pemulihan yang dikirim bot kamu sendiri ke telegram. jujur ya: ini sembunyi dari tampilan app, **bukan enkripsi** — file-nya tetap kelihatan di galeri hp dan chat telegram, dan backup-nya tetap jalan. tujuannya biar dengerin musik enak, bukan jadi brankas rahasia wkwk.
-- **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. tampilannya didesain ulang: cover besar dengan glow ngikutin warna lagu, lirik tersinkron yang bisa diterjemahkan, antrian dengan thumbnail, geser ke bawah buat nutup. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
+- **file tersembunyi** — lagu yang nggak kamu suka, atau file apa pun yang bikin koleksi berantakan, bisa disembunyikan dari menu titik tiga. aksesnya cuma lewat Pengaturan dengan tab Foto / Video / Musik / File biar rapi, bisa dikunci PIN opsional, dan kalau lupa PIN ada kode pemulihan yang dikirim bot kamu sendiri ke telegram. jujur ya: ini sembunyi dari tampilan app, **bukan enkripsi** — file-nya tetap kelihatan di galeri hp dan chat telegram, dan backup-nya tetap jalan. tujuannya biar dengerin musik enak, bukan jadi brankas rahasia wkwk.
+- **pemutar musik** — musik di koleksi bisa langsung diputar dari app, lengkap dengan notifikasi kontrolnya. tampilannya didesain ulang: cover besar dengan glow ngikutin warna lagu, lirik tersinkron yang bisa diterjemahkan, antrian bernomor dengan thumbnail yang bisa digeser-hapus dan diseret pindah urutan, 4 mode ulang, pilihan sumber Lokal/Cloud/Keduanya, sesi antrian yang balik habis proses dibunuh, geser ke bawah buat nutup. muter dari dalam folder atau tab Love, antreannya cuma isi kelompok itu.
 - **equalizer & terjemahan lirik** — equalizer live dengan preset (termasuk Hipdut), Bass Boost dan Treble Boost yang berdiri sendiri, Penguat Suara -10 sampai +10 dB, plus lirik yang bisa diterjemahkan langsung di pemutar. bahasa app-nya juga bisa diganti indonesia/inggris.
 - **teruskan notifikasi (opsional, mati secara bawaan)** — kalau kamu mau, notifikasi dari aplikasi yang kamu pilih sendiri bisa diteruskan ke bot telegram ketiga yang terpisah. cuma aplikasi pilihanmu yang dibaca, sisanya nggak disentuh. nggak mau pakai? biarin aja mati, nggak ngaruh ke backup.
 - **bot log terpisah (opsional)** — log aktivitas bisa dikirim ke bot/group lain biar chat backup tetap bersih.
