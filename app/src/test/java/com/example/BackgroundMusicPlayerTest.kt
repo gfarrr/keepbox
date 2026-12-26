@@ -853,6 +853,10 @@ class BackgroundMusicPlayerTest {
         assertEquals(6 to 12f, queueDragSwap(300f, 72f, 2, 9))
         // Tepi atas/bawah: berhenti di ujung, tidak keluar daftar.
         assertEquals(0 to -36f, queueDragSwap(-500f, 72f, 1, 9))
+        // Beta.6: swap dijepit rentang terlihat, sisa offset
+        // dipertahankan untuk diteruskan auto-scroll.
+        assertEquals(5 to -228f, queueDragSwap(-300f, 72f, 6, 20, minIndex = 5, maxIndex = 12))
+        assertEquals(12 to 228f, queueDragSwap(300f, 72f, 11, 20, minIndex = 5, maxIndex = 12))
         assertEquals(9 to 36f, queueDragSwap(500f, 72f, 8, 9))
     }
 
