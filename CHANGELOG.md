@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.4 (Build 266)
+
+- **Latar merah Antrian tidak bocor lagi:** baris antrean kini buram (opaque) dan latar merah "Hapus dari antrian" hanya muncul saat baris benar-benar digeser, bukan di semua baris.
+- **Seret antrian tidak melompat:** tinggi baris diukur nyata untuk kompensasi seretan, jadi lagu yang diseret mengikuti jari dengan mulus.
+- **Banner offline tidak sipit:** chip format/sumber dan banner "Jaringan hilang" punya tinggi minimum sehingga teksnya terbaca di HP navigasi tombol.
+- **Sesi antrian selamat:** antrean, lagu aktif, acak, mode putaran, sumber, dan posisi tersimpan; setelah proses dibunuh/restart, sesi pulih dalam keadaan jeda di mini player dan melanjutkan dari posisi terakhir saat diputar lagi. Tombol stop tetap mengakhiri sesi.
+
 ### v2.0.0-beta.3 (Build 265)
 
 - **Definisi Sumber Putar dibetulkan:** Cloud Saja kini hanya lagu berstatus Cloud murni (tanpa file lokal); lagu Lokal+Cloud tidak lagi ikut mode Cloud. Lokal Saja mencakup file di HP termasuk status Lokal+Cloud, dan Keduanya tetap semua lagu. Label pilihan sumber diperjelas mengikuti definisi ini.
