@@ -67,6 +67,12 @@ enum class LiquidColorPreset(
         pairLabel = "Biru • Indigo",
         previewPrimary = Color(0xFF38BDF8),
         previewSecondary = Color(0xFF818CF8)
+    ),
+    ABU(
+        displayName = "Abu",
+        pairLabel = "Abu • Perak",
+        previewPrimary = Color(0xFFC9CDD3),
+        previewSecondary = Color(0xFF8E959E)
     );
 
     companion object {
@@ -515,6 +521,65 @@ private val OceanBlueLightPalette = LiquidGlassColors(
     badgeInfo = Color(0xFF23648E)
 )
 
+
+// ==================== 7. ABU (Abu Netral & Perak) ====================
+// Pilihan Far: abu-abu tenang, aksen perak-putih, tanpa warna mencolok.
+private val AbuDarkPalette = LiquidGlassColors(
+    isDark = true,
+    bgTop = Color(0xFF17181A),
+    bgMiddle = Color(0xFF1D1E21),
+    bgBottom = Color(0xFF121315),
+    orbCyan = Color(0x26C9CDD3),
+    orbViolet = Color(0x1E8E959E),
+    glassSurface = Color(0x8C26282C),
+    glassSurfaceElevated = Color(0xB3303237),
+    glassBorderTop = Color(0x66F2F3F5),
+    glassBorderBottom = Color(0x338E959E),
+    textPrimary = Color(0xFFF4F5F6),
+    textSecondary = Color(0xFFA9ADB4),
+    accentCyan = Color(0xFFD7DADE),
+    accentViolet = Color(0xFF9BA1A9),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+    fieldSurface = Color(0x99202225),
+    fieldBorder = Color(0x47B9BEC6),
+    dockSurface = Color(0xBF1B1C1F),
+    dialogSurface = Color(0xD9242529),
+    divider = Color(0x1FE8EAED),
+    onAccent = Color(0xFF17181A),
+    badgeCloudOnly = Color(0xFFC9CDD3),
+    badgeInfo = Color(0xFFB9BEC6)
+)
+
+private val AbuLightPalette = LiquidGlassColors(
+    isDark = false,
+    bgTop = Color(0xFFD8D9DB),
+    bgMiddle = Color(0xFFE1E2E4),
+    bgBottom = Color(0xFFCFCFD2),
+    orbCyan = Color(0x245A6068),
+    orbViolet = Color(0x1E7A8089),
+    glassSurface = Color(0xA6ECEDEF),
+    glassSurfaceElevated = Color(0xBFF2F3F4),
+    glassBorderTop = Color(0xB3FFFFFF),
+    glassBorderBottom = Color(0x475A6068),
+    textPrimary = Color(0xFF232528),
+    textSecondary = Color(0xFF5A5E64),
+    accentCyan = Color(0xFF4A4F56),
+    accentViolet = Color(0xFF7A8089),
+    statusSuccess = Color(0xFF1E7047),
+    statusWarning = Color(0xFFA65B12),
+    statusError = Color(0xFFB33232),
+    fieldSurface = Color(0x9EDFDFE1),
+    fieldBorder = Color(0x595A6068),
+    dockSurface = Color(0xD9E7E8EA),
+    dialogSurface = Color(0xE0EFEFF0),
+    divider = Color(0x263A3D42),
+    onAccent = Color(0xFFF5F6F7),
+    badgeCloudOnly = Color(0xFF4A4F56),
+    badgeInfo = Color(0xFF5A6068)
+)
+
 val LocalLiquidGlassColors = staticCompositionLocalOf { SenjaCyanDarkPalette }
 
 /**
@@ -537,6 +602,7 @@ private fun resolveGlassPalette(preset: LiquidColorPreset, useDark: Boolean): Li
         LiquidColorPreset.SUNSET_AMBER -> if (useDark) SunsetAmberDarkPalette else SunsetAmberLightPalette
         LiquidColorPreset.FOREST_TEAL -> if (useDark) ForestTealDarkPalette else ForestTealLightPalette
         LiquidColorPreset.OCEAN_BLUE -> if (useDark) OceanBlueDarkPalette else OceanBlueLightPalette
+        LiquidColorPreset.ABU -> if (useDark) AbuDarkPalette else AbuLightPalette
     }
 }
 
