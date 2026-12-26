@@ -3023,6 +3023,18 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun refreshMusicSourceOnline() {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.refreshSourceOnlineState()
+        }
+    }
+
+    fun setMusicSourceMode(mode: com.example.media.MusicSourceMode) {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.setSourceMode(mode)
+        }
+    }
+
     fun playMusicQueueItem(item: com.example.data.db.BackupItemEntity) {
         if (_pendingMusicSeed.value != null) return
         if (locator.isMusicEngineInitialized) {
