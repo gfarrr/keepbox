@@ -41,7 +41,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -216,6 +218,7 @@ import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.media.BackgroundMusicState
 import com.example.media.CoverColorExtractor
 import com.example.media.CoverThemePalette
+import com.example.media.MusicRepeatMode
 import com.example.media.createBackupExoPlayer
 import com.example.backup.BackupMediaMetadataHelper
 import com.example.backup.DeleteCollectionMode
@@ -299,6 +302,7 @@ fun InAppMediaPreviewDialog(
     musicHasNextTrack: Boolean = false,
     musicQueuePositionLabel: String? = null,
     musicAutoAdvanceEnabled: Boolean = true,
+    musicRepeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
     musicShuffleEnabled: Boolean = false,
     musicIsPlaying: Boolean? = null,
     musicIsPreparing: Boolean = false,
@@ -308,6 +312,7 @@ fun InAppMediaPreviewDialog(
     onMusicNextTrack: (() -> Unit)? = null,
     onMusicTogglePlayPause: (() -> Unit)? = null,
     onMusicToggleAutoAdvance: (() -> Unit)? = null,
+    onMusicSetRepeatMode: ((MusicRepeatMode) -> Unit)? = null,
     onMusicToggleShuffle: (() -> Unit)? = null,
     onMusicStopPlayback: (() -> Unit)? = null,
     musicQueue: List<BackupItemEntity> = emptyList(),
@@ -858,12 +863,14 @@ fun InAppMediaPreviewDialog(
                                 hasNextTrack = musicHasNextTrack,
                                 queuePositionLabel = musicQueuePositionLabel,
                                 autoAdvanceEnabled = musicAutoAdvanceEnabled,
+                                repeatMode = musicRepeatMode,
                                 shuffleEnabled = musicShuffleEnabled,
                                 coverPalette = musicCoverPalette,
                                 onPreviousTrack = onMusicPreviousTrack,
                                 onNextTrack = onMusicNextTrack,
                                 onTogglePlayPause = onMusicTogglePlayPause,
                                 onToggleAutoAdvance = onMusicToggleAutoAdvance,
+                                onSetRepeatMode = onMusicSetRepeatMode,
                                 onToggleShuffle = onMusicToggleShuffle,
                                 onStopPlayback = onMusicStopPlayback,
                                 queue = musicQueue,
@@ -1807,7 +1814,7 @@ fun InAppVideoPlayerWithControls(
     }
 }
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun InAppMusicPlayerView(
     state: InAppMediaPreviewState,
@@ -1818,12 +1825,14 @@ fun InAppMusicPlayerView(
     hasNextTrack: Boolean = false,
     queuePositionLabel: String? = null,
     autoAdvanceEnabled: Boolean = true,
+    repeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
     shuffleEnabled: Boolean = false,
     coverPalette: CoverThemePalette? = null,
     onPreviousTrack: (() -> Unit)? = null,
     onNextTrack: (() -> Unit)? = null,
     onTogglePlayPause: (() -> Unit)? = null,
     onToggleAutoAdvance: (() -> Unit)? = null,
+    onSetRepeatMode: ((MusicRepeatMode) -> Unit)? = null,
     onToggleShuffle: (() -> Unit)? = null,
     onStopPlayback: (() -> Unit)? = null,
     queue: List<BackupItemEntity> = emptyList(),
@@ -2271,6 +2280,7 @@ fun InAppMusicPlayerView(
     val bufferedSecCurrent = state.bufferedDurationSeconds.coerceAtMost(bufferedSecTarget)
 
     var showQueue by remember { mutableStateOf(false) }
+    var showRepeatSheet by remember { mutableStateOf(false) }
     val lyricsMode = showLyricsLayout && !showQueue
     // Gate mount panel lirik (audit): placeholder seukuran dulu,
     // panel mount setelah progres >0.85 lalu di-latch sampai mode
@@ -3447,24 +3457,144 @@ fun InAppMusicPlayerView(
                         tint = if (hasNextTrack) glass.textPrimary else glass.textSecondary.copy(alpha = 0.35f)
                     )
                 }
-                IconButton(
-                    onClick = { onToggleAutoAdvance?.invoke() },
-                    enabled = onToggleAutoAdvance != null,
+                // Tombol ulang tetap di tempat yang sama: pencet gilir
+                // 4 mode, tahan buka pilihan lengkap. Warna ikut tema.
+                Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
-                        .background(if (autoAdvanceEnabled) animatedAccent.copy(alpha = 0.22f) else circleBg)
-                        .testTag("chip_music_queue_status")
+                        .background(
+                            if (repeatMode != MusicRepeatMode.QUEUE) {
+                                animatedAccent.copy(alpha = 0.22f)
+                            } else circleBg
+                        )
+                        .combinedClickable(
+                            enabled = onToggleAutoAdvance != null,
+                            onClick = { onToggleAutoAdvance?.invoke() },
+                            onLongClick = { showRepeatSheet = true }
+                        )
+                        .testTag("chip_music_queue_status"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.Repeat,
-                        contentDescription = tr("Putar otomatis berikutnya", "Auto-play next"),
-                        tint = if (autoAdvanceEnabled) animatedAccent else glass.textSecondary
-                    )
+                    if (repeatMode == MusicRepeatMode.SINGLE) {
+                        Text(
+                            text = "1",
+                            color = animatedAccent,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Repeat,
+                            contentDescription = tr("Mode putaran", "Repeat mode"),
+                            tint = if (repeatMode != MusicRepeatMode.QUEUE) {
+                                animatedAccent
+                            } else glass.textSecondary
+                        )
+                        if (repeatMode == MusicRepeatMode.REPEAT_ONE) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(animatedAccent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "1",
+                                    color = glass.bgTop,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             Spacer(Modifier.height(8.dp))
+            if (showRepeatSheet) {
+                Dialog(onDismissRequest = { showRepeatSheet = false }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(glass.glassSurfaceElevated)
+                            .border(1.dp, animatedAccent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = tr("Pilih Mode Putaran", "Choose Repeat Mode"),
+                            color = glass.textPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        val options = listOf(
+                            MusicRepeatMode.QUEUE to tr(
+                                "Antrian — habis, berhenti", "Queue — stop at end"
+                            ),
+                            MusicRepeatMode.REPEAT_QUEUE to tr(
+                                "Ulangi Antrian — balik dari awal", "Repeat Queue"
+                            ),
+                            MusicRepeatMode.REPEAT_ONE to tr(
+                                "Ulangi Lagu — lagu ini terus", "Repeat One"
+                            ),
+                            MusicRepeatMode.SINGLE to tr(
+                                "Satu Lagu — selesai, berhenti", "Single — stop after song"
+                            )
+                        )
+                        options.forEach { (mode, label) ->
+                            val selected = mode == repeatMode
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (selected) animatedAccent.copy(alpha = 0.18f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        onSetRepeatMode?.invoke(mode)
+                                        showRepeatSheet = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    .testTag("repeat_mode_" + mode.name),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (mode == MusicRepeatMode.SINGLE) {
+                                    Text(
+                                        "1",
+                                        color = if (selected) animatedAccent else glass.textSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.width(24.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Repeat,
+                                        contentDescription = null,
+                                        tint = if (selected) animatedAccent else glass.textSecondary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = label,
+                                    color = glass.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = animatedAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             val lyricsBtnColor by animateColorAsState(
                 targetValue = if (lyricsMode) animatedAccent else glass.textSecondary,
                 animationSpec = tween(durationMillis = 260),
