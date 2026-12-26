@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.9 (Build 271)
+- Teks status biru (buffering) di player tidak kepotong lagi saat judul lagu panjang dua baris: ukuran sampul kini menyesuaikan cadangan ruang judul/artis/chip, dan slot status selalu dipesan tetap sehingga layout tidak lompat saat status muncul/hilang.
+
 ### v2.0.0-beta.8 (Build 270)
 - Seret antrian jauh tidak lelet lagi: pertukaran baris kini proporsional dengan jarak jari (maksimal tiga per frame, target tidak pernah melebihi posisi jari) dan auto-scroll tepi lebih cepat — seret ke bawah jauh mengikuti jari, seret ke atas tidak kendat-kendut (animasi baris lain tanpa pantulan, bayangan baris seretan lebih ringan).
 - Banner/garis offline di player dihapus; status offline cukup ditunjukkan label chip "Sumber: Lokal (sementara)".
