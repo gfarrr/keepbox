@@ -347,6 +347,7 @@ class BackupAndRestoreOrchestrator(
     private val enqueueMutex = Mutex()
     private val activeItemJobs = ConcurrentHashMap<String, Job>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
+    private val restoreDownloadDeferreds = ConcurrentHashMap<String, Deferred<Result<String>>>()
     private val activeDownloadItemIds = ConcurrentHashMap.newKeySet<String>()
     private val liveActiveTransfers = ConcurrentHashMap<String, ActiveTransferProgress>()
     private val lastProgressEmitMillis = ConcurrentHashMap<String, Long>()
@@ -419,6 +420,7 @@ class BackupAndRestoreOrchestrator(
         activeDownloadJobs.entries.removeIf { !it.value.isActive }
         return activeItemJobs.isNotEmpty() ||
             activeDownloadJobs.isNotEmpty() ||
+            restoreDownloadDeferreds.values.any { it.isActive } ||
             activeDownloadItemIds.isNotEmpty() ||
             liveActiveTransfers.isNotEmpty()
     }
@@ -1726,7 +1728,8 @@ class BackupAndRestoreOrchestrator(
         if (activeItemJobs.isEmpty() && activeDownloadJobs.isEmpty() && activeDownloadItemIds.isEmpty()) {
             runCatching {
                 File(context.cacheDir, "backup_staging").listFiles()?.forEach { it.deleteRecursively() }
-                File(context.cacheDir, "restore_staging").listFiles()?.forEach { it.deleteRecursively() }
+                // restore_staging (filesDir) sengaja TIDAK dibersihkan: part
+                // terverifikasi dipakai ulang saat download dilanjutkan.
             }
         }
         deduplicateQueueItemsIfNeeded()
@@ -1741,7 +1744,7 @@ class BackupAndRestoreOrchestrator(
         var lastRecoveredStatus = "IDLE"
 
         for (item in itemsToInspect) {
-            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id)) {
+            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id) || restoreDownloadDeferreds[item.id]?.isActive == true) {
                 continue
             }
             val savedParts = dao.getPartsForItem(item.id)
@@ -1756,10 +1759,23 @@ class BackupAndRestoreOrchestrator(
                     JobStatus.RESTORING.name
                 )
             ) {
-                runCatching {
-                    File(context.cacheDir, "restore_staging/${item.id}").deleteRecursively()
-                }
+                // Download terputus (proses dibunuh/restart): status DOWNLOADING
+                // adalah penanda niat. Bila backup di Telegram lengkap dan bot
+                // yang sama masih terkonfigurasi, antrekan ulang restore-nya
+                // (part terverifikasi di staging dipakai ulang), bukan diam-diam
+                // mengembalikan status ke COMPLETED.
                 val isFullyBackedUpInTelegram = item.totalParts > 0 && verifiedPartCount == item.totalParts
+                val botConfig = runCatching { tokenStore.getBackupBotConfig() }.getOrNull()
+                val canResumeDownload = isFullyBackedUpInTelegram && botConfig != null &&
+                    (item.botId == 0L || item.botId == botConfig.effectiveBotId)
+                if (canResumeDownload) {
+                    clearActiveTransfer(item.id)
+                    startRestoreDownload(item)
+                    recoveredCount++
+                    lastRecoveredItemId = item.id
+                    lastRecoveredStatus = JobStatus.DOWNLOADING.name
+                    continue
+                }
                 val recoveredDownloadStatus = when {
                     isFullyBackedUpInTelegram -> JobStatus.COMPLETED.name
                     verifiedPartCount > 0 -> JobStatus.PARTIAL.name
@@ -1772,7 +1788,7 @@ class BackupAndRestoreOrchestrator(
                         uploadedParts = verifiedPartCount,
                         uploadedBytes = verifiedBytes,
                         backedUpAt = if (isFullyBackedUpInTelegram) (item.backedUpAt ?: now) else item.backedUpAt,
-                        lastError = "Unduhan/pemulihan terputus saat proses berhenti; file sementara dibersihkan & siap dilanjutkan secara aman.",
+                        lastError = "Unduhan/pemulihan terputus dan belum bisa dilanjutkan otomatis; ketuk unduh lagi untuk melanjutkan dari bagian yang sudah terverifikasi.",
                         errorPermanent = false,
                         updatedAt = now
                     )
@@ -2038,9 +2054,10 @@ class BackupAndRestoreOrchestrator(
             activeItemJobs.remove(id)
             clearActiveTransfer(id)
         }
-        val activeDlIds = activeDownloadJobs.keys.toList()
+        val activeDlIds = (activeDownloadJobs.keys + restoreDownloadDeferreds.keys).distinct()
         for (id in activeDlIds) {
             activeDownloadJobs[id]?.cancel()
+            restoreDownloadDeferreds[id]?.cancel()
             activeDownloadJobs.remove(id)
             activeDownloadItemIds.remove(id)
             clearActiveTransfer(id)
@@ -2110,9 +2127,10 @@ class BackupAndRestoreOrchestrator(
             activeItemJobs.remove(id)
             clearActiveTransfer(id)
         }
-        val activeDlIds = activeDownloadJobs.keys.toList()
+        val activeDlIds = (activeDownloadJobs.keys + restoreDownloadDeferreds.keys).distinct()
         for (id in activeDlIds) {
             activeDownloadJobs[id]?.cancel()
+            restoreDownloadDeferreds[id]?.cancel()
             activeDownloadJobs.remove(id)
             activeDownloadItemIds.remove(id)
             clearActiveTransfer(id)
@@ -2147,9 +2165,10 @@ class BackupAndRestoreOrchestrator(
             activeItemJobs.remove(id)
             clearActiveTransfer(id)
         }
-        val activeDlIds = activeDownloadJobs.keys.toList()
+        val activeDlIds = (activeDownloadJobs.keys + restoreDownloadDeferreds.keys).distinct()
         for (id in activeDlIds) {
             activeDownloadJobs[id]?.cancel()
+            restoreDownloadDeferreds[id]?.cancel()
             activeDownloadJobs.remove(id)
             activeDownloadItemIds.remove(id)
             clearActiveTransfer(id)
@@ -4996,13 +5015,36 @@ class BackupAndRestoreOrchestrator(
      * memverifikasi hash setiap bagian, menyusun ulang secara berurutan, memverifikasi SHA-256 akhir,
      * lalu menyimpannya ke folder Downloads/TelegramAutoBackup di perangkat.
      */
-    suspend fun restoreBackedUpFile(itemId: String): Result<String> = withContext(Dispatchers.IO) {
-        val initialItem = dao.getItemById(itemId)
-            ?: return@withContext Result.failure(IllegalArgumentException(tr("Data item backup tidak ditemukan.", "Backup item data not found.")))
-        restoreBackedUpFile(initialItem)
+    /**
+     * Memulai (atau mengembalikan yang sedang berjalan) download restore milik
+     * scope orchestrator. Keluar aplikasi / ViewModel di-clear TIDAK membatalkan
+     * download; hanya aksi Batal/Jeda notifikasi atau proses mati yang
+     * menghentikannya, dan proses mati dilanjutkan recovery. Dedupe per item.
+     */
+    fun startRestoreDownload(targetItem: BackupItemEntity): Deferred<Result<String>> =
+        synchronized(restoreDownloadDeferreds) {
+            restoreDownloadDeferreds[targetItem.id]?.let { if (it.isActive) return@synchronized it }
+            val deferred = scope.async {
+                try {
+                    restoreBackedUpFileInternal(targetItem)
+                } finally {
+                    restoreDownloadDeferreds.remove(targetItem.id)
+                }
+            }
+            restoreDownloadDeferreds[targetItem.id] = deferred
+            deferred
+        }
+
+    suspend fun restoreBackedUpFile(itemId: String): Result<String> {
+        val initialItem = withContext(Dispatchers.IO) { dao.getItemById(itemId) }
+            ?: return Result.failure(IllegalArgumentException(tr("Data item backup tidak ditemukan.", "Backup item data not found.")))
+        return startRestoreDownload(initialItem).await()
     }
 
-    suspend fun restoreBackedUpFile(targetItem: BackupItemEntity): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun restoreBackedUpFile(targetItem: BackupItemEntity): Result<String> =
+        startRestoreDownload(targetItem).await()
+
+    private suspend fun restoreBackedUpFileInternal(targetItem: BackupItemEntity): Result<String> = withContext(Dispatchers.IO) {
         val (item, parts) = resolveEffectiveBackupAndParts(targetItem)
         val effectiveItemId = item.id
         val effectiveTotalParts = if (item.totalParts > 0) item.totalParts else parts.size
@@ -5029,10 +5071,12 @@ class BackupAndRestoreOrchestrator(
             )
         }
 
-        val restoreTempDir = File(context.cacheDir, "restore_staging/$effectiveItemId").apply {
-            deleteRecursively()
+        // Staging di filesDir (bukan cache) dan tidak dihapus saat mulai/batal:
+        // part yang ukuran+SHA-256-nya cocok dipakai ulang (resume per part).
+        val restoreTempDir = File(context.filesDir, "restore_staging/$effectiveItemId").apply {
             mkdirs()
         }
+        var restoreSucceeded = false
 
         if (!IntegrityChecker.hasEnoughFreeDiskSpace(restoreTempDir, item.sizeBytes * 2)) {
             return@withContext Result.failure(
@@ -5040,7 +5084,10 @@ class BackupAndRestoreOrchestrator(
             )
         }
 
-        val previousStatus = item.status
+        val previousStatus = if (item.status in setOf(
+                JobStatus.DOWNLOADING.name, JobStatus.ASSEMBLING.name, JobStatus.RESTORING.name
+            )
+        ) JobStatus.COMPLETED.name else item.status
         val restoreStartedAt = System.currentTimeMillis()
         val restoreSpeedTracker = TransferSpeedTracker().apply { onStart(0L) }
         activeDownloadItemIds.add(effectiveItemId)
@@ -5088,6 +5135,15 @@ class BackupAndRestoreOrchestrator(
                             downloadSemaphore.withPermit {
                                 coroutineContext.ensureActive()
                                 val tempPartFile = File(restoreTempDir, "part_%03d.bin".format(part.partIndex))
+                                if (tempPartFile.isFile && tempPartFile.length() == part.partSizeBytes &&
+                                    IntegrityChecker.computeFileSha256(tempPartFile)
+                                        .equals(part.partSha256, ignoreCase = true)
+                                ) {
+                                    partProgressMap[part.partIndex] = part.partSizeBytes
+                                    downloadedPartsByIndex[part.partIndex] = tempPartFile
+                                    return@withPermit
+                                }
+                                tempPartFile.delete()
                                 val dlRes = backupClient.downloadFileById(
                                     token = botConfig.token,
                                     fileId = part.telegramFileId,
@@ -5139,6 +5195,15 @@ class BackupAndRestoreOrchestrator(
                     }.awaitAll()
                 }
             } catch (abort: AbortRestorePartException) {
+                runCatching {
+                    BackupForegroundService.postCompletionNotification(
+                        context = context,
+                        title = tr("Unduhan gagal", "Download failed"),
+                        content = tr("${item.displayName}: ${abort.userMessage}", "${item.displayName}: ${abort.userMessage}"),
+                        completedFilesCount = 0,
+                        failedFilesCount = 1
+                    )
+                }
                 dao.updateStatus(effectiveItemId, previousStatus, lastError = "Restore gagal: ${abort.userMessage}")
                 recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
                 return@withContext Result.failure(IllegalStateException(abort.userMessage))
@@ -5216,7 +5281,16 @@ class BackupAndRestoreOrchestrator(
                     lastError = null
                 )
             )
+            restoreSucceeded = true
             recordStatusTransition(effectiveItemId, TransferCanonicalStatus.COMPLETED.name)
+            runCatching {
+                BackupForegroundService.postCompletionNotification(
+                    context = context,
+                    title = tr("Unduhan selesai", "Download complete"),
+                    content = tr("${item.displayName} tersimpan di $savedPathLabel", "${item.displayName} saved to $savedPathLabel"),
+                    completedFilesCount = 1
+                )
+            }
             logger.log(
                 level = "SUCCESS",
                 category = "RESTORE",
@@ -5236,7 +5310,9 @@ class BackupAndRestoreOrchestrator(
         } finally {
             activeDownloadItemIds.remove(effectiveItemId)
             activeDownloadJobs.remove(effectiveItemId)
-            restoreTempDir.deleteRecursively()
+            // Sukses: staging dibersihkan. Batal/gagal: part terverifikasi
+            // dipertahankan agar percobaan berikutnya melanjutkan, bukan dari nol.
+            if (restoreSucceeded) restoreTempDir.deleteRecursively()
             clearActiveTransfer(effectiveItemId)
             if (!hasActiveTransfersOrDownloads()) {
                 runCatching {
