@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.2 (Build 264)
+
+- **Tombol ulang kembali seragam:** ukuran dan lingkaran latar tombol mode putaran kini sama persis dengan tombol acak dan tombol lain di baris kontrol, penanda angka 1 tetap ada.
+- **Sumber Putar:** chip baru di samping format file untuk memilih Lokal Saja, Cloud Saja, atau Keduanya; pilihan tersimpan dan warna mengikuti tema. Lagu yang tidak cocok sumber dilewati, bukan dihapus dari antrean.
+- **Auto-switch tetap mulus:** bila jaringan hilang, putaran otomatis pindah sementara ke lagu lokal dengan label "Lokal (sementara)" dan banner jaringan hilang; saat jaringan pulih, kembali ke pilihan awal. Bila pilihan awal memang Lokal Saja, tetap lokal terus.
+
+
 ### v2.0.0-beta.1 (Build 263)
 
 - **Previous tidak nyasar lagi:** menekan lagu lain secara manual kini menyimpan lagu yang ditinggalkan ke riwayat, jadi tombol Previous kembali ke lagu yang barusan diputar — termasuk bila lagu ditekan dari daftar lain. Menyalakan atau mematikan acak juga tidak lagi menghapus riwayat, dan label posisi mengikuti urutan siklus acak yang sebenarnya.
