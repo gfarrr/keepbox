@@ -348,6 +348,50 @@ class ForegroundServiceStage5Test {
         }
     }
 
+    @Test
+    fun testRestoreDownload_ownedByOrchestrator_dedupe_resumeVerifiedPart_recoveryRequeues() {
+        runBlocking {
+            val item = createAndEnqueueTestFile("restore_bg_test.pdf", sizeBytes = 24_576)
+            orchestrator.processPendingQueue(isManualTrigger = true)
+            val uploaded = db.backupDao().getItemById(item.id)!!
+            assertEquals(JobStatus.COMPLETED.name, uploaded.status)
+            val parts = db.backupDao().getPartsForItem(item.id)
+            assertEquals(1, parts.size)
+
+            // Resume: part terverifikasi sudah ada di staging filesDir ->
+            // tidak ada panggilan download sama sekali.
+            val payload = fakeBackupClient.uploadedFilePayloads[parts[0].telegramFileId]!!
+            val staging = File(context.filesDir, "restore_staging/${item.id}").apply { mkdirs() }
+            File(staging, "part_%03d.bin".format(parts[0].partIndex)).writeBytes(payload)
+            fakeBackupClient.downloadCallCount.set(0)
+
+            // Dedupe: dua start mengembalikan Deferred yang sama, dan
+            // membatalkan pengamat tidak membatalkan download.
+            val first = orchestrator.startRestoreDownload(uploaded)
+            val second = orchestrator.startRestoreDownload(uploaded)
+            assertTrue(first === second)
+            val observer = launch { runCatching { first.await() } }
+            observer.cancel()
+            val result = first.await()
+            assertTrue("Restore should succeed: ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals(0, fakeBackupClient.downloadCallCount.get())
+            assertFalse(staging.exists())
+
+            // Recovery: status DOWNLOADING + backup lengkap -> diantrekan ulang
+            // sampai RESTORED, bukan diam-diam kembali COMPLETED.
+            val restored = db.backupDao().getItemById(item.id)!!
+            db.backupDao().upsertItem(restored.copy(status = JobStatus.DOWNLOADING.name))
+            orchestrator.recoverInterruptedJobsIfNeeded(triggerSource = "TEST_RECOVERY_REQUEUE")
+            var finalStatus = ""
+            repeat(100) {
+                finalStatus = db.backupDao().getItemById(item.id)!!.status
+                if (finalStatus == JobStatus.RESTORED.name) return@repeat
+                delay(50)
+            }
+            assertEquals(JobStatus.RESTORED.name, finalStatus)
+        }
+    }
+
     // =========================================================================
     // Skenario 6, 7, 12:
     // - 6. Beberapa file dalam antrean diproses berurutan hingga habis
@@ -948,6 +992,7 @@ internal class Stage5FakeTelegramBackupClient : TelegramBackupClient() {
     private val currentConcurrent = AtomicInteger(0)
     val peakConcurrentUploads = AtomicInteger(0)
     val remainingFailuresToSimulate = AtomicInteger(0)
+    val downloadCallCount = AtomicInteger(0)
 
     @Volatile
     var simulatedUploadDelayMs: Long = 0L
@@ -1031,6 +1076,7 @@ internal class Stage5FakeTelegramBackupClient : TelegramBackupClient() {
         destinationFile: File,
         onProgressBytes: (Long) -> Unit
     ): TelegramApiResult<File> {
+        downloadCallCount.incrementAndGet()
         val payload = uploadedFilePayloads[fileId]
             ?: return TelegramApiResult.Error(404, 404, "Missing payload for $fileId", isRetryable = false)
         destinationFile.parentFile?.mkdirs()
