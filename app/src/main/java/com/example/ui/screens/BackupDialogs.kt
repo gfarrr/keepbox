@@ -2846,7 +2846,7 @@ fun InAppMusicPlayerView(
                         LaunchedEffect(draggingId) {
                             val id = draggingId ?: return@LaunchedEffect
                             val edgePx = with(playerViewDensity) { 72.dp.toPx() }
-                            val maxSpeedPx = with(playerViewDensity) { 6.dp.toPx() }
+                            val maxSpeedPx = with(playerViewDensity) { 12.dp.toPx() }
                             var missingFrames = 0
                             while (draggingId == id) {
                                 withFrameNanos { }
@@ -2991,8 +2991,8 @@ fun InAppMusicPlayerView(
                                             fadeInSpec = null,
                                             fadeOutSpec = null,
                                             placementSpec = if (isDragging) null else spring(
-                                                dampingRatio = 0.9f,
-                                                stiffness = 420f
+                                                dampingRatio = 1.0f,
+                                                stiffness = 700f
                                             )
                                         ),
                                     state = dismissState,
@@ -3049,7 +3049,7 @@ fun InAppMusicPlayerView(
                                             translationY = if (isDragging) dragOffsetY else 0f
                                         }
                                         .shadow(
-                                            elevation = if (isDragging) 10.dp else 0.dp,
+                                            elevation = if (isDragging) 6.dp else 0.dp,
                                             shape = RoundedCornerShape(14.dp)
                                         )
                                         .clip(RoundedCornerShape(14.dp))
@@ -3503,19 +3503,6 @@ fun InAppMusicPlayerView(
                                         showSourceSheet = true
                                     }
                                     .testTag("chip_music_source")
-                            )
-                        }
-                        if (sourceTemporaryLocal) {
-                            Spacer(Modifier.height(8.dp))
-                            LiquidStatusPill(
-                                text = tr(
-                                    "Jaringan hilang • Putar lokal dulu",
-                                    "Network lost • Playing local for now"
-                                ),
-                                color = animatedAccent,
-                                icon = Icons.Default.CloudDownload,
-                                compact = true,
-                                modifier = Modifier.heightIn(min = 30.dp).wrapContentHeight().testTag("banner_music_source_temporary")
                             )
                         }
                         if (showBuffering && !hasPlayerError) {
@@ -4651,12 +4638,14 @@ internal fun queueDragSwap(
     val hi = maxIndex.coerceIn(index, lastIndex)
     var idx = index
     var offset = offsetY
-    // Beta.7: maksimal SATU swap per panggilan (per frame/event).
-    // Sisa offset dibatasi, kelebihan dibuang — baris tidak
-    // pernah teleport banyak baris dalam satu frame dan posisi
-    // visual selalu dekat posisi jari.
-    if (offset > rowPx / 2 && idx < hi) { idx++; offset -= rowPx }
-    else if (offset < -rowPx / 2 && idx > lo) { idx--; offset += rowPx }
+    // Beta.8: swap proporsional jarak jari, maks 3 per panggilan.
+    // Satu swap/frame (beta.7) membuat seretan jauh terasa lelet:
+    // jari sudah jauh, baris tertinggal dan kelebihan offset
+    // dibuang. Target tetap diturunkan dari offset jari sendiri,
+    // jadi tidak teleport melebihi posisi jari; sisa dibatasi.
+    var swaps = 0
+    while (swaps < 3 && offset > rowPx / 2 && idx < hi) { idx++; offset -= rowPx; swaps++ }
+    while (swaps < 3 && offset < -rowPx / 2 && idx > lo) { idx--; offset += rowPx; swaps++ }
     offset = offset.coerceIn(-rowPx * 0.75f, rowPx * 0.75f)
     if (idx == 0) offset = maxOf(offset, -rowPx / 2)
     if (idx == lastIndex) offset = minOf(offset, rowPx / 2)
