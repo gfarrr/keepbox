@@ -47,9 +47,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -2789,9 +2788,20 @@ fun InAppMusicPlayerView(
                             val id = draggingId ?: return
                             val idx = displayOrder.indexOfFirst { it.id == id }
                             if (idx < 0) return
+                            // Beta.6: jangan swap keluar area terlihat.
+                            // Seret ke atas cepat membuat baris keluar
+                            // viewport, komposisinya dibuang, gestur
+                            // batal dan lagu hilang dari layar. Swap
+                            // dijepit ke rentang terlihat; auto-scroll
+                            // tepi membuka rentang, sisa offset lalu
+                            // diteruskan jadi swap berikutnya.
+                            val visible = queueListState.layoutInfo.visibleItemsInfo
+                            val minIdx = visible.minOfOrNull { it.index } ?: 0
+                            val maxIdx = visible.maxOfOrNull { it.index }
+                                ?: displayOrder.lastIndex
                             val (target, rest) = queueDragSwap(
                                 dragOffsetY, queueRowPx, idx,
-                                displayOrder.lastIndex
+                                displayOrder.lastIndex, minIdx, maxIdx
                             )
                             if (target != idx) {
                                 val moved = displayOrder.removeAt(idx)
@@ -2848,6 +2858,7 @@ fun InAppMusicPlayerView(
                                 .padding(8.dp)
                                 .testTag("music_queue_panel"),
                             contentPadding = PaddingValues(
+                                top = 8.dp,
                                 bottom = controlsHeightDp + 16.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2861,6 +2872,11 @@ fun InAppMusicPlayerView(
                                         .compositeOver(glass.glassSurfaceElevated.copy(alpha = 1f))
                                 } else glass.glassSurfaceElevated.copy(alpha = 1f)
                                 val dismissState = rememberSwipeToDismissBoxState(
+                                    // Beta.6: hapus hanya geser kiri yang
+                                    // disengaja jauh (>55% lebar), goyangan
+                                    // horizontal saat seret vertikal tidak
+                                    // pernah cukup untuk menghilangkan lagu.
+                                    positionalThreshold = { total -> total * 0.55f },
                                     confirmValueChange = { value ->
                                         if (value == SwipeToDismissBoxValue.EndToStart &&
                                             !isCurrent
@@ -2887,7 +2903,7 @@ fun InAppMusicPlayerView(
                                         ),
                                     state = dismissState,
                                     enableDismissFromStartToEnd = false,
-                                    enableDismissFromEndToStart = !isCurrent,
+                                    enableDismissFromEndToStart = !isCurrent && draggingId == null,
                                     backgroundContent = {
                                         if (swipeOffsetPx != 0f) Row(
                                             modifier = Modifier
@@ -2918,9 +2934,9 @@ fun InAppMusicPlayerView(
                                         .fillMaxWidth()
                                         .onSizeChanged { val h = it.height + with(playerViewDensity) { 4.dp.toPx() }; if (it.height > 0 && kotlin.math.abs(h - queueRowPx) > 1f) queueRowPx = h }
                                         .graphicsLayer {
-                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            translationY = if (isDragging) dragOffsetY.coerceIn(-queueRowPx * 0.75f, queueRowPx * 0.75f) else 0f
                                             alpha = when {
-                                                isDragging -> 0.95f
+                                                isDragging -> 1f
                                                 isPlayed -> 0.45f
                                                 else -> 1f
                                             }
@@ -3012,7 +3028,7 @@ fun InAppMusicPlayerView(
                                             .size(36.dp)
                                             .padding(6.dp)
                                             .pointerInput(qItem.id) {
-                                                detectDragGestures(
+                                                detectVerticalDragGestures(
                                                     onDragStart = {
                                                         draggingId = qItem.id
                                                         dragOffsetY = 0f
@@ -3031,9 +3047,9 @@ fun InAppMusicPlayerView(
                                                             displayOrder.map { it.id }
                                                         )
                                                     },
-                                                    onDrag = { change, dragAmount ->
+                                                    onVerticalDrag = { change, dragAmount ->
                                                         change.consume()
-                                                        dragOffsetY += dragAmount.y
+                                                        dragOffsetY += dragAmount
                                                         settleQueueSwaps()
                                                     }
                                                 )
@@ -4515,14 +4531,21 @@ internal fun queueDragSwap(
     offsetY: Float,
     rowPx: Float,
     index: Int,
-    lastIndex: Int
+    lastIndex: Int,
+    minIndex: Int = 0,
+    maxIndex: Int = lastIndex
 ): Pair<Int, Float> {
     if (rowPx <= 0f || index !in 0..lastIndex) return index to offsetY
+    val lo = minIndex.coerceIn(0, index)
+    val hi = maxIndex.coerceIn(index, lastIndex)
     var idx = index
     var offset = offsetY
-    while (offset > rowPx / 2 && idx < lastIndex) { idx++; offset -= rowPx }
-    while (offset < -rowPx / 2 && idx > 0) { idx--; offset += rowPx }
+    while (offset > rowPx / 2 && idx < hi) { idx++; offset -= rowPx }
+    while (offset < -rowPx / 2 && idx > lo) { idx--; offset += rowPx }
     // Di ujung daftar baris berhenti, tidak terbang keluar.
+    // Di batas area terlihat sisa offset DIPERTAHANKAN (visual
+    // dijepit di graphicsLayer) agar auto-scroll bisa
+    // meneruskannya jadi swap saat rentang terbuka.
     if (idx == 0) offset = maxOf(offset, -rowPx / 2)
     if (idx == lastIndex) offset = minOf(offset, rowPx / 2)
     return idx to offset
