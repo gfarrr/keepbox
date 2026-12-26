@@ -37,6 +37,7 @@ import com.example.ui.InAppMediaPreviewState
 import com.example.ui.MainBackupViewModel
 import com.example.ui.screens.BufferedSeekBarWithGrayShadow
 import com.example.ui.screens.InAppMusicPlayerView
+import com.example.ui.screens.queueDragSwap
 import com.example.ui.screens.LiquidMusicMiniPlayerBar
 import com.example.ui.theme.TelegramAutoBackupTheme
 import java.io.File
@@ -841,6 +842,19 @@ class BackgroundMusicPlayerTest {
         musicEngine.setShuffleEnabled(false)
     }
 
+
+    @Test
+    fun `queue drag swap math follows finger and clamps edges`() {
+        // Belum lewat setengah baris: tidak pindah.
+        assertEquals(2 to 30f, queueDragSwap(30f, 72f, 2, 9))
+        // Lewat setengah: pindah satu, sisa offset menjaga posisi jari.
+        assertEquals(3 to -22f, queueDragSwap(50f, 72f, 2, 9))
+        // Seretan panjang (auto-scroll): pindah banyak sekaligus.
+        assertEquals(6 to 12f, queueDragSwap(300f, 72f, 2, 9))
+        // Tepi atas/bawah: berhenti di ujung, tidak keluar daftar.
+        assertEquals(0 to -36f, queueDragSwap(-500f, 72f, 1, 9))
+        assertEquals(9 to 36f, queueDragSwap(500f, 72f, 8, 9))
+    }
 
     @Test
     fun `session persists and restores paused`() = runBlocking {
