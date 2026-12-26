@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.1 (Build 263)
+
+- **Previous tidak nyasar lagi:** menekan lagu lain secara manual kini menyimpan lagu yang ditinggalkan ke riwayat, jadi tombol Previous kembali ke lagu yang barusan diputar — termasuk bila lagu ditekan dari daftar lain. Menyalakan atau mematikan acak juga tidak lagi menghapus riwayat, dan label posisi mengikuti urutan siklus acak yang sebenarnya.
+- **Empat mode putaran:** tombol ulang di tempat yang sama kini bergilir Antrian (habis, berhenti), Ulangi Antrian, Ulangi Lagu, dan Satu Lagu (selesai, berhenti). Tahan tombol untuk memilih langsung dari daftar; ikon berubah per mode dengan penanda angka 1, warna mengikuti tema, dan mode tersimpan. Putaran acak yang diulang diacak ulang dengan lagu pembuka bukan yang baru selesai. Tombol acak tetap satu tugas: nyala atau mati.
+
 ### v1.9.6 (Build 262)
 
 - **Unduhan file backup jalan di latar belakang:** mengunduh file yang sudah ter-backup kini dimiliki engine Keepbox, bukan layar. Keluar aplikasi, menekan Back, atau menggeser dari Recents tidak lagi membatalkan unduhan; progres tetap tampil di notifikasi, dengan aksi Jeda/Batal, dan ada notifikasi saat unduhan selesai atau gagal.
