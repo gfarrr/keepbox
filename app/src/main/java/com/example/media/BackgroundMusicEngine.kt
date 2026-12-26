@@ -220,6 +220,12 @@ class BackgroundMusicEngine(
     private val sourcePrefs by lazy {
         appContext.getSharedPreferences("music_source_mode", Context.MODE_PRIVATE)
     }
+    private val sessionPrefs by lazy {
+        appContext.getSharedPreferences("music_session", Context.MODE_PRIVATE)
+    }
+    @Volatile private var pendingRestoreSeekMs: Long = 0L
+    @Volatile private var lastPersistedSessionKey: String = ""
+    @Volatile private var lastPersistedPositionMs: Long = -1L
     private val initialSourceMode: MusicSourceMode
         get() = runCatching {
             MusicSourceMode.valueOf(
@@ -242,6 +248,7 @@ class BackgroundMusicEngine(
         )
     )
     val musicState: StateFlow<BackgroundMusicState> = _musicState.asStateFlow()
+
 
     private val _previewStateFlow = MutableStateFlow<InAppMediaPreviewState?>(null)
     val previewStateFlow: StateFlow<InAppMediaPreviewState?> = _previewStateFlow.asStateFlow()
@@ -1266,6 +1273,11 @@ class BackgroundMusicEngine(
     fun togglePlayPause() {
         val snap = _musicState.value
         if (snap.activeItem == null) return
+        if (snap.previewState?.mediaUri == null && sharedExoPlayer?.currentMediaItem == null) {
+            val idx = snap.currentIndex.coerceIn(0, (snap.queue.size - 1).coerceAtLeast(0))
+            if (idx in snap.queue.indices) playTrackAtIndex(snap.queue, idx, autoPlay = true)
+            return
+        }
         if (snap.errorMessage != null) {
             val idx = snap.currentIndex.coerceIn(0, (snap.queue.size - 1).coerceAtLeast(0))
             if (idx in snap.queue.indices) {
@@ -1329,6 +1341,9 @@ class BackgroundMusicEngine(
     }
 
     fun stopPlayback() {
+        runCatching { sessionPrefs.edit().clear().apply() }
+        lastPersistedSessionKey = ""
+        pendingRestoreSeekMs = 0L
         val previousItemId = _musicState.value.activeItem?.id
         playGeneration.incrementAndGet()
         boundMediaGeneration = -1L
@@ -1886,7 +1901,86 @@ class BackgroundMusicEngine(
 
     private fun updateMusicStateAndNotify(transform: (BackgroundMusicState) -> BackgroundMusicState) {
         val updated = _musicState.updateAndGetCompat(transform)
+        persistSessionIfNeeded(updated)
         onMusicStateChangedListener?.invoke(updated)
+    }
+
+    private fun persistSessionIfNeeded(st: BackgroundMusicState) {
+        val active = st.activeItem ?: return
+        if (st.queue.isEmpty()) return
+        val key = listOf(active.id, st.currentIndex, st.shuffleEnabled,
+            st.repeatMode.name, st.sourceMode.name,
+            st.queue.joinToString(",") { it.id },
+            st.shuffleOrderIds.joinToString(",")).joinToString("|")
+        val posDelta = kotlin.math.abs(st.positionMs - lastPersistedPositionMs)
+        if (key == lastPersistedSessionKey && posDelta < 5_000L) return
+        lastPersistedSessionKey = key
+        lastPersistedPositionMs = st.positionMs
+        runCatching {
+            sessionPrefs.edit()
+                .putString("queue_ids", st.queue.joinToString("\n") { it.id })
+                .putString("shuffle_ids", st.shuffleOrderIds.joinToString("\n"))
+                .putString("active_id", active.id)
+                .putInt("current_index", st.currentIndex)
+                .putBoolean("shuffle", st.shuffleEnabled)
+                .putString("repeat_mode", st.repeatMode.name)
+                .putString("source_mode", st.sourceMode.name)
+                .putLong("position_ms", st.positionMs)
+                .putLong("duration_ms", st.durationMs)
+                .apply()
+        }
+    }
+
+    /** Pulihkan sesi antrean sebagai paused; tidak memuat audio. */
+    fun restoreSessionIfNeeded() {
+        if (_musicState.value.activeItem != null) return
+        engineScope.launch(Dispatchers.IO) {
+            runCatching {
+                val queueIds = sessionPrefs.getString("queue_ids", null)
+                    ?.split("\n")?.filter { it.isNotBlank() } ?: return@runCatching
+                if (queueIds.isEmpty() || _musicState.value.activeItem != null) return@runCatching
+                val dao = com.example.ServiceLocator.getInstance(appContext).dao
+                val byId = dao.getAllItemsSnapshot().associateBy { it.id }
+                val queue = queueIds.mapNotNull { byId[it] }
+                if (queue.isEmpty()) return@runCatching
+                val activeId = sessionPrefs.getString("active_id", null)
+                val idx = queue.indexOfFirst { it.id == activeId }
+                    .takeIf { it >= 0 }
+                    ?: sessionPrefs.getInt("current_index", 0).coerceIn(0, queue.lastIndex)
+                val shuffle = sessionPrefs.getBoolean("shuffle", false)
+                val order = if (shuffle) {
+                    val saved = sessionPrefs.getString("shuffle_ids", null)
+                        ?.split("\n")?.filter { it in queue.map { q -> q.id }.toSet() }
+                        ?: emptyList()
+                    val missing = queue.map { it.id }.filter { it !in saved }
+                    (saved + missing).also { ord ->
+                        synchronized(queueLock) {
+                            shuffleOrderIds.clear(); shuffleOrderIds.addAll(ord)
+                        }
+                    }
+                } else emptyList()
+                val repeat = runCatching { MusicRepeatMode.valueOf(
+                    sessionPrefs.getString("repeat_mode", MusicRepeatMode.QUEUE.name)!!) }
+                    .getOrDefault(MusicRepeatMode.QUEUE)
+                val source = runCatching { MusicSourceMode.valueOf(
+                    sessionPrefs.getString("source_mode", MusicSourceMode.BOTH.name)!!) }
+                    .getOrDefault(MusicSourceMode.BOTH)
+                pendingRestoreSeekMs = sessionPrefs.getLong("position_ms", 0L).coerceAtLeast(0L)
+                if (_musicState.value.activeItem != null) return@runCatching
+                updateMusicStateAndNotify { st ->
+                    val (hasPrev, hasNext) = computeNavFlags(queue, idx, shuffle)
+                    st.copy(activeItem = queue[idx], queue = queue, currentIndex = idx,
+                        shuffleEnabled = shuffle, shuffleOrderIds = order,
+                        repeatMode = repeat, sourceMode = source,
+                        autoAdvanceEnabled = repeat != MusicRepeatMode.SINGLE,
+                        isPlaying = false, isPreparing = false, isBuffering = false,
+                        hasPrevious = hasPrev, hasNext = hasNext,
+                        positionMs = pendingRestoreSeekMs,
+                        durationMs = sessionPrefs.getLong("duration_ms", 0L),
+                        errorMessage = null)
+                }
+            }
+        }
     }
 
     private inline fun MutableStateFlow<BackgroundMusicState>.updateAndGetCompat(
@@ -1939,6 +2033,10 @@ class BackgroundMusicEngine(
             val shouldPlay = currentGenDesiredPlayWhenReady && autoPlay
             player.playWhenReady = shouldPlay
             player.setMediaItem(mediaItem)
+            if (pendingRestoreSeekMs > 0L) {
+                player.seekTo(pendingRestoreSeekMs)
+                pendingRestoreSeekMs = 0L
+            }
             player.prepare()
             if (shouldPlay) {
                 ensurePlaybackServiceStarted()
