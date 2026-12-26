@@ -849,15 +849,19 @@ class BackgroundMusicPlayerTest {
         assertEquals(2 to 30f, queueDragSwap(30f, 72f, 2, 9))
         // Lewat setengah: pindah satu, sisa offset menjaga posisi jari.
         assertEquals(3 to -22f, queueDragSwap(50f, 72f, 2, 9))
-        // Seretan panjang (auto-scroll): pindah banyak sekaligus.
-        assertEquals(6 to 12f, queueDragSwap(300f, 72f, 2, 9))
+        // Beta.7: maksimal satu swap per panggilan, sisa offset
+        // dibatasi — tidak ada teleport banyak baris per frame.
+        assertEquals(3 to 54f, queueDragSwap(300f, 72f, 2, 9))
+        assertEquals(1 to -54f, queueDragSwap(-300f, 72f, 2, 9))
         // Tepi atas/bawah: berhenti di ujung, tidak keluar daftar.
         assertEquals(0 to -36f, queueDragSwap(-500f, 72f, 1, 9))
-        // Beta.6: swap dijepit rentang terlihat, sisa offset
-        // dipertahankan untuk diteruskan auto-scroll.
-        assertEquals(5 to -228f, queueDragSwap(-300f, 72f, 6, 20, minIndex = 5, maxIndex = 12))
-        assertEquals(12 to 228f, queueDragSwap(300f, 72f, 11, 20, minIndex = 5, maxIndex = 12))
+        // Swap dijepit rentang terlihat (penyangga satu baris di
+        // UI), sisa offset terbatas untuk auto-scroll berikutnya.
+        assertEquals(5 to -54f, queueDragSwap(-300f, 72f, 6, 20, minIndex = 5, maxIndex = 12))
+        assertEquals(12 to 54f, queueDragSwap(300f, 72f, 11, 20, minIndex = 5, maxIndex = 12))
         assertEquals(9 to 36f, queueDragSwap(500f, 72f, 8, 9))
+        // Di batas terlihat tidak swap keluar, offset tetap dekat jari.
+        assertEquals(5 to -54f, queueDragSwap(-300f, 72f, 5, 20, minIndex = 5, maxIndex = 12))
     }
 
     @Test
