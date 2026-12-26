@@ -849,10 +849,11 @@ class BackgroundMusicPlayerTest {
         assertEquals(2 to 30f, queueDragSwap(30f, 72f, 2, 9))
         // Lewat setengah: pindah satu, sisa offset menjaga posisi jari.
         assertEquals(3 to -22f, queueDragSwap(50f, 72f, 2, 9))
-        // Beta.7: maksimal satu swap per panggilan, sisa offset
-        // dibatasi — tidak ada teleport banyak baris per frame.
-        assertEquals(3 to 54f, queueDragSwap(300f, 72f, 2, 9))
-        assertEquals(1 to -54f, queueDragSwap(-300f, 72f, 2, 9))
+        // Beta.8: swap proporsional jarak jari maks 3 per
+        // panggilan — seretan jauh tidak lelet, tapi target tidak
+        // pernah melebihi posisi jari (tanpa teleport).
+        assertEquals(5 to 54f, queueDragSwap(300f, 72f, 2, 9))
+        assertEquals(0 to -36f, queueDragSwap(-300f, 72f, 2, 9))
         // Tepi atas/bawah: berhenti di ujung, tidak keluar daftar.
         assertEquals(0 to -36f, queueDragSwap(-500f, 72f, 1, 9))
         // Swap dijepit rentang terlihat (penyangga satu baris di
