@@ -112,6 +112,7 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -1355,6 +1356,11 @@ private fun InAppMediaPreviewHost(
         val controls by remember(viewModel) {
             viewModel.backgroundMusicState
                 .map { st ->
+                    // displayQueue O(n) dihitung SEKALI di Default
+                    // (flowOn di bawah), bukan di main tiap tick posisi:
+                    // inilah beban yang membuat tap lagu jauh di
+                    // Antrian 392 lagu terasa berat sampai ANR.
+                    val display = st.displayQueue
                     MusicPreviewControlsSnapshot(
                         hasPrevious = st.hasPrevious,
                         hasNext = st.hasNext,
@@ -1370,12 +1376,13 @@ private fun InAppMediaPreviewHost(
                         coverPalette = st.coverPalette,
                         // Antrian menampilkan urutan putar sebenarnya:
                         // shuffle = siklus acak mesin mulai lagu aktif.
-                        queue = st.displayQueue,
-                        currentIndex = st.displayQueue.indexOfFirst {
+                        queue = display,
+                        currentIndex = display.indexOfFirst {
                             it.id == st.activeItem?.id
                         }
                     )
                 }
+                .flowOn(Dispatchers.Default)
                 .distinctUntilChanged()
         }.collectAsStateWithLifecycle(initialValue = MusicPreviewControlsSnapshot())
         controls
@@ -1422,6 +1429,9 @@ private fun InAppMediaPreviewHost(
         musicQueue = musicUiControls?.queue ?: emptyList(),
         musicCurrentIndex = musicUiControls?.currentIndex ?: -1,
         onMusicQueueItem = { if (touchEnabled) viewModel.playMusicQueueItem(it) },
+        onMusicQueueRemove = { if (touchEnabled) viewModel.removeMusicQueueItem(it) else null },
+        onMusicQueueRestore = { if (touchEnabled) viewModel.restoreMusicQueueItem(it) },
+        onMusicQueueReorder = { if (touchEnabled) viewModel.reorderMusicQueue(it) },
         // Selama animasi keluar semua aksi mati, bukan cuma kontrol
         // pemutar: tap nyasar tidak boleh mengunduh/menghapus/membuka
         // rincian dari overlay yang sedang menutup.
