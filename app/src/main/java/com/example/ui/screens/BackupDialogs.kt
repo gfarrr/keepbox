@@ -2774,7 +2774,7 @@ fun InAppMusicPlayerView(
                                 undoRemoved = null
                             }
                         }
-                        val queueRowPx = with(playerViewDensity) { 68.dp.toPx() }
+                        var queueRowPx by remember { mutableFloatStateOf(with(playerViewDensity) { 72.dp.toPx() }) }
                         LazyColumn(
                             state = queueListState,
                             modifier = Modifier
@@ -2797,8 +2797,8 @@ fun InAppMusicPlayerView(
                                 val isDragging = draggingId == qItem.id
                                 val rowBg by animateColorAsState(
                                     targetValue = if (isCurrent) {
-                                        animatedAccent.copy(alpha = 0.18f)
-                                    } else Color.Transparent,
+                                        animatedAccent.copy(alpha = 0.18f).compositeOver(glass.glassSurfaceElevated.copy(alpha = 1f))
+                                    } else glass.glassSurfaceElevated.copy(alpha = 1f),
                                     animationSpec = tween(durationMillis = 300),
                                     label = "queue_row_bg"
                                 )
@@ -2813,12 +2813,15 @@ fun InAppMusicPlayerView(
                                         } else false
                                     }
                                 )
+                                val swipeOffsetPx = runCatching {
+                                    dismissState.requireOffset()
+                                }.getOrDefault(0f)
                                 SwipeToDismissBox(
                                     state = dismissState,
                                     enableDismissFromStartToEnd = false,
                                     enableDismissFromEndToStart = !isCurrent,
                                     backgroundContent = {
-                                        Row(
+                                        if (swipeOffsetPx != 0f) Row(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(RoundedCornerShape(14.dp))
@@ -2845,6 +2848,7 @@ fun InAppMusicPlayerView(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .onSizeChanged { if (it.height > 0) queueRowPx = it.height + with(playerViewDensity) { 4.dp.toPx() } }
                                         .graphicsLayer {
                                             translationY = if (isDragging) dragOffsetY else 0f
                                             alpha = when {
@@ -2856,7 +2860,7 @@ fun InAppMusicPlayerView(
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(
                                             if (isDragging) {
-                                                animatedAccent.copy(alpha = 0.22f)
+                                                animatedAccent.copy(alpha = 0.22f).compositeOver(glass.glassSurfaceElevated.copy(alpha = 1f))
                                             } else rowBg
                                         )
                                         .clickable { onQueueItem(qItem) }
@@ -3328,7 +3332,7 @@ fun InAppMusicPlayerView(
                                 color = animatedAccent,
                                 icon = Icons.Default.CloudDownload,
                                 compact = true,
-                                modifier = Modifier.testTag("banner_music_source_temporary")
+                                modifier = Modifier.heightIn(min = 30.dp).wrapContentHeight().testTag("banner_music_source_temporary")
                             )
                         }
                         if (showBuffering && !hasPlayerError) {
