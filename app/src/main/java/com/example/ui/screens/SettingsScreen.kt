@@ -3301,6 +3301,7 @@ private fun colorPresetDisplayName(preset: LiquidColorPreset): String = when (pr
     LiquidColorPreset.SUNSET_AMBER -> com.example.ui.tr("Senja", "Sunset")
     LiquidColorPreset.FOREST_TEAL -> com.example.ui.tr("Rimba", "Forest")
     LiquidColorPreset.OCEAN_BLUE -> com.example.ui.tr("Samudra", "Ocean")
+    LiquidColorPreset.ABU -> com.example.ui.tr("Abu", "Gray")
 }
 
 private fun colorPresetPairLabel(preset: LiquidColorPreset): String = when (preset) {
@@ -3311,6 +3312,7 @@ private fun colorPresetPairLabel(preset: LiquidColorPreset): String = when (pres
     LiquidColorPreset.SUNSET_AMBER -> com.example.ui.tr("Koral • Berry", "Coral • Berry")
     LiquidColorPreset.FOREST_TEAL -> com.example.ui.tr("Toska • Mint", "Teal • Mint")
     LiquidColorPreset.OCEAN_BLUE -> com.example.ui.tr("Biru • Indigo", "Blue • Indigo")
+    LiquidColorPreset.ABU -> com.example.ui.tr("Abu • Perak", "Gray • Silver")
 }
 
 /** Grup menu: label kecil di atas satu kartu membulat berisi baris-baris. */
