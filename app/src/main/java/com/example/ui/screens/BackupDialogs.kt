@@ -47,6 +47,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -97,6 +98,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
@@ -119,6 +121,10 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -137,6 +143,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -323,6 +330,9 @@ fun InAppMediaPreviewDialog(
     musicQueue: List<BackupItemEntity> = emptyList(),
     musicCurrentIndex: Int = -1,
     onMusicQueueItem: (BackupItemEntity) -> Unit = {},
+    onMusicQueueRemove: (BackupItemEntity) -> com.example.media.RemovedQueueItem? = { null },
+    onMusicQueueRestore: (com.example.media.RemovedQueueItem) -> Unit = {},
+    onMusicQueueReorder: (List<String>) -> Unit = {},
     onDownloadToDevice: (BackupItemEntity) -> Unit,
     onBackupItemNow: (BackupItemEntity) -> Unit = {},
     onOpenWithExternalApp: (BackupItemEntity) -> Unit,
@@ -885,6 +895,9 @@ fun InAppMediaPreviewDialog(
                                 queue = musicQueue,
                                 currentIndex = musicCurrentIndex,
                                 onQueueItem = onMusicQueueItem,
+                                onQueueRemove = onMusicQueueRemove,
+                                onQueueRestore = onMusicQueueRestore,
+                                onQueueReorder = onMusicQueueReorder,
                                 onSeekRequestToFraction = onSeekRequestToFraction,
                                 coverSharedModifier = coverSharedModifier,
                                 isPreparing = musicIsPreparing,
@@ -1823,7 +1836,7 @@ fun InAppVideoPlayerWithControls(
     }
 }
 
-@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun InAppMusicPlayerView(
     state: InAppMediaPreviewState,
@@ -1851,6 +1864,9 @@ fun InAppMusicPlayerView(
     queue: List<BackupItemEntity> = emptyList(),
     currentIndex: Int = -1,
     onQueueItem: (BackupItemEntity) -> Unit = {},
+    onQueueRemove: (BackupItemEntity) -> com.example.media.RemovedQueueItem? = { null },
+    onQueueRestore: (com.example.media.RemovedQueueItem) -> Unit = {},
+    onQueueReorder: (List<String>) -> Unit = {},
     onSeekRequestToFraction: (Float) -> Unit = {},
     coverSharedModifier: Modifier = Modifier,
     isPreparing: Boolean = false,
@@ -2512,7 +2528,7 @@ fun InAppMusicPlayerView(
 
     val queueListState = rememberLazyListState()
     var queueWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(showQueue, currentIndex, itemId) {
+    LaunchedEffect(showQueue, itemId) {
         if (showQueue && currentIndex in queue.indices) {
             if (!queueWasOpen) {
                 // Buka Antrian: langsung di lagu yang diputar,
@@ -2740,6 +2756,25 @@ fun InAppMusicPlayerView(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
+                        // Urutan tampil lokal selama seret: commit ke
+                        // engine hanya saat pegangan dilepas, daftar
+                        // 392 lagu tidak recompose penuh tiap gerakan.
+                        val queueIdsKey = remember(queue) { queue.map { it.id } }
+                        val displayOrder = remember(queueIdsKey) {
+                            mutableStateListOf<BackupItemEntity>().apply { addAll(queue) }
+                        }
+                        var draggingId by remember { mutableStateOf<String?>(null) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                        var undoRemoved by remember {
+                            mutableStateOf<com.example.media.RemovedQueueItem?>(null)
+                        }
+                        LaunchedEffect(undoRemoved) {
+                            if (undoRemoved != null) {
+                                delay(5_000L)
+                                undoRemoved = null
+                            }
+                        }
+                        val queueRowPx = with(playerViewDensity) { 68.dp.toPx() }
                         LazyColumn(
                             state = queueListState,
                             modifier = Modifier
@@ -2751,16 +2786,15 @@ fun InAppMusicPlayerView(
                                 .border(1.dp, panelBorderColor, RoundedCornerShape(24.dp))
                                 .padding(8.dp)
                                 .testTag("music_queue_panel"),
-                            // Panel penuh sampai bawah; baris terakhir
-                            // bisa digeser naik melewati kontrol yang
-                            // melayang di atas panel.
                             contentPadding = PaddingValues(
                                 bottom = controlsHeightDp + 16.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            itemsIndexed(queue, key = { _, q -> q.id }) { index, qItem ->
-                                val isCurrent = index == currentIndex || qItem.id == itemId
+                            itemsIndexed(displayOrder, key = { _, q -> q.id }) { index, qItem ->
+                                val isCurrent = qItem.id == itemId
+                                val isPlayed = currentIndex >= 0 && index < currentIndex
+                                val isDragging = draggingId == qItem.id
                                 val rowBg by animateColorAsState(
                                     targetValue = if (isCurrent) {
                                         animatedAccent.copy(alpha = 0.18f)
@@ -2768,17 +2802,81 @@ fun InAppMusicPlayerView(
                                     animationSpec = tween(durationMillis = 300),
                                     label = "queue_row_bg"
                                 )
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.EndToStart &&
+                                            !isCurrent
+                                        ) {
+                                            val removed = onQueueRemove(qItem)
+                                            if (removed != null) undoRemoved = removed
+                                            removed != null
+                                        } else false
+                                    }
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = false,
+                                    enableDismissFromEndToStart = !isCurrent,
+                                    backgroundContent = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(glass.statusError.copy(alpha = 0.85f))
+                                                .padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.End
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = null,
+                                                tint = Color.White
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = tr("Hapus dari antrian", "Remove from queue"),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            alpha = when {
+                                                isDragging -> 0.95f
+                                                isPlayed -> 0.45f
+                                                else -> 1f
+                                            }
+                                        }
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(rowBg)
+                                        .background(
+                                            if (isDragging) {
+                                                animatedAccent.copy(alpha = 0.22f)
+                                            } else rowBg
+                                        )
                                         .clickable { onQueueItem(qItem) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .padding(horizontal = 8.dp, vertical = 10.dp)
                                         .testTag("music_queue_item_$index"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isCurrent) {
+                                            FontWeight.Bold
+                                        } else FontWeight.Normal,
+                                        color = if (isCurrent) {
+                                            animatedAccent
+                                        } else glass.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width(30.dp)
+                                    )
                                     QueueCoverThumb(
                                         item = qItem,
                                         isCurrent = isCurrent,
@@ -2801,7 +2899,10 @@ fun InAppMusicPlayerView(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = BackupAndRestoreOrchestrator.formatBytes(qItem.sizeBytes),
+                                            text = BackupAndRestoreOrchestrator.formatBytes(qItem.sizeBytes) +
+                                                if (isPlayed) {
+                                                    " • " + tr("Sudah diputar", "Played")
+                                                } else "",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = glass.textSecondary,
                                             maxLines = 1
@@ -2813,8 +2914,117 @@ fun InAppMusicPlayerView(
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = animatedAccent
                                         )
+                                    } else if (isPlayed) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = tr("Sudah diputar", "Played"),
+                                            tint = animatedAccent.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
+                                    Icon(
+                                        Icons.Default.DragHandle,
+                                        contentDescription = tr(
+                                            "Seret untuk memindah nomor antrian",
+                                            "Drag to reorder queue"
+                                        ),
+                                        tint = if (isDragging) {
+                                            animatedAccent
+                                        } else glass.textSecondary,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .padding(6.dp)
+                                            .pointerInput(qItem.id) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        draggingId = qItem.id
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragEnd = {
+                                                        draggingId = null
+                                                        dragOffsetY = 0f
+                                                        onQueueReorder(
+                                                            displayOrder.map { it.id }
+                                                        )
+                                                    },
+                                                    onDragCancel = {
+                                                        draggingId = null
+                                                        dragOffsetY = 0f
+                                                        onQueueReorder(
+                                                            displayOrder.map { it.id }
+                                                        )
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragOffsetY += dragAmount.y
+                                                        var idx = displayOrder
+                                                            .indexOfFirst { it.id == qItem.id }
+                                                        while (dragOffsetY > queueRowPx / 2 &&
+                                                            idx in 0 until displayOrder.lastIndex
+                                                        ) {
+                                                            val moved = displayOrder.removeAt(idx)
+                                                            displayOrder.add(idx + 1, moved)
+                                                            idx++
+                                                            dragOffsetY -= queueRowPx
+                                                        }
+                                                        while (dragOffsetY < -queueRowPx / 2 &&
+                                                            idx > 0
+                                                        ) {
+                                                            val moved = displayOrder.removeAt(idx)
+                                                            displayOrder.add(idx - 1, moved)
+                                                            idx--
+                                                            dragOffsetY += queueRowPx
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .testTag("queue_drag_handle_$index")
+                                    )
                                 }
+                                }
+                            }
+                        }
+                        undoRemoved?.let { removed ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(glass.glassSurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        animatedAccent.copy(alpha = 0.4f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = glass.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tr("Dihapus dari antrian", "Removed from queue"),
+                                    color = glass.textPrimary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = tr("Urungkan", "Undo"),
+                                    color = animatedAccent,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable {
+                                            onQueueRestore(removed)
+                                            undoRemoved = null
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("btn_queue_undo_remove")
+                                )
                             }
                         }
                     }
@@ -3521,11 +3731,11 @@ fun InAppMusicPlayerView(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(CircleShape)
                         .background(
                             if (repeatMode != MusicRepeatMode.QUEUE) {
                                 animatedAccent.copy(alpha = 0.22f)
-                            } else circleBg
+                            } else circleBg,
+                            CircleShape
                         )
                         .combinedClickable(
                             enabled = onToggleAutoAdvance != null,
@@ -3554,7 +3764,8 @@ fun InAppMusicPlayerView(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .size(14.dp)
+                                    .offset(x = (-2).dp, y = 2.dp)
+                                    .size(15.dp)
                                     .clip(CircleShape)
                                     .background(animatedAccent),
                                 contentAlignment = Alignment.Center
@@ -3682,10 +3893,10 @@ fun InAppMusicPlayerView(
                         Spacer(Modifier.height(12.dp))
                         val sourceOptions = listOf(
                             MusicSourceMode.LOCAL to tr(
-                                "Lokal Saja — cuma file di HP", "Local Only — files on this device"
+                                "Lokal Saja — file di HP (termasuk Lokal+Cloud)", "Local Only — on-device files"
                             ),
                             MusicSourceMode.CLOUD to tr(
-                                "Cloud Saja — cuma file di Telegram", "Cloud Only — files in Telegram"
+                                "Cloud Saja — cuma status Cloud, tanpa file lokal", "Cloud Only — cloud-status only"
                             ),
                             MusicSourceMode.BOTH to tr(
                                 "Keduanya — lokal + cloud", "Both — local + cloud"
