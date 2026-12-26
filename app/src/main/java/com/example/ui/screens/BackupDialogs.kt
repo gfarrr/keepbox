@@ -48,6 +48,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -208,6 +209,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -2777,8 +2779,65 @@ fun InAppMusicPlayerView(
                             }
                         }
                         var queueRowPx by remember { mutableFloatStateOf(with(playerViewDensity) { 72.dp.toPx() }) }
+                        // Satu pemilik seretan (beta.5): swap lokal
+                        // dipakai gestur jari DAN auto-scroll tepi,
+                        // agar urutan/offset tidak pernah punya dua
+                        // penulis. Offset hanya dibaca di
+                        // graphicsLayer baris yang diseret (deferred),
+                        // jadi gerakan jari tidak recompose daftar.
+                        fun settleQueueSwaps() {
+                            val id = draggingId ?: return
+                            val idx = displayOrder.indexOfFirst { it.id == id }
+                            if (idx < 0) return
+                            val (target, rest) = queueDragSwap(
+                                dragOffsetY, queueRowPx, idx,
+                                displayOrder.lastIndex
+                            )
+                            if (target != idx) {
+                                val moved = displayOrder.removeAt(idx)
+                                displayOrder.add(target, moved)
+                            }
+                            dragOffsetY = rest
+                        }
+                        // Auto-scroll tepi: jari diam di dekat tepi
+                        // atas/bawah tetap menggulir daftar dan
+                        // baris terus mengikuti jari (offset
+                        // dikompensasi sebesar scroll yang terjadi).
+                        LaunchedEffect(draggingId) {
+                            val id = draggingId ?: return@LaunchedEffect
+                            val edgePx = with(playerViewDensity) { 72.dp.toPx() }
+                            val maxSpeedPx = with(playerViewDensity) { 14.dp.toPx() }
+                            while (draggingId == id) {
+                                withFrameNanos { }
+                                val info = queueListState.layoutInfo
+                                val viewport = info.viewportEndOffset -
+                                    info.viewportStartOffset
+                                if (viewport <= 0) continue
+                                val itemInfo = info.visibleItemsInfo
+                                    .firstOrNull { it.key == id } ?: continue
+                                val centerY = itemInfo.offset + dragOffsetY +
+                                    itemInfo.size / 2f
+                                val speed = when {
+                                    centerY < edgePx ->
+                                        -maxSpeedPx * (1f - centerY / edgePx)
+                                            .coerceIn(0f, 1f)
+                                    centerY > viewport - edgePx ->
+                                        maxSpeedPx * (1f - (viewport - centerY) / edgePx)
+                                            .coerceIn(0f, 1f)
+                                    else -> 0f
+                                }
+                                if (speed != 0f) {
+                                    val scrolled = queueListState.scrollBy(speed)
+                                    if (scrolled != 0f) {
+                                        dragOffsetY += scrolled
+                                        settleQueueSwaps()
+                                    }
+                                }
+                            }
+                        }
                         LazyColumn(
                             state = queueListState,
+                            userScrollEnabled = draggingId == null,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -2797,13 +2856,10 @@ fun InAppMusicPlayerView(
                                 val isCurrent = qItem.id == itemId
                                 val isPlayed = currentIndex >= 0 && index < currentIndex
                                 val isDragging = draggingId == qItem.id
-                                val rowBg by animateColorAsState(
-                                    targetValue = if (isCurrent) {
-                                        animatedAccent.copy(alpha = 0.18f).compositeOver(glass.glassSurfaceElevated.copy(alpha = 1f))
-                                    } else glass.glassSurfaceElevated.copy(alpha = 1f),
-                                    animationSpec = tween(durationMillis = 300),
-                                    label = "queue_row_bg"
-                                )
+                                val rowBg = if (isCurrent) {
+                                    animatedAccent.copy(alpha = 0.18f)
+                                        .compositeOver(glass.glassSurfaceElevated.copy(alpha = 1f))
+                                } else glass.glassSurfaceElevated.copy(alpha = 1f)
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
                                         if (value == SwipeToDismissBoxValue.EndToStart &&
@@ -2819,6 +2875,16 @@ fun InAppMusicPlayerView(
                                     dismissState.requireOffset()
                                 }.getOrDefault(0f)
                                 SwipeToDismissBox(
+                                    modifier = Modifier
+                                        .zIndex(if (isDragging) 1f else 0f)
+                                        .animateItem(
+                                            fadeInSpec = null,
+                                            fadeOutSpec = null,
+                                            placementSpec = if (isDragging) null else spring(
+                                                dampingRatio = 0.9f,
+                                                stiffness = 420f
+                                            )
+                                        ),
                                     state = dismissState,
                                     enableDismissFromStartToEnd = false,
                                     enableDismissFromEndToStart = !isCurrent,
@@ -2850,7 +2916,7 @@ fun InAppMusicPlayerView(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .onSizeChanged { if (it.height > 0) queueRowPx = it.height + with(playerViewDensity) { 4.dp.toPx() } }
+                                        .onSizeChanged { val h = it.height + with(playerViewDensity) { 4.dp.toPx() }; if (it.height > 0 && kotlin.math.abs(h - queueRowPx) > 1f) queueRowPx = h }
                                         .graphicsLayer {
                                             translationY = if (isDragging) dragOffsetY else 0f
                                             alpha = when {
@@ -2859,6 +2925,10 @@ fun InAppMusicPlayerView(
                                                 else -> 1f
                                             }
                                         }
+                                        .shadow(
+                                            elevation = if (isDragging) 10.dp else 0.dp,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(
                                             if (isDragging) {
@@ -2884,6 +2954,7 @@ fun InAppMusicPlayerView(
                                         modifier = Modifier.width(30.dp)
                                     )
                                     QueueCoverThumb(
+                                        decodeEnabled = draggingId == null,
                                         item = qItem,
                                         isCurrent = isCurrent,
                                         isPlaying = effectiveIsPlaying,
@@ -2963,24 +3034,7 @@ fun InAppMusicPlayerView(
                                                     onDrag = { change, dragAmount ->
                                                         change.consume()
                                                         dragOffsetY += dragAmount.y
-                                                        var idx = displayOrder
-                                                            .indexOfFirst { it.id == qItem.id }
-                                                        while (dragOffsetY > queueRowPx / 2 &&
-                                                            idx in 0 until displayOrder.lastIndex
-                                                        ) {
-                                                            val moved = displayOrder.removeAt(idx)
-                                                            displayOrder.add(idx + 1, moved)
-                                                            idx++
-                                                            dragOffsetY -= queueRowPx
-                                                        }
-                                                        while (dragOffsetY < -queueRowPx / 2 &&
-                                                            idx > 0
-                                                        ) {
-                                                            val moved = displayOrder.removeAt(idx)
-                                                            displayOrder.add(idx - 1, moved)
-                                                            idx--
-                                                            dragOffsetY += queueRowPx
-                                                        }
+                                                        settleQueueSwaps()
                                                     }
                                                 )
                                             }
@@ -4453,6 +4507,28 @@ fun LiquidMusicMiniPlayerBar(
 }
 
 /**
+ * Matematika swap seretan Antrian (beta.5): dari offset jari dan
+ * tinggi baris, tentukan indeks tujuan + sisa offset. Murni agar
+ * bisa dites; UI hanya menerapkan perpindahan daftarnya.
+ */
+internal fun queueDragSwap(
+    offsetY: Float,
+    rowPx: Float,
+    index: Int,
+    lastIndex: Int
+): Pair<Int, Float> {
+    if (rowPx <= 0f || index !in 0..lastIndex) return index to offsetY
+    var idx = index
+    var offset = offsetY
+    while (offset > rowPx / 2 && idx < lastIndex) { idx++; offset -= rowPx }
+    while (offset < -rowPx / 2 && idx > 0) { idx--; offset += rowPx }
+    // Di ujung daftar baris berhenti, tidak terbang keluar.
+    if (idx == 0) offset = maxOf(offset, -rowPx / 2)
+    if (idx == lastIndex) offset = minOf(offset, rowPx / 2)
+    return idx to offset
+}
+
+/**
  * Thumbnail sampul baris Antrian (beta.6): kotak tetap 44dp agar
  * baris tidak lompat saat sampul tiba. Sumber hanya cache memori
  * bersama + file sampul permanen (dekode kecil 128px di IO),
@@ -4461,6 +4537,7 @@ fun LiquidMusicMiniPlayerBar(
  */
 @Composable
 private fun QueueCoverThumb(
+    decodeEnabled: Boolean = true,
     item: BackupItemEntity,
     isCurrent: Boolean,
     isPlaying: Boolean,
@@ -4473,8 +4550,10 @@ private fun QueueCoverThumb(
     var thumbBitmap by remember(cacheKey) {
         mutableStateOf(CollectionCoverMemoryCache.get(cacheKey))
     }
-    LaunchedEffect(cacheKey) {
-        if (thumbBitmap == null) {
+    LaunchedEffect(cacheKey, decodeEnabled) {
+        // Saat seret antrian: jangan dekode cover baru,
+        // frame untuk jari dulu. Lanjut lagi setelah lepas.
+        if (decodeEnabled && thumbBitmap == null) {
             // Jeda singkat: baris yang hanya lewat saat fling
             // tidak membuka disk.
             delay(40L)
