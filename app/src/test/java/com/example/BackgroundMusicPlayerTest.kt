@@ -29,6 +29,7 @@ import com.example.media.BackgroundMusicEngine
 import com.example.media.BackgroundMusicState
 import com.example.media.CoverColorExtractor
 import com.example.media.MusicPlaybackService
+import com.example.media.MusicRepeatMode
 import com.example.network.NetworkPolicyManager
 import com.example.security.SecureTokenStore
 import com.example.ui.InAppMediaPreviewState
@@ -663,6 +664,74 @@ class BackgroundMusicPlayerTest {
         val expectedBack1 = visitedOrder[visitedOrder.size - 2]
         waitUntilReady(expectedBack1)
         assertEquals(expectedBack1, musicEngine.musicState.value.activeItem?.id)
+    }
+
+    @Test
+    fun `manual tap preserves previous history across queues and shuffle toggle`() = runBlocking {
+        val a = createDummyMp3Item("hist_a", "HistA.mp3", 2_000L)
+        val b = createDummyMp3Item("hist_b", "HistB.mp3", 2_000L)
+        val c = createDummyMp3Item("hist_c", "HistC.mp3", 2_000L)
+        listOf(a, b, c).forEach { db.backupDao().upsertItem(it) }
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.playTrack(a, listOf(a, b))
+        waitUntilReady("hist_a")
+        // Tap manual dari daftar lain: Previous harus kembali ke A.
+        musicEngine.playTrack(c, listOf(c))
+        waitUntilReady("hist_c")
+        assertTrue(musicEngine.musicState.value.hasPrevious)
+        musicEngine.setShuffleEnabled(true)
+        musicEngine.setShuffleEnabled(false)
+        assertTrue(musicEngine.skipToPrevious())
+        waitUntilReady("hist_a")
+        assertEquals("hist_a", musicEngine.musicState.value.activeItem?.id)
+    }
+
+    @Test
+    fun `repeat modes cycle persist and drive track end`() = runBlocking {
+        val a = createDummyMp3Item("rep_a", "RepA.mp3", 2_000L)
+        val b = createDummyMp3Item("rep_b", "RepB.mp3", 2_000L)
+        listOf(a, b).forEach { db.backupDao().upsertItem(it) }
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.cycleRepeatMode()
+        assertEquals(MusicRepeatMode.REPEAT_QUEUE, musicEngine.musicState.value.repeatMode)
+        musicEngine.playTrack(b, listOf(a, b))
+        waitUntilReady("rep_b")
+        assertTrue(musicEngine.musicState.value.hasNext)
+        musicEngine.onTrackPlaybackEnded()
+        waitUntilReady("rep_a")
+        assertEquals("rep_a", musicEngine.musicState.value.activeItem?.id)
+
+        musicEngine.setRepeatMode(MusicRepeatMode.REPEAT_ONE)
+        musicEngine.onTrackPlaybackEnded()
+        waitUntilReady("rep_a")
+        assertEquals("rep_a", musicEngine.musicState.value.activeItem?.id)
+
+        musicEngine.setRepeatMode(MusicRepeatMode.SINGLE)
+        assertFalse(musicEngine.musicState.value.autoAdvanceEnabled)
+        musicEngine.onTrackPlaybackEnded()
+        delay(60L)
+        assertEquals("rep_a", musicEngine.musicState.value.activeItem?.id)
+        assertFalse(musicEngine.musicState.value.isPlaying)
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+    }
+
+    @Test
+    fun `shuffle position label follows shuffle cycle`() = runBlocking {
+        val tracks = (1..4).map { idx ->
+            createDummyMp3Item("lbl_$idx", "Lbl_$idx.mp3", 2_000L).also {
+                db.backupDao().upsertItem(it)
+            }
+        }
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.playTrack(tracks.first(), tracks)
+        waitUntilReady("lbl_1")
+        musicEngine.setShuffleEnabled(true)
+        assertEquals("1 / 4", musicEngine.musicState.value.queuePositionLabel)
+        assertTrue(musicEngine.skipToNext())
+        val nextId = musicEngine.musicState.value.activeItem!!.id
+        waitUntilReady(nextId)
+        assertEquals("2 / 4", musicEngine.musicState.value.queuePositionLabel)
+        musicEngine.setShuffleEnabled(false)
     }
 
     @Test
