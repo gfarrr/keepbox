@@ -1,5 +1,12 @@
 ## Catatan Rilis
 
+### v2.0.0-beta.3 (Build 265)
+
+- **Definisi Sumber Putar dibetulkan:** Cloud Saja kini hanya lagu berstatus Cloud murni (tanpa file lokal); lagu Lokal+Cloud tidak lagi ikut mode Cloud. Lokal Saja mencakup file di HP termasuk status Lokal+Cloud, dan Keduanya tetap semua lagu. Label pilihan sumber diperjelas mengikuti definisi ini.
+- **Antrian bisa diutak-atik:** tiap baris kini bernomor urut, lagu yang sudah diputar redup dengan penanda centang, geser kiri mengeluarkan lagu dari antrean (lagu aktif dilindungi) lengkap dengan tombol Urungkan, dan pegangan seret di kanan memindah nomor antrian secara manual — termasuk saat acak menyala, urutan hasil seretan menjadi urutan putar sebenarnya.
+- **Tap lagu jauh di Antrian diringankan:** urutan tampil antrean besar kini dihitung di luar main thread dan hanya sekali per perubahan, normalisasi antrean yang sama dilewati, dan pembangunan siklus acak dibuat linear. Cover baris antrian tetap dari cache memori/file permanen dengan dekode kecil di IO. Ini menyasar lag/ANR saat memilih lagu jauh di antrean ratusan lagu mode acak.
+- **Penanda angka 1 tidak kepotong:** badge Ulangi Lagu digeser masuk dari tepi lingkaran tombol ulang sehingga terbaca utuh.
+
 ### v2.0.0-beta.2 (Build 264)
 
 - **Tombol ulang kembali seragam:** ukuran dan lingkaran latar tombol mode putaran kini sama persis dengan tombol acak dan tombol lain di baris kontrol, penanda angka 1 tetap ada.
