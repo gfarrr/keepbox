@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.6-beta.1 (Build 261)
+
+- **Unduhan file backup jalan di latar belakang:** mengunduh file yang sudah ter-backup kini dimiliki engine Keepbox, bukan layar. Keluar aplikasi, menekan Back, atau menggeser dari Recents tidak lagi membatalkan unduhan; progres tetap tampil di notifikasi dan ada notifikasi saat unduhan selesai atau gagal.
+- **Lanjut dari bagian terakhir:** bagian file yang sudah terunduh dan terverifikasi SHA-256 dipertahankan, jadi unduhan yang terputus (termasuk proses dihentikan sistem) dilanjutkan otomatis dari bagian yang belum ada, bukan mengulang dari nol. Folder sementara dibersihkan setelah unduhan berhasil.
+- **Log scan lebih jujur:** scan media yang dibatalkan karena digantikan scan lebih baru atau dihentikan sistem lalu dijadwalkan ulang kini dicatat satu kali sebagai peringatan, bukan dua kali sebagai error, dan tidak lagi menandai status penjadwalan sebagai gagal.
+
 ### v1.9.5 (Build 260)
 
 - **File Tersembunyi:** sembunyikan file apa pun dari menu titik tiga di Koleksi. File tersembunyi hilang dari semua tab Koleksi, pencarian, sampul dan hitungan folder, badge Koleksi, total Beranda, dan riwayat Aktivitas, sehingga lagu yang tidak disukai atau file lain tidak mengganggu Koleksi dan antrean musik. Pekerjaan transfer yang aktif, notifikasi transfer, dan log baru tetap tampil dengan nama generik, dan cache pratinjau file dibersihkan saat disembunyikan.
