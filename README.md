@@ -12,18 +12,18 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v1.9.5** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v1.9.6** ya). website-nya juga ada di https://gfarrr.github.io/keepbox-website/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
 
-## yang baru di v1.9.5
+## yang baru di v1.9.6
 
-- **file tersembunyi** — lagu yang nggak kamu suka, atau file apa pun yang bikin koleksi berantakan, bisa disembunyikan dari menu titik tiga di Koleksi. aksesnya cuma lewat Pengaturan → File Tersembunyi, tampilannya grid cover 3 kolom kayak Koleksi. tujuannya biar dengerin musik enak, bukan jadi brankas rahasia wkwk.
-- **PIN opsional** — brankasnya bisa dikunci PIN 4-6 digit kalau kamu mau. PIN nggak pernah disimpan teks biasa, cuma hash-nya di vault terenkripsi, dan nggak pernah ikut diekspor. salah PIN berkali-kali ada jeda tunggunya, dan keluar dari halaman/Pengaturan langsung ngunci lagi.
-- **lupa PIN?** — bot backup kamu sendiri yang kirim kode pemulihan sekali pakai ke chat tujuan terverifikasi. masukin kodenya di app, terus pilih bikin PIN baru atau matikan PIN sekalian. layar kodenya dibikin beda jelas dari layar PIN, dan pindah ke Telegram buat lihat kode nggak ngereset apa-apa.
-- jujur ya: ini sembunyi dari tampilan app, **bukan enkripsi**. file-nya tetap kelihatan di galeri hp dan chat telegram tujuan, dan auto-backup-nya tetap jalan seperti biasa. kalau chat tujuanmu grup, semua anggota grup bisa baca kode pemulihannya, jadi pakai chat privat ya.
+- **download jalan di latar belakang** — ngunduh file yang udah ke-backup sekarang nggak batal lagi pas kamu keluar app, tekan Back, atau geser dari Recents. progresnya tetap kelihatan di notifikasi, ada tombol Jeda/Batal, dan ada notifikasi pas selesai atau gagal.
+- **lanjut dari bagian terakhir** — kalau download keputus, termasuk proses app dihentikan sistem, bagian yang udah terunduh dan terverifikasi dipertahankan. pas engine bangun lagi, download lanjut dari bagian yang belum ada, bukan ngulang dari nol wkwk.
+- **log scan nggak nakut-nakutin lagi** — scan yang dibatalkan karena digantikan scan lebih baru sekarang dicatat sekali sebagai peringatan, bukan dua kali error. backup-nya dari kemarin juga aman, cuma label log-nya aja yang kemarin lebay.
+- file tersembunyi + PIN dari v1.9.5 tetap ada, nggak berubah.
 
 ## screenshot
 
