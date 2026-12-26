@@ -841,6 +841,39 @@ class BackgroundMusicPlayerTest {
         musicEngine.setShuffleEnabled(false)
     }
 
+
+    @Test
+    fun `session persists and restores paused`() = runBlocking {
+        val tracks = (1..3).map { idx ->
+            createDummyMp3Item("ses_$idx", "Ses_$idx.mp3", idx * 1_000L).also {
+                db.backupDao().upsertItem(it)
+            }
+        }
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        musicEngine.setRepeatMode(MusicRepeatMode.REPEAT_QUEUE)
+        musicEngine.setShuffleEnabled(false)
+        musicEngine.playTrack(tracks[1], tracks)
+        waitUntilReady("ses_2")
+        val prefs = context.getSharedPreferences("music_session", android.content.Context.MODE_PRIVATE)
+        assertEquals("ses_2", prefs.getString("active_id", null))
+        assertTrue((prefs.getString("queue_ids", "") ?: "").contains("ses_3"))
+        // Engine baru (proses dibunuh): sesi pulih paused tanpa memuat audio.
+        val engine2 = BackgroundMusicEngine(context, { orchestrator }, testScope,
+            isOnlineProvider = { onlineFlag.get() })
+        engine2.restoreSessionIfNeeded()
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (engine2.musicState.value.activeItem == null &&
+            System.currentTimeMillis() < deadline) delay(50L)
+        assertEquals("ses_2", engine2.musicState.value.activeItem?.id)
+        assertEquals(listOf("ses_1", "ses_2", "ses_3"),
+            engine2.musicState.value.queue.map { it.id })
+        assertEquals(1, engine2.musicState.value.currentIndex)
+        assertEquals(MusicRepeatMode.REPEAT_QUEUE, engine2.musicState.value.repeatMode)
+        assertEquals(MusicSourceMode.LOCAL, engine2.musicState.value.sourceMode)
+        assertFalse(engine2.musicState.value.isPlaying)
+        engine2.stopPlayback()
+    }
+
     @Test
     fun `shuffle position label follows shuffle cycle`() = runBlocking {
         val tracks = (1..4).map { idx ->
