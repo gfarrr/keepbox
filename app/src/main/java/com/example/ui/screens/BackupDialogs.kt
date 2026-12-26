@@ -1814,7 +1814,7 @@ fun InAppVideoPlayerWithControls(
     }
 }
 
-@OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
+@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun InAppMusicPlayerView(
     state: InAppMediaPreviewState,
