@@ -219,6 +219,7 @@ import com.example.media.BackgroundMusicState
 import com.example.media.CoverColorExtractor
 import com.example.media.CoverThemePalette
 import com.example.media.MusicRepeatMode
+import com.example.media.MusicSourceMode
 import com.example.media.createBackupExoPlayer
 import com.example.backup.BackupMediaMetadataHelper
 import com.example.backup.DeleteCollectionMode
@@ -303,6 +304,8 @@ fun InAppMediaPreviewDialog(
     musicQueuePositionLabel: String? = null,
     musicAutoAdvanceEnabled: Boolean = true,
     musicRepeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
+    musicSourceMode: MusicSourceMode = MusicSourceMode.BOTH,
+    musicSourceTemporaryLocal: Boolean = false,
     musicShuffleEnabled: Boolean = false,
     musicIsPlaying: Boolean? = null,
     musicIsPreparing: Boolean = false,
@@ -313,6 +316,8 @@ fun InAppMediaPreviewDialog(
     onMusicTogglePlayPause: (() -> Unit)? = null,
     onMusicToggleAutoAdvance: (() -> Unit)? = null,
     onMusicSetRepeatMode: ((MusicRepeatMode) -> Unit)? = null,
+    onMusicSetSourceMode: ((MusicSourceMode) -> Unit)? = null,
+    onMusicRefreshSourceOnline: (() -> Unit)? = null,
     onMusicToggleShuffle: (() -> Unit)? = null,
     onMusicStopPlayback: (() -> Unit)? = null,
     musicQueue: List<BackupItemEntity> = emptyList(),
@@ -864,6 +869,8 @@ fun InAppMediaPreviewDialog(
                                 queuePositionLabel = musicQueuePositionLabel,
                                 autoAdvanceEnabled = musicAutoAdvanceEnabled,
                                 repeatMode = musicRepeatMode,
+                                sourceMode = musicSourceMode,
+                                sourceTemporaryLocal = musicSourceTemporaryLocal,
                                 shuffleEnabled = musicShuffleEnabled,
                                 coverPalette = musicCoverPalette,
                                 onPreviousTrack = onMusicPreviousTrack,
@@ -871,6 +878,8 @@ fun InAppMediaPreviewDialog(
                                 onTogglePlayPause = onMusicTogglePlayPause,
                                 onToggleAutoAdvance = onMusicToggleAutoAdvance,
                                 onSetRepeatMode = onMusicSetRepeatMode,
+                                onSetSourceMode = onMusicSetSourceMode,
+                                onRefreshSourceOnline = onMusicRefreshSourceOnline,
                                 onToggleShuffle = onMusicToggleShuffle,
                                 onStopPlayback = onMusicStopPlayback,
                                 queue = musicQueue,
@@ -1826,6 +1835,8 @@ fun InAppMusicPlayerView(
     queuePositionLabel: String? = null,
     autoAdvanceEnabled: Boolean = true,
     repeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
+    sourceMode: MusicSourceMode = MusicSourceMode.BOTH,
+    sourceTemporaryLocal: Boolean = false,
     shuffleEnabled: Boolean = false,
     coverPalette: CoverThemePalette? = null,
     onPreviousTrack: (() -> Unit)? = null,
@@ -1833,6 +1844,8 @@ fun InAppMusicPlayerView(
     onTogglePlayPause: (() -> Unit)? = null,
     onToggleAutoAdvance: (() -> Unit)? = null,
     onSetRepeatMode: ((MusicRepeatMode) -> Unit)? = null,
+    onSetSourceMode: ((MusicSourceMode) -> Unit)? = null,
+    onRefreshSourceOnline: (() -> Unit)? = null,
     onToggleShuffle: (() -> Unit)? = null,
     onStopPlayback: (() -> Unit)? = null,
     queue: List<BackupItemEntity> = emptyList(),
@@ -2281,6 +2294,8 @@ fun InAppMusicPlayerView(
 
     var showQueue by remember { mutableStateOf(false) }
     var showRepeatSheet by remember { mutableStateOf(false) }
+    var showSourceSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { onRefreshSourceOnline?.invoke() }
     val lyricsMode = showLyricsLayout && !showQueue
     // Gate mount panel lirik (audit): placeholder seukuran dulu,
     // panel mount setelah progres >0.85 lalu di-latch sampai mode
@@ -3056,12 +3071,47 @@ fun InAppMusicPlayerView(
                                 .testTag("text_music_artist_album")
                         )
                         Spacer(Modifier.height(10.dp))
-                        LiquidStatusPill(
-                            text = "${descriptor.badgeText} • ${BackupAndRestoreOrchestrator.formatBytes(state.item.sizeBytes)}",
-                            color = animatedAccent,
-                            icon = Icons.Default.AudioFile,
-                            compact = true
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LiquidStatusPill(
+                                text = "${descriptor.badgeText} • ${BackupAndRestoreOrchestrator.formatBytes(state.item.sizeBytes)}",
+                                color = animatedAccent,
+                                icon = Icons.Default.AudioFile,
+                                compact = true
+                            )
+                            LiquidStatusPill(
+                                text = tr("Sumber: ", "Source: ") + when {
+                                    sourceTemporaryLocal -> tr("Lokal (sementara)", "Local (temporary)")
+                                    sourceMode == MusicSourceMode.LOCAL -> tr("Lokal", "Local")
+                                    sourceMode == MusicSourceMode.CLOUD -> "Cloud"
+                                    else -> tr("Keduanya", "Both")
+                                },
+                                color = animatedAccent,
+                                icon = Icons.Default.CloudDone,
+                                compact = true,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = onSetSourceMode != null) {
+                                        showSourceSheet = true
+                                    }
+                                    .testTag("chip_music_source")
+                            )
+                        }
+                        if (sourceTemporaryLocal) {
+                            Spacer(Modifier.height(8.dp))
+                            LiquidStatusPill(
+                                text = tr(
+                                    "Jaringan hilang • Putar lokal dulu",
+                                    "Network lost • Playing local for now"
+                                ),
+                                color = animatedAccent,
+                                icon = Icons.Default.CloudDownload,
+                                compact = true,
+                                modifier = Modifier.testTag("banner_music_source_temporary")
+                            )
+                        }
                         if (showBuffering && !hasPlayerError) {
                             Spacer(Modifier.height(8.dp))
                             MusicBufferingLine(
@@ -3461,7 +3511,7 @@ fun InAppMusicPlayerView(
                 // 4 mode, tahan buka pilihan lengkap. Warna ikut tema.
                 Box(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(
                             if (repeatMode != MusicRepeatMode.QUEUE) {
@@ -3577,6 +3627,89 @@ fun InAppMusicPlayerView(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = label,
+                                    color = glass.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = animatedAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (showSourceSheet) {
+                Dialog(onDismissRequest = { showSourceSheet = false }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(glass.glassSurfaceElevated)
+                            .border(1.dp, animatedAccent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = tr("Sumber Putar", "Playback Source"),
+                            color = glass.textPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = tr(
+                                "Jaringan hilang? Otomatis pindah ke lokal. Jaringan balik? Kembali ke pilihanmu.",
+                                "Network lost? Switches to local automatically, then back to your choice."
+                            ),
+                            color = glass.textSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        val sourceOptions = listOf(
+                            MusicSourceMode.LOCAL to tr(
+                                "Lokal Saja — cuma file di HP", "Local Only — files on this device"
+                            ),
+                            MusicSourceMode.CLOUD to tr(
+                                "Cloud Saja — cuma file di Telegram", "Cloud Only — files in Telegram"
+                            ),
+                            MusicSourceMode.BOTH to tr(
+                                "Keduanya — lokal + cloud", "Both — local + cloud"
+                            )
+                        )
+                        sourceOptions.forEach { (mode, label) ->
+                            val selected = mode == sourceMode
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (selected) animatedAccent.copy(alpha = 0.18f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        onSetSourceMode?.invoke(mode)
+                                        showSourceSheet = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    .testTag("source_mode_" + mode.name),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    when (mode) {
+                                        MusicSourceMode.LOCAL -> Icons.Default.AudioFile
+                                        MusicSourceMode.CLOUD -> Icons.Default.CloudDone
+                                        MusicSourceMode.BOTH -> Icons.Default.CloudDownload
+                                    },
+                                    contentDescription = null,
+                                    tint = if (selected) animatedAccent else glass.textSecondary,
+                                    modifier = Modifier.size(24.dp)
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     text = label,
