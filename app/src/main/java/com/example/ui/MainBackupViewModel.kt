@@ -3043,6 +3043,25 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun removeMusicQueueItem(
+        item: com.example.data.db.BackupItemEntity
+    ): com.example.media.RemovedQueueItem? =
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.removeQueueItem(item.id)
+        } else null
+
+    fun restoreMusicQueueItem(removed: com.example.media.RemovedQueueItem) {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.restoreQueueItem(removed)
+        }
+    }
+
+    fun reorderMusicQueue(displayIds: List<String>) {
+        if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.reorderQueueByIds(displayIds)
+        }
+    }
+
     fun toggleMusicShuffle() {
         if (locator.isMusicEngineInitialized) {
             locator.musicEngine.toggleShuffle()
