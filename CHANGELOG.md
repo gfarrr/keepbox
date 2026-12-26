@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v1.9.6 (Build 262)
+
+- **Unduhan file backup jalan di latar belakang:** mengunduh file yang sudah ter-backup kini dimiliki engine Keepbox, bukan layar. Keluar aplikasi, menekan Back, atau menggeser dari Recents tidak lagi membatalkan unduhan; progres tetap tampil di notifikasi, dengan aksi Jeda/Batal, dan ada notifikasi saat unduhan selesai atau gagal.
+- **Lanjut dari bagian terakhir:** bagian file yang sudah terunduh dan terverifikasi SHA-256 dipertahankan di penyimpanan aplikasi, jadi unduhan yang terputus — termasuk proses dihentikan sistem — dilanjutkan otomatis dari bagian yang belum ada saat engine bangun, bukan mengulang dari nol. Bagian yang rusak diunduh ulang, dan folder sementara dibersihkan setelah unduhan berhasil.
+- **Log scan lebih jujur:** scan media yang dibatalkan karena digantikan scan lebih baru atau dihentikan sistem lalu dijadwalkan ulang kini dicatat satu kali sebagai peringatan, bukan dua kali sebagai error, dan tidak lagi menandai status penjadwalan sebagai gagal.
+
 ### v1.9.6-beta.1 (Build 261)
 
 - **Unduhan file backup jalan di latar belakang:** mengunduh file yang sudah ter-backup kini dimiliki engine Keepbox, bukan layar. Keluar aplikasi, menekan Back, atau menggeser dari Recents tidak lagi membatalkan unduhan; progres tetap tampil di notifikasi dan ada notifikasi saat unduhan selesai atau gagal.
