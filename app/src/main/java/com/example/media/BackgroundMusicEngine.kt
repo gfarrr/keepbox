@@ -45,6 +45,15 @@ enum class MusicRepeatMode {
     fun next(): MusicRepeatMode = entries[(ordinal + 1) % entries.size]
 }
 
+/** Pilihan Sumber Putar pengguna. Efektifnya bisa sementara lokal saat offline. */
+enum class MusicSourceMode { LOCAL, CLOUD, BOTH }
+
+internal fun effectiveMusicSourceMode(choice: MusicSourceMode, isOnline: Boolean): MusicSourceMode =
+    if (!isOnline) MusicSourceMode.LOCAL else choice
+
+internal fun isCloudBackedMusicItem(item: BackupItemEntity): Boolean =
+    item.totalParts > 0 && item.uploadedParts >= item.totalParts
+
 data class BackgroundMusicState(
     val activeItem: BackupItemEntity? = null,
     val previewState: InAppMediaPreviewState? = null,
@@ -52,6 +61,8 @@ data class BackgroundMusicState(
     val currentIndex: Int = -1,
     val autoAdvanceEnabled: Boolean = true,
     val repeatMode: MusicRepeatMode = MusicRepeatMode.QUEUE,
+    val sourceMode: MusicSourceMode = MusicSourceMode.BOTH,
+    val isOnline: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val shuffleOrderIds: List<String> = emptyList(),
     val isPlaying: Boolean = false,
@@ -66,6 +77,11 @@ data class BackgroundMusicState(
     val errorMessage: String? = null
 ) {
     val hasActiveSession: Boolean get() = activeItem != null
+    val effectiveSourceMode: MusicSourceMode
+        get() = effectiveMusicSourceMode(sourceMode, isOnline)
+    /** Pilihan awal bukan lokal, tetapi jaringan hilang: lokal hanya sementara. */
+    val sourceTemporaryLocal: Boolean
+        get() = !isOnline && sourceMode != MusicSourceMode.LOCAL
     val queuePositionLabel: String?
         get() = if (queue.isNotEmpty() && currentIndex in queue.indices) {
             val pos = if (shuffleEnabled && shuffleOrderIds.isNotEmpty()) {
@@ -186,6 +202,16 @@ class BackgroundMusicEngine(
     private val repeatPrefs by lazy {
         appContext.getSharedPreferences("music_repeat_mode", Context.MODE_PRIVATE)
     }
+    private val sourcePrefs by lazy {
+        appContext.getSharedPreferences("music_source_mode", Context.MODE_PRIVATE)
+    }
+    private val initialSourceMode: MusicSourceMode
+        get() = runCatching {
+            MusicSourceMode.valueOf(
+                sourcePrefs.getString("mode", MusicSourceMode.BOTH.name)
+                    ?: MusicSourceMode.BOTH.name
+            )
+        }.getOrDefault(MusicSourceMode.BOTH)
     private val initialRepeatMode: MusicRepeatMode
         get() = runCatching {
             MusicRepeatMode.valueOf(
@@ -196,6 +222,7 @@ class BackgroundMusicEngine(
     private val _musicState = MutableStateFlow(
         BackgroundMusicState(
             repeatMode = initialRepeatMode,
+            sourceMode = initialSourceMode,
             autoAdvanceEnabled = initialRepeatMode != MusicRepeatMode.SINGLE
         )
     )
@@ -297,6 +324,24 @@ class BackgroundMusicEngine(
 
     private fun isOnlineSafe(): Boolean =
         runCatching { isOnlineProvider() }.getOrDefault(true)
+
+    /** Segarkan status jaringan; pilihan awal tidak pernah diubah oleh offline. */
+    fun refreshSourceOnlineState(): Boolean {
+        val online = isOnlineSafe()
+        if (_musicState.value.isOnline != online) {
+            updateMusicStateAndNotify { it.copy(isOnline = online) }
+        }
+        return online
+    }
+
+    fun setSourceMode(mode: MusicSourceMode) {
+        runCatching { sourcePrefs.edit().putString("mode", mode.name).apply() }
+        val online = isOnlineSafe()
+        updateMusicStateAndNotify { it.copy(sourceMode = mode, isOnline = online) }
+    }
+
+    private fun effectiveSourceModeNow(): MusicSourceMode =
+        effectiveMusicSourceMode(_musicState.value.sourceMode, refreshSourceOnlineState())
 
     private fun isPlayerActivelyRunning(player: ExoPlayer): Boolean {
         if (player.playerError != null) return false
@@ -797,7 +842,8 @@ class BackgroundMusicEngine(
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
         if (!hasNextTrack()) return false
 
-        if (isOnlineSafe()) {
+        val effectiveSource = effectiveSourceModeNow()
+        if (effectiveSource == MusicSourceMode.BOTH) {
             activeQueueScanJob?.cancel()
             navScanToken.incrementAndGet()
             val nextIndex = pickNextTrackIndexLocked(snap, recordHistory = true) ?: return false
@@ -817,7 +863,8 @@ class BackgroundMusicEngine(
                 shuffleEnabled = snap.shuffleEnabled,
                 orchestrator = orchestrator,
                 wrapAroundIfStartingFromCloud = false,
-                recordHistory = true
+                recordHistory = true,
+                sourceMode = effectiveSource
             )
             if (playGeneration.get() != expectedGen || navScanToken.get() != scanId) return@launch
             if (nextIndex != null && nextIndex in snap.queue.indices) {
@@ -837,7 +884,8 @@ class BackgroundMusicEngine(
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
         if (!hasPreviousTrack()) return false
 
-        if (isOnlineSafe()) {
+        val effectiveSource = effectiveSourceModeNow()
+        if (effectiveSource == MusicSourceMode.BOTH) {
             activeQueueScanJob?.cancel()
             navScanToken.incrementAndGet()
             val prev = pickPreviousLocked(snap) ?: return false
@@ -850,7 +898,7 @@ class BackgroundMusicEngine(
         activeQueueScanJob?.cancel()
         activeQueueScanJob = engineScope.launch(Dispatchers.IO) {
             val orchestrator = orchestratorProvider()
-            val prev = findPreviousOfflinePlayableOnIo(snap, orchestrator)
+            val prev = findPreviousOfflinePlayableOnIo(snap, orchestrator, effectiveSource)
             if (playGeneration.get() != expectedGen || navScanToken.get() != scanId) return@launch
             if (prev != null && prev.first in prev.second.indices) {
                 playTrackAtIndex(
@@ -882,21 +930,32 @@ class BackgroundMusicEngine(
 
     private fun findPreviousOfflinePlayableOnIo(
         snap: BackgroundMusicState,
-        orchestrator: BackupAndRestoreOrchestrator
+        orchestrator: BackupAndRestoreOrchestrator,
+        sourceMode: MusicSourceMode = MusicSourceMode.LOCAL
     ): Pair<Int, List<BackupItemEntity>>? {
         if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return null
-        fun ready(item: BackupItemEntity): Boolean =
-            runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }.getOrDefault(false)
-        while (true) {
-            val entry = synchronized(queueLock) {
-                if (shuffleBackStack.isEmpty()) null
-                else shuffleBackStack.removeAt(shuffleBackStack.lastIndex)
-            } ?: break
+        fun ready(item: BackupItemEntity): Boolean = when (sourceMode) {
+            MusicSourceMode.LOCAL ->
+                runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }.getOrDefault(false)
+            MusicSourceMode.CLOUD -> isCloudBackedMusicItem(item)
+            MusicSourceMode.BOTH -> true
+        }
+        // Riwayat yang tidak cocok sumber dilewati, bukan dihapus:
+        // mengganti pilihan kembali tetap bisa menelusurinya.
+        val history = synchronized(queueLock) { shuffleBackStack.toList() }
+        for (entry in history.asReversed()) {
             if (entry.item.id == snap.activeItem?.id || !ready(entry.item)) continue
             val inCurrent = snap.queue.indexOfFirst { it.id == entry.item.id }
-            if (inCurrent >= 0) return inCurrent to snap.queue
             val inOwn = entry.queue.indexOfFirst { it.id == entry.item.id }
-            if (inOwn >= 0) return inOwn to entry.queue
+            val result = when {
+                inCurrent >= 0 -> inCurrent to snap.queue
+                inOwn >= 0 -> inOwn to entry.queue
+                else -> null
+            }
+            if (result != null) {
+                synchronized(queueLock) { shuffleBackStack.remove(entry) }
+                return result
+            }
         }
         for (idx in (snap.currentIndex - 1) downTo 0) {
             if (ready(snap.queue[idx])) return idx to snap.queue
@@ -911,13 +970,20 @@ class BackgroundMusicEngine(
         shuffleEnabled: Boolean,
         orchestrator: BackupAndRestoreOrchestrator,
         wrapAroundIfStartingFromCloud: Boolean,
-        recordHistory: Boolean
+        recordHistory: Boolean,
+        sourceMode: MusicSourceMode = MusicSourceMode.LOCAL
     ): Int? {
         if (queue.isEmpty() || fromIndex !in queue.indices) return null
         val availabilityCache = HashMap<Int, Boolean>()
         fun isOfflineReady(idx: Int): Boolean {
             return availabilityCache.getOrPut(idx) {
-                runCatching { orchestrator.isLocalSourceOrPreviewAvailable(queue[idx]) }.getOrDefault(false)
+                when (sourceMode) {
+                    MusicSourceMode.LOCAL -> runCatching {
+                        orchestrator.isLocalSourceOrPreviewAvailable(queue[idx])
+                    }.getOrDefault(false)
+                    MusicSourceMode.CLOUD -> isCloudBackedMusicItem(queue[idx])
+                    MusicSourceMode.BOTH -> true
+                }
             }
         }
 
@@ -932,7 +998,9 @@ class BackgroundMusicEngine(
                     return idx
                 }
             }
-            if (wrapAroundIfStartingFromCloud) {
+            if (wrapAroundIfStartingFromCloud ||
+                _musicState.value.repeatMode == MusicRepeatMode.REPEAT_QUEUE
+            ) {
                 for (idx in 0 until fromIndex) {
                     if (isOfflineReady(idx)) {
                         if (recordHistory && activeId != null) {
@@ -1155,6 +1223,8 @@ class BackgroundMusicEngine(
         val resetState = BackgroundMusicState(
             autoAdvanceEnabled = prevMode != MusicRepeatMode.SINGLE,
             repeatMode = prevMode,
+            sourceMode = _musicState.value.sourceMode,
+            isOnline = isOnlineSafe(),
             shuffleEnabled = prevShuffle
         )
         _musicState.value = resetState
@@ -1206,7 +1276,8 @@ class BackgroundMusicEngine(
             return
         }
 
-        if (isOnlineSafe()) {
+        val effectiveSource = effectiveSourceModeNow()
+        if (effectiveSource == MusicSourceMode.BOTH) {
             val nextIndex = pickNextTrackIndexLocked(snap, recordHistory = true)
             if (nextIndex != null && nextIndex in snap.queue.indices) {
                 playTrackAtIndex(
@@ -1232,7 +1303,8 @@ class BackgroundMusicEngine(
                 orchestrator = orchestrator,
                 wrapAroundIfStartingFromCloud =
                     snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE,
-                recordHistory = true
+                recordHistory = true,
+                sourceMode = effectiveSource
             )
             if (playGeneration.get() != currentGen || navScanToken.get() != scanId) return@launch
             if (nextIndex != null && nextIndex in snap.queue.indices) {
@@ -1369,7 +1441,13 @@ class BackgroundMusicEngine(
             val isLocalAvailable = runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }.getOrDefault(false)
             if (playGeneration.get() != gen) return@launch
 
-            if (!isLocalAvailable && !isOnlineSafe()) {
+            val effectiveSource = effectiveSourceModeNow()
+            val sourceMismatch = when (effectiveSource) {
+                MusicSourceMode.LOCAL -> !isLocalAvailable
+                MusicSourceMode.CLOUD -> !isCloudBackedMusicItem(item)
+                MusicSourceMode.BOTH -> false
+            }
+            if (sourceMismatch) {
                 val snapNow = _musicState.value
                 val fallbackIndex = findNextOfflinePlayableIndexOnIo(
                     queue = queue,
@@ -1378,7 +1456,8 @@ class BackgroundMusicEngine(
                     shuffleEnabled = snapNow.shuffleEnabled,
                     orchestrator = orchestrator,
                     wrapAroundIfStartingFromCloud = true,
-                    recordHistory = false
+                    recordHistory = false,
+                    sourceMode = effectiveSource
                 )
                 if (playGeneration.get() != gen) return@launch
                 if (fallbackIndex != null && fallbackIndex in queue.indices && fallbackIndex != targetIndex) {
@@ -1390,7 +1469,12 @@ class BackgroundMusicEngine(
                     )
                     return@launch
                 }
-                val offlineMsg = "Mode offline: lagu ini hanya di cloud & tidak ada file offline lain di perangkat"
+                val offlineMsg = when (effectiveSource) {
+                    MusicSourceMode.CLOUD ->
+                        "Sumber Cloud saja: tidak ada lagu lain yang sudah ter-backup di antrean"
+                    else ->
+                        "Mode offline: lagu ini hanya di cloud & tidak ada file offline lain di perangkat"
+                }
                 val offlineFailedPreview = InAppMediaPreviewState(
                     item = item,
                     mediaUri = null,
@@ -1578,7 +1662,11 @@ class BackgroundMusicEngine(
             }.onFailure { err ->
                 if (playGeneration.get() != gen) return@launch
                 val snapNow = _musicState.value
-                if (!isLocalAvailable && !isOnlineSafe() && snapNow.autoAdvanceEnabled) {
+                val effectiveSource = effectiveSourceModeNow()
+                if (snapNow.autoAdvanceEnabled &&
+                    ((effectiveSource == MusicSourceMode.LOCAL && !isLocalAvailable) ||
+                        (effectiveSource == MusicSourceMode.CLOUD && !isCloudBackedMusicItem(item)))
+                ) {
                     val fallbackIndex = findNextOfflinePlayableIndexOnIo(
                         queue = queue,
                         fromIndex = targetIndex,
@@ -1586,7 +1674,8 @@ class BackgroundMusicEngine(
                         shuffleEnabled = snapNow.shuffleEnabled,
                         orchestrator = orchestrator,
                         wrapAroundIfStartingFromCloud = true,
-                        recordHistory = false
+                        recordHistory = false,
+                        sourceMode = effectiveSource
                     )
                     if (playGeneration.get() != gen) return@launch
                     if (fallbackIndex != null && fallbackIndex in queue.indices && fallbackIndex != targetIndex) {
@@ -1861,7 +1950,11 @@ class BackgroundMusicEngine(
         // tidak pernah bergerak, sementara pemutar penuh yang membaca
         // ExoPlayer langsung tetap normal.
         positionTickerJob = engineScope.launch(Dispatchers.Main.immediate) {
+            var onlineCheckTicks = 0
             while (isActive) {
+                // Banner lokal sementara mengikuti jaringan tanpa
+                // mengubah pilihan awal; cek berkala saja di Vivo.
+                if (onlineCheckTicks++ % 6 == 0) refreshSourceOnlineState()
                 val player = sharedExoPlayer
                 if (player == null) break
                 syncStateFromExoPlayer(player)
