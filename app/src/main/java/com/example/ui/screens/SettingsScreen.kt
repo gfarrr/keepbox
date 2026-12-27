@@ -234,8 +234,10 @@ fun SettingsScreen(
     onDeleteHiddenItem: (BackupItemEntity) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
-    musicCacheSizeBytes: Long = 0L,
-    onClearMusicCacheNow: () -> Unit = {},
+    lyricsTranslationCacheSizeBytes: Long = 0L,
+    onClearLyricsTranslationCacheNow: () -> Unit = {},
+    coverCacheSizeBytes: Long = 0L,
+    onClearCoverCacheNow: () -> Unit = {},
     onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
     bottomContentPadding: Dp = 115.dp,
     isActive: Boolean = true
@@ -1617,73 +1619,39 @@ fun SettingsScreen(
                         }
                     }
                 }
-                // Cache musik tersimpan: terjemahan lirik + sampul persisten.
+                // Cache terjemahan dan sampul dipisah: menghapus satu
+                // tidak mengganggu yang lain.
                 item {
-                    var showMusicCacheConfirm by remember { mutableStateOf(false) }
-                    LiquidGlassCard(modifier = Modifier.testTag("card_music_cache")) {
-                        LiquidSectionHeader(
-                            icon = Icons.Default.DeleteOutline,
-                            title = com.example.ui.tr("Cache Musik Tersimpan", "Saved Music Cache"),
-                            subtitle = com.example.ui.tr("Terjemahan lirik & sampul Koleksi", "Lyric translations & Collection covers"),
-                            iconTint = glass.accentCyan,
-                            trailing = {
-                                LiquidStatusPill(
-                                    text = BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes),
-                                    color = glass.accentCyan,
-                                    modifier = Modifier.testTag("badge_music_cache_size")
-                                )
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = com.example.ui.tr("Hapus terjemahan lirik dan sampul yang tersimpan di HP. Lagu, file, dan backup Telegram tidak disentuh; terjemahan dan sampul dibuat ulang saat dibutuhkan (terjemahan AI memakai kuota lagi).", "Delete lyric translations and covers saved on this phone. Songs, files, and Telegram backups are untouched; translations and covers are rebuilt when needed (AI translation uses quota again)."),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = glass.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LiquidGlassButton(
-                            text = com.example.ui.tr("Hapus Cache Musik (${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)})", "Clear Music Cache (${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)})"),
-                            icon = Icons.Default.DeleteOutline,
-                            onClick = { showMusicCacheConfirm = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            isPrimary = false,
-                            testTag = "btn_clear_music_cache"
-                        )
-                    }
-                    if (showMusicCacheConfirm) {
-                        AlertDialog(
-                            onDismissRequest = { showMusicCacheConfirm = false },
-                            containerColor = glass.dialogSurface,
-                            title = {
-                                Text(
-                                    com.example.ui.tr("Hapus cache musik tersimpan?", "Clear saved music cache?"),
-                                    color = glass.textPrimary
-                                )
-                            },
-                            text = {
-                                Text(
-                                    com.example.ui.tr("Sebesar ${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)} akan dihapus: terjemahan lirik dan sampul Koleksi. Lagu dan backup aman. Terjemahan yang sedang tampil berlaku sampai lagu diganti; sesudah itu diterjemahkan ulang.", "${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)} will be deleted: lyric translations and Collection covers. Songs and backups are safe. A translation currently shown lasts until the song changes; after that it is translated again."),
-                                    color = glass.textSecondary
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        showMusicCacheConfirm = false
-                                        onClearMusicCacheNow()
-                                    },
-                                    modifier = Modifier.testTag("btn_confirm_clear_music_cache")
-                                ) {
-                                    Text(com.example.ui.tr("Hapus", "Delete"), color = glass.statusError)
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showMusicCacheConfirm = false }) {
-                                    Text(com.example.ui.tr("Batal", "Cancel"))
-                                }
-                            }
-                        )
-                    }
+                    SplitCacheCard(
+                        title = com.example.ui.tr("Cache Terjemahan Lirik", "Lyric Translation Cache"),
+                        subtitle = com.example.ui.tr("Hasil terjemahan AI & MyMemory", "AI & MyMemory translation results"),
+                        body = com.example.ui.tr("Hapus terjemahan lirik yang tersimpan di HP. Sampul musik serta thumbnail foto & video tetap utuh, jadi Koleksi tidak loading ulang. Terjemahan dibuat ulang saat dibutuhkan (terjemahan AI memakai kuota lagi), termasuk yang sedang tampil di player.", "Delete lyric translations saved on this phone. Music covers and photo & video thumbnails stay intact, so Collection does not reload. Translations are rebuilt when needed (AI translation uses quota again), including the one currently shown in the player."),
+                        sizeBytes = lyricsTranslationCacheSizeBytes,
+                        buttonText = com.example.ui.tr("Hapus Cache Terjemahan Lirik", "Clear Lyric Translation Cache"),
+                        confirmTitle = com.example.ui.tr("Hapus cache terjemahan lirik?", "Clear lyric translation cache?"),
+                        confirmBody = com.example.ui.tr("Terjemahan lirik sebesar ${BackupAndRestoreOrchestrator.formatBytes(lyricsTranslationCacheSizeBytes)} akan dihapus. Sampul musik serta thumbnail foto & video tidak disentuh. Lagu dan backup aman.", "Lyric translations of ${BackupAndRestoreOrchestrator.formatBytes(lyricsTranslationCacheSizeBytes)} will be deleted. Music covers and photo & video thumbnails are untouched. Songs and backups are safe."),
+                        cardTag = "card_lyrics_translation_cache",
+                        badgeTag = "badge_lyrics_translation_cache_size",
+                        buttonTag = "btn_clear_lyrics_translation_cache",
+                        confirmTag = "btn_confirm_clear_lyrics_translation_cache",
+                        onClear = onClearLyricsTranslationCacheNow
+                    )
+                }
+                item {
+                    SplitCacheCard(
+                        title = com.example.ui.tr("Cache Sampul & Thumbnail", "Cover & Thumbnail Cache"),
+                        subtitle = com.example.ui.tr("Sampul musik, thumbnail foto & video", "Music covers, photo & video thumbnails"),
+                        body = com.example.ui.tr("Hapus sampul musik serta thumbnail foto & video yang tersimpan di HP. Terjemahan lirik tetap utuh. Sampul dan thumbnail dibuat atau diunduh ulang saat Koleksi dibuka, jadi sempat terlihat loading.", "Delete music covers and photo & video thumbnails saved on this phone. Lyric translations stay intact. Covers and thumbnails are rebuilt or downloaded again when Collection opens, so they briefly show loading."),
+                        sizeBytes = coverCacheSizeBytes,
+                        buttonText = com.example.ui.tr("Hapus Cache Sampul & Thumbnail", "Clear Cover & Thumbnail Cache"),
+                        confirmTitle = com.example.ui.tr("Hapus cache sampul & thumbnail?", "Clear cover & thumbnail cache?"),
+                        confirmBody = com.example.ui.tr("Sampul musik serta thumbnail foto & video sebesar ${BackupAndRestoreOrchestrator.formatBytes(coverCacheSizeBytes)} akan dihapus. Terjemahan lirik tidak disentuh. Lagu, file, dan backup aman; sampul/thumbnail dibuat ulang saat dibutuhkan.", "Music covers and photo & video thumbnails of ${BackupAndRestoreOrchestrator.formatBytes(coverCacheSizeBytes)} will be deleted. Lyric translations are untouched. Songs, files, and backups are safe; covers/thumbnails are rebuilt when needed."),
+                        cardTag = "card_cover_cache",
+                        badgeTag = "badge_cover_cache_size",
+                        buttonTag = "btn_clear_cover_cache",
+                        confirmTag = "btn_confirm_clear_cover_cache",
+                        onClear = onClearCoverCacheNow
+                    )
                 }
             }
             SettingsCategory.CATALOG -> {
@@ -4859,5 +4827,80 @@ private fun HiddenPinPad(
                 Text(com.example.ui.tr("Batal", "Cancel"), color = glass.textSecondary)
             }
         }
+    }
+}
+
+
+/** Kartu hapus cache terpisah (terjemahan / sampul) dengan ukuran + konfirmasi sendiri. */
+@Composable
+private fun SplitCacheCard(
+    title: String,
+    subtitle: String,
+    body: String,
+    sizeBytes: Long,
+    buttonText: String,
+    confirmTitle: String,
+    confirmBody: String,
+    cardTag: String,
+    badgeTag: String,
+    buttonTag: String,
+    confirmTag: String,
+    onClear: () -> Unit
+) {
+    val glass = LocalLiquidGlassColors.current
+    var showConfirm by remember { mutableStateOf(false) }
+    LiquidGlassCard(modifier = Modifier.testTag(cardTag)) {
+        LiquidSectionHeader(
+            icon = Icons.Default.DeleteOutline,
+            title = title,
+            subtitle = subtitle,
+            iconTint = glass.accentCyan,
+            trailing = {
+                LiquidStatusPill(
+                    text = BackupAndRestoreOrchestrator.formatBytes(sizeBytes),
+                    color = glass.accentCyan,
+                    modifier = Modifier.testTag(badgeTag)
+                )
+            }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = glass.textSecondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        LiquidGlassButton(
+            text = "$buttonText (${BackupAndRestoreOrchestrator.formatBytes(sizeBytes)})",
+            icon = Icons.Default.DeleteOutline,
+            onClick = { showConfirm = true },
+            modifier = Modifier.fillMaxWidth(),
+            isPrimary = false,
+            testTag = buttonTag
+        )
+    }
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            containerColor = glass.dialogSurface,
+            title = { Text(confirmTitle, color = glass.textPrimary) },
+            text = { Text(confirmBody, color = glass.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirm = false
+                        onClear()
+                    },
+                    modifier = Modifier.testTag(confirmTag)
+                ) {
+                    Text(com.example.ui.tr("Hapus", "Delete"), color = glass.statusError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) {
+                    Text(com.example.ui.tr("Batal", "Cancel"))
+                }
+            }
+        )
     }
 }

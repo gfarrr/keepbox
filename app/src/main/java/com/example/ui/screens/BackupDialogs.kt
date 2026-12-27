@@ -135,6 +135,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -2231,9 +2232,55 @@ fun InAppMusicPlayerView(
     }
     // Mode lirik dan status terjemahan hidup di ViewModel selama sesi
     // musik yang sama: tutup-buka player dan ganti lagu tidak mereset.
-    var translatedLines by remember(itemId) { mutableStateOf<List<String>?>(null) }
-    var isTranslating by remember(itemId) { mutableStateOf(false) }
-    var translationError by remember(itemId) { mutableStateOf<String?>(null) }
+    // Invalidasi terjemahan di memori: hasil lama dibuang bila lagu,
+    // bahasa, sumber/provider/model/temperatur/instruksi berubah, atau
+    // cache terjemahan dihapus (generasi naik) — tanpa perlu ganti lagu.
+    val initialTranslationSettingsKey = remember(itemId) {
+        val settings = ServiceLocator.getInstance(context.applicationContext)
+            .preferences.getCachedSnapshot()
+        com.example.media.LyricsTranslator.translationSettingsKey(
+            source = settings.lyricsTranslationSource,
+            provider = settings.lyricsAiProvider,
+            model = settings.lyricsAiModel,
+            baseUrl = settings.lyricsAiBaseUrl,
+            temperature = settings.lyricsAiTemperature,
+            customInstruction = settings.lyricsAiCustomInstruction,
+            targetLanguage = settings.lyricsTargetLanguage
+        )
+    }
+    val translationSettingsKey by androidx.compose.runtime.produceState(
+        initialValue = initialTranslationSettingsKey,
+        itemId
+    ) {
+        ServiceLocator.getInstance(context.applicationContext)
+            .preferences.settingsFlow.collect { settings ->
+                value = com.example.media.LyricsTranslator.translationSettingsKey(
+                    source = settings.lyricsTranslationSource,
+                    provider = settings.lyricsAiProvider,
+                    model = settings.lyricsAiModel,
+                    baseUrl = settings.lyricsAiBaseUrl,
+                    temperature = settings.lyricsAiTemperature,
+                    customInstruction = settings.lyricsAiCustomInstruction,
+                    targetLanguage = settings.lyricsTargetLanguage
+                )
+            }
+    }
+    val translationInvalidationGeneration by
+        com.example.media.LyricsTranslator.invalidationGeneration
+            .collectAsState()
+    val translationStateKey = Triple(
+        itemId, translationSettingsKey, translationInvalidationGeneration
+    )
+    var translatedLines by remember(translationStateKey) {
+        mutableStateOf<List<String>?>(null)
+    }
+    var translationSource by remember(translationStateKey) {
+        mutableStateOf<com.example.media.LyricsTranslator.Source?>(null)
+    }
+    var isTranslating by remember(translationStateKey) { mutableStateOf(false) }
+    var translationError by remember(translationStateKey) {
+        mutableStateOf<String?>(null)
+    }
     val translationScope = androidx.compose.runtime.rememberCoroutineScope()
     var translationJob by remember { mutableStateOf<Job?>(null) }
     val latestTranslationItemId by rememberUpdatedState(itemId)
@@ -2246,7 +2293,7 @@ fun InAppMusicPlayerView(
     // status yang diingat sesi ini.
     val effectiveShowTranslation = showTranslation && lyricsTargetLanguage != "off"
     SideEffect { latestTranslationLanguage.value = lyricsTargetLanguage }
-    DisposableEffect(itemId, lyricsTargetLanguage) {
+    DisposableEffect(translationStateKey) {
         onDispose { translationJob?.cancel() }
     }
     fun requestTranslation() {
@@ -2257,16 +2304,17 @@ fun InAppMusicPlayerView(
         isTranslating = true
         translationError = null
         translationJob = translationScope.launch {
-            val result = com.example.media.LyricsTranslator.translateLines(
+            val result = com.example.media.LyricsTranslator.translateLinesDetailed(
                 context, requestLines, requestLanguage
             )
-            // Hasil lagu/bahasa lama tidak boleh menimpa yang baru.
+            // Hasil lagu/bahasa/setelan lama tidak boleh menimpa yang baru.
             if (latestTranslationItemId != requestItemId ||
                 latestTranslationLanguage.value != requestLanguage
             ) return@launch
             isTranslating = false
             if (result != null) {
-                translatedLines = result
+                translatedLines = result.lines
+                translationSource = result.source
             } else {
                 translationError = tr("Gagal menerjemahkan. Cek koneksi internet.", "Failed to translate. Check your internet connection.")
                 onShowTranslationChange(false)
@@ -2274,8 +2322,9 @@ fun InAppMusicPlayerView(
         }
     }
     // Terjemahan yang diingat nyala langsung dimuat saat player dibuka
-    // lagi / lagu berganti; cache membuatnya instan.
-    LaunchedEffect(effectiveShowTranslation, hasLyrics, itemId, lyricsTargetLanguage) {
+    // lagi / lagu berganti / setelan berubah / cache dihapus; cache
+    // membuatnya instan.
+    LaunchedEffect(effectiveShowTranslation, hasLyrics, translationStateKey) {
         if (effectiveShowTranslation && hasLyrics) {
             requestTranslation()
         }
@@ -3274,6 +3323,27 @@ fun InAppMusicPlayerView(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
+                        if (effectiveShowTranslation && translatedLines != null) {
+                            translationSource?.let { source ->
+                                Text(
+                                    text = when (source) {
+                                        com.example.media.LyricsTranslator.Source.AI ->
+                                            tr("Terjemahan: AI", "Translation: AI")
+                                        com.example.media.LyricsTranslator.Source.MYMEMORY ->
+                                            tr("Terjemahan: MyMemory", "Translation: MyMemory")
+                                        com.example.media.LyricsTranslator.Source.MYMEMORY_AI_FAILED ->
+                                            tr("AI gagal, memakai MyMemory", "AI failed, using MyMemory")
+                                        com.example.media.LyricsTranslator.Source.MYMEMORY_AI_NO_KEY ->
+                                            tr("Kunci AI kosong, memakai MyMemory", "AI key is empty, using MyMemory")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = glass.textSecondary,
+                                    modifier = Modifier
+                                        .padding(bottom = 6.dp)
+                                        .testTag("text_translation_source")
+                                )
+                            }
+                        }
                         translationError?.let { errorText ->
                             Text(
                                 text = errorText,
