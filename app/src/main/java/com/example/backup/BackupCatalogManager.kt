@@ -347,6 +347,7 @@ class BackupCatalogManager(
         put("lyricsAiModel", s.lyricsAiModel)
         put("lyricsAiBaseUrl", s.lyricsAiBaseUrl)
         put("lyricsAiTemperature", s.lyricsAiTemperature.toDouble())
+        put("lyricsAiCustomInstruction", s.lyricsAiCustomInstruction)
         put("collectionHiddenMenus", JSONArray(s.collectionHiddenMenus.toList()))
         put("performanceModeEnabled", s.performanceModeEnabled)
     }
@@ -417,6 +418,10 @@ class BackupCatalogManager(
             lyricsAiModel = obj.optString("lyricsAiModel", ""),
             lyricsAiBaseUrl = obj.optString("lyricsAiBaseUrl", ""),
             lyricsAiTemperature = obj.optDouble("lyricsAiTemperature", 0.3).toFloat().coerceIn(0f, 2f),
+            // JSON lama tanpa kunci ini: instruksi kosong (bawaan).
+            lyricsAiCustomInstruction = com.example.media.ai.sanitizeLyricsAiCustomInstruction(
+                obj.optString("lyricsAiCustomInstruction", "")
+            ),
             collectionHiddenMenus = stringSet("collectionHiddenMenus"),
             // JSON lama tanpa kunci ini: Mode Performa mati (bawaan).
             performanceModeEnabled = obj.optBoolean("performanceModeEnabled", false)
