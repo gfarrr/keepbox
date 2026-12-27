@@ -50,7 +50,7 @@ object LyricsAiTranslator {
     ): List<String>? {
         val engine = engineFor(config.provider)
         repeat(2) { attempt ->
-            val prompt = buildPrompt(chunk, targetLanguage, strict = attempt == 1)
+            val prompt = buildPrompt(chunk, targetLanguage, strict = attempt == 1, customInstruction = config.effectiveCustomInstruction)
             val result = engine.generate(config, apiKey, prompt)
             val text = result.text ?: return null
             val parsed = parseLines(text, chunk.size)
@@ -59,18 +59,33 @@ object LyricsAiTranslator {
         return null
     }
 
-    private fun buildPrompt(chunk: List<String>, targetLanguage: String, strict: Boolean): String {
+    internal fun buildPrompt(
+        chunk: List<String>,
+        targetLanguage: String,
+        strict: Boolean,
+        customInstruction: String = ""
+    ): String {
         val numbered = chunk.mapIndexed { i, line -> "${i + 1}. $line" }.joinToString("\n")
         val strictNote = if (strict) {
             "\nIMPORTANT: your previous answer had the wrong number of items. " +
                 "Return exactly ${chunk.size} strings, no more, no less."
         } else ""
+        // Instruksi pengguna hanya soal gaya terjemahan. Ia ditaruh sebelum
+        // daftar bernomor dan aturan format ditegaskan lagi sesudahnya,
+        // jadi instruksi tidak bisa mengubah jumlah baris/validasi.
+        val cleanInstruction = sanitizeLyricsAiCustomInstruction(customInstruction)
+        val instructionNote = if (cleanInstruction.isBlank()) "" else {
+            "\nAdditional user instruction for translation style: $cleanInstruction" +
+                "\nApply it only where it does not conflict with the rules above. " +
+                "The format rules still apply exactly: return ONLY a JSON array of " +
+                "exactly ${chunk.size} strings, one per numbered line."
+        }
         return """
             Translate these song lyrics into ${languageName(targetLanguage)}.
             Translate naturally, keeping the feeling and meaning of the lyrics, not word-for-word.
             Keep names of people and places unchanged. Empty lines must stay empty strings.
             Return ONLY a JSON array of exactly ${chunk.size} strings, in the same order,
-            one string per numbered line. No explanation, no markdown.$strictNote
+            one string per numbered line. No explanation, no markdown.$instructionNote$strictNote
 
             $numbered
         """.trimIndent()
@@ -115,8 +130,13 @@ object LyricsAiTranslator {
         targetLanguage: String
     ): LyricsAiResult {
         if (apiKey.isBlank()) return LyricsAiResult(error = LyricsAiError.BAD_CONFIG)
+        val instruction = config.effectiveCustomInstruction
+        val instructionNote = if (instruction.isBlank()) "" else
+            " Additional user instruction for translation style: $instruction" +
+                " Apply it only where it does not conflict with replying with only the translation."
         val prompt = "Translate this line into ${languageName(targetLanguage)}. " +
-            "Reply with only the translation, nothing else:\nHello, how are you tonight?"
+            "Reply with only the translation, nothing else.$instructionNote" +
+            "\nHello, how are you tonight?"
         return engineFor(config.provider).generate(config, apiKey, prompt)
     }
 }

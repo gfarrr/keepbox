@@ -25,11 +25,27 @@ enum class LyricsAiProvider(val id: String, val defaultModel: String, val defaul
     }
 }
 
+const val LYRICS_AI_CUSTOM_INSTRUCTION_MAX_CHARS = 500
+
+/**
+ * Bersihkan instruksi tambahan pengguna sebelum masuk prompt: semua
+ * whitespace (termasuk baris baru) diruntuhkan jadi satu spasi agar
+ * instruksi tidak bisa menyisipkan baris bernomor palsu atau memecah
+ * struktur prompt, karakter kontrol dibuang, panjang dibatasi.
+ */
+fun sanitizeLyricsAiCustomInstruction(raw: String): String =
+    raw.filter { !it.isISOControl() || it.isWhitespace() }
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(LYRICS_AI_CUSTOM_INSTRUCTION_MAX_CHARS)
+        .trim()
+
 data class LyricsAiConfig(
     val provider: LyricsAiProvider = LyricsAiProvider.GEMINI,
     val model: String = "",
     val baseUrl: String = "",
-    val temperature: Float = 0.3f
+    val temperature: Float = 0.3f,
+    val customInstruction: String = ""
 ) {
     val effectiveModel: String get() = model.trim().ifBlank { provider.defaultModel }
     // Base URL tersimpan hanya untuk OpenAI-compatible/Custom; Gemini selalu
@@ -38,6 +54,8 @@ data class LyricsAiConfig(
         get() = if (provider == LyricsAiProvider.GEMINI) provider.defaultBaseUrl
             else baseUrl.trim().trimEnd('/').ifBlank { provider.defaultBaseUrl }
     val effectiveTemperature: Float get() = temperature.coerceIn(0f, 2f)
+    val effectiveCustomInstruction: String
+        get() = sanitizeLyricsAiCustomInstruction(customInstruction)
 }
 
 enum class LyricsAiError {
