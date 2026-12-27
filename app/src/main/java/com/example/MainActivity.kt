@@ -1021,6 +1021,7 @@ private fun SettingsRoute(
     val loggingBotForm by viewModel.loggingBotForm.collectAsStateWithLifecycle()
     val monitoredFolders by viewModel.monitoredFolders.collectAsStateWithLifecycle()
     val previewCacheSizeBytes by viewModel.previewCacheSizeBytes.collectAsStateWithLifecycle()
+    val musicCacheSizeBytes by viewModel.musicCacheSizeBytes.collectAsStateWithLifecycle()
     val isBatteryOptimized by viewModel.isBatteryOptimized.collectAsStateWithLifecycle()
     val notificationBot by viewModel.notificationBotStatus.collectAsStateWithLifecycle()
     val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
@@ -1140,6 +1141,8 @@ private fun SettingsRoute(
         onDeleteHiddenItem = viewModel::requestDeleteCollectionItem,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
+        musicCacheSizeBytes = musicCacheSizeBytes,
+        onClearMusicCacheNow = viewModel::clearMusicCacheManual,
         onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval,
         bottomContentPadding = bottomContentPadding,
         isActive = isTabActive
