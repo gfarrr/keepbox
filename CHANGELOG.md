@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.0.2-beta.2 (Build 277)
+- **Hapus Cache Musik Tersimpan** di Pengaturan → Cache Pratinjau: kartu baru menunjukkan ukuran terjemahan lirik dan sampul Koleksi yang tersimpan di HP, dengan dialog konfirmasi berisi ukurannya sebelum menghapus. Lagu, file, dan backup Telegram tidak disentuh; terjemahan dan sampul dibuat ulang saat dibutuhkan (terjemahan AI memakai kuota lagi), dan terjemahan yang sedang tampil berlaku sampai lagu diganti.
+- **Setelan Terjemahan AI tidak lagi berubah diam-diam:** provider, model, base URL, temperatur, instruksi tambahan, dan kunci API kini hanya tersimpan saat tombol **Simpan** ditekan. Keluar sub-halaman atau pindah tab tanpa Simpan membuang perubahan dan kembali ke nilai tersimpan.
+- **Kunci API tampil bertopeng:** bila kunci sudah tersimpan, kolomnya menampilkan ••••; ikon mata menampilkan kunci aslinya dan menekannya lagi menyembunyikan. Mengetik di kolom bertopeng memulai kunci baru, dan topeng •••• tidak pernah tersimpan, terkirim, atau masuk log.
+
 ### v2.0.2-beta.1 (Build 276)
 - Terjemahan lirik AI kini punya kolom **Instruksi Tambahan** di Pengaturan: tulis gaya terjemahan versimu sendiri (mis. "terjemahannya harus 100% betul, tetap puitis"), tersimpan dan ikut dipakai setiap terjemahan AI termasuk Tes Koneksi. Kosong berarti bawaan seperti sebelumnya. Instruksi dibersihkan jadi satu baris terbatas dan aturan jumlah baris tetap ditegaskan sesudahnya, jadi validasi baris tidak bisa rusak; hasil cache dengan instruksi berbeda diterjemahkan ulang, sedangkan instruksi kosong tetap memakai cache lama. Instruksi ikut tersimpan di index JSON.
 
