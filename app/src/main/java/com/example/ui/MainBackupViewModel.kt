@@ -4376,6 +4376,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setLyricsAiCustomInstruction(instruction: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locator.preferences.setLyricsAiCustomInstruction(instruction)
+        }
+    }
+
     fun saveLyricsAiApiKey(providerId: String, apiKey: String) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { locator.tokenStore.saveLyricsAiApiKey(providerId, apiKey) }
