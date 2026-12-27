@@ -234,6 +234,8 @@ fun SettingsScreen(
     onDeleteHiddenItem: (BackupItemEntity) -> Unit = {},
     previewCacheSizeBytes: Long = 0L,
     onClearPreviewCacheNow: () -> Unit = {},
+    musicCacheSizeBytes: Long = 0L,
+    onClearMusicCacheNow: () -> Unit = {},
     onSelectAutoClearCacheInterval: (AutoClearCacheInterval) -> Unit = {},
     bottomContentPadding: Dp = 115.dp,
     isActive: Boolean = true
@@ -1615,6 +1617,74 @@ fun SettingsScreen(
                         }
                     }
                 }
+                // Cache musik tersimpan: terjemahan lirik + sampul persisten.
+                item {
+                    var showMusicCacheConfirm by remember { mutableStateOf(false) }
+                    LiquidGlassCard(modifier = Modifier.testTag("card_music_cache")) {
+                        LiquidSectionHeader(
+                            icon = Icons.Default.DeleteOutline,
+                            title = com.example.ui.tr("Cache Musik Tersimpan", "Saved Music Cache"),
+                            subtitle = com.example.ui.tr("Terjemahan lirik & sampul Koleksi", "Lyric translations & Collection covers"),
+                            iconTint = glass.accentCyan,
+                            trailing = {
+                                LiquidStatusPill(
+                                    text = BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes),
+                                    color = glass.accentCyan,
+                                    modifier = Modifier.testTag("badge_music_cache_size")
+                                )
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = com.example.ui.tr("Hapus terjemahan lirik dan sampul yang tersimpan di HP. Lagu, file, dan backup Telegram tidak disentuh; terjemahan dan sampul dibuat ulang saat dibutuhkan (terjemahan AI memakai kuota lagi).", "Delete lyric translations and covers saved on this phone. Songs, files, and Telegram backups are untouched; translations and covers are rebuilt when needed (AI translation uses quota again)."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LiquidGlassButton(
+                            text = com.example.ui.tr("Hapus Cache Musik (${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)})", "Clear Music Cache (${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)})"),
+                            icon = Icons.Default.DeleteOutline,
+                            onClick = { showMusicCacheConfirm = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            isPrimary = false,
+                            testTag = "btn_clear_music_cache"
+                        )
+                    }
+                    if (showMusicCacheConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showMusicCacheConfirm = false },
+                            containerColor = glass.dialogSurface,
+                            title = {
+                                Text(
+                                    com.example.ui.tr("Hapus cache musik tersimpan?", "Clear saved music cache?"),
+                                    color = glass.textPrimary
+                                )
+                            },
+                            text = {
+                                Text(
+                                    com.example.ui.tr("Sebesar ${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)} akan dihapus: terjemahan lirik dan sampul Koleksi. Lagu dan backup aman. Terjemahan yang sedang tampil berlaku sampai lagu diganti; sesudah itu diterjemahkan ulang.", "${BackupAndRestoreOrchestrator.formatBytes(musicCacheSizeBytes)} will be deleted: lyric translations and Collection covers. Songs and backups are safe. A translation currently shown lasts until the song changes; after that it is translated again."),
+                                    color = glass.textSecondary
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showMusicCacheConfirm = false
+                                        onClearMusicCacheNow()
+                                    },
+                                    modifier = Modifier.testTag("btn_confirm_clear_music_cache")
+                                ) {
+                                    Text(com.example.ui.tr("Hapus", "Delete"), color = glass.statusError)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showMusicCacheConfirm = false }) {
+                                    Text(com.example.ui.tr("Batal", "Cancel"))
+                                }
+                            }
+                        )
+                    }
+                }
             }
             SettingsCategory.CATALOG -> {
                 // Section 4: Katalog Lokal & Snapshot ke Telegram
@@ -2653,19 +2723,36 @@ fun SettingsScreen(
                         if (settings.lyricsTranslationSource == "ai") {
                             val aiScope = rememberCoroutineScope()
                             val aiContext = LocalContext.current
-                            var aiKeyInput by remember { mutableStateOf("") }
-                            var aiKeyVisible by remember { mutableStateOf(false) }
-                            var aiModelInput by remember(settings.lyricsAiModel) {
+                            // Draft: semua perubahan di bagian ini HANYA
+                            // tersimpan lewat tombol Simpan. Keluar sub-
+                            // halaman / pindah tab tanpa Simpan = draft
+                            // dibuang, kembali ke nilai tersimpan (kunci
+                            // remember memakai isActive + nilai tersimpan).
+                            var aiProviderDraft by remember(isActive, settings.lyricsAiProvider) {
+                                mutableStateOf(settings.lyricsAiProvider)
+                            }
+                            var aiKeyInput by remember(isActive, settings.lyricsAiProvider) {
+                                mutableStateOf("")
+                            }
+                            var aiKeyVisible by remember(isActive, settings.lyricsAiProvider) {
+                                mutableStateOf(false)
+                            }
+                            // Kunci tersimpan yang sedang ditampilkan mata;
+                            // hanya di memori layar, tidak pernah di-log.
+                            var aiRevealedSavedKey by remember(isActive, settings.lyricsAiProvider) {
+                                mutableStateOf<String?>(null)
+                            }
+                            var aiModelInput by remember(isActive, settings.lyricsAiModel) {
                                 mutableStateOf(settings.lyricsAiModel)
                             }
-                            var aiBaseUrlInput by remember(settings.lyricsAiBaseUrl) {
+                            var aiBaseUrlInput by remember(isActive, settings.lyricsAiBaseUrl) {
                                 mutableStateOf(settings.lyricsAiBaseUrl)
                             }
-                            var aiTemperature by remember(settings.lyricsAiTemperature) {
+                            var aiTemperature by remember(isActive, settings.lyricsAiTemperature) {
                                 mutableStateOf(settings.lyricsAiTemperature)
                             }
                             var aiCustomInstructionInput by remember(
-                                settings.lyricsAiCustomInstruction
+                                isActive, settings.lyricsAiCustomInstruction
                             ) {
                                 mutableStateOf(settings.lyricsAiCustomInstruction)
                             }
@@ -2689,13 +2776,16 @@ fun SettingsScreen(
                                 ).forEach { (providerId, label) ->
                                     LiquidOptionChip(
                                         label = label,
-                                        selected = settings.lyricsAiProvider == providerId,
+                                        selected = aiProviderDraft == providerId,
                                         onClick = {
-                                            val oldDefault = providerDefaults[settings.lyricsAiProvider] ?: ""
-                                            onChangeLyricsAiProvider(providerId)
+                                            val oldDefault = providerDefaults[aiProviderDraft] ?: ""
+                                            aiProviderDraft = providerId
+                                            aiKeyInput = ""
+                                            aiRevealedSavedKey = null
+                                            aiKeyVisible = false
+                                            aiSavedNote = false
                                             if (aiModelInput.isBlank() || aiModelInput == oldDefault) {
                                                 aiModelInput = providerDefaults[providerId] ?: ""
-                                                onChangeLyricsAiModel(aiModelInput)
                                             }
                                         },
                                         testTag = "lyrics_ai_provider_$providerId"
@@ -2703,16 +2793,27 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(10.dp))
+                            val aiSavedKeyExists = aiProviderDraft in lyricsAiProvidersWithKey
+                            val aiKeyDisplayValue = when {
+                                aiKeyInput.isNotEmpty() -> aiKeyInput
+                                aiRevealedSavedKey != null -> aiRevealedSavedKey!!
+                                aiSavedKeyExists -> com.example.media.ai.LYRICS_AI_MASKED_KEY
+                                else -> ""
+                            }
                             OutlinedTextField(
-                                value = aiKeyInput,
-                                onValueChange = { aiKeyInput = it; aiSavedNote = false },
+                                value = aiKeyDisplayValue,
+                                onValueChange = { newValue ->
+                                    aiKeyInput = com.example.media.ai.lyricsAiKeyInputFromEdit(newValue)
+                                    if (aiKeyInput.isNotEmpty()) aiRevealedSavedKey = null
+                                    aiSavedNote = false
+                                },
                                 modifier = Modifier.fillMaxWidth().testTag("input_lyrics_ai_key"),
                                 label = { Text(com.example.ui.tr("Kunci API", "API Key")) },
                                 placeholder = {
                                     Text(
-                                        if (settings.lyricsAiProvider in lyricsAiProvidersWithKey) {
+                                        if (aiSavedKeyExists) {
                                             com.example.ui.tr(
-                                                "Sudah tersimpan terenkripsi, isi untuk mengganti",
+                                                "Tersimpan terenkripsi, ketik untuk mengganti",
                                                 "Saved encrypted, type to replace"
                                             )
                                         } else {
@@ -2724,12 +2825,39 @@ fun SettingsScreen(
                                     Icon(Icons.Default.Key, contentDescription = null, tint = glass.accentCyan)
                                 },
                                 trailingIcon = {
-                                    IconButton(onClick = { aiKeyVisible = !aiKeyVisible }) {
+                                    IconButton(onClick = {
+                                        when {
+                                            aiRevealedSavedKey != null -> {
+                                                aiRevealedSavedKey = null
+                                                aiKeyVisible = false
+                                            }
+                                            aiKeyInput.isEmpty() && aiSavedKeyExists -> {
+                                                val providerId = aiProviderDraft
+                                                aiScope.launch {
+                                                    val saved = kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO
+                                                    ) {
+                                                        runCatching {
+                                                            com.example.security.SecureTokenStore(
+                                                                aiContext.applicationContext
+                                                            ).getLyricsAiApiKey(providerId)
+                                                        }.getOrNull()
+                                                    }
+                                                    if (!saved.isNullOrBlank()) {
+                                                        aiRevealedSavedKey = saved
+                                                        aiKeyVisible = true
+                                                    }
+                                                }
+                                            }
+                                            else -> aiKeyVisible = !aiKeyVisible
+                                        }
+                                    }) {
                                         Icon(
                                             if (aiKeyVisible) Icons.Default.VisibilityOff
                                             else Icons.Default.Visibility,
                                             contentDescription = com.example.ui.tr(
-                                                "Lihat kunci", "Show key"
+                                                if (aiKeyVisible) "Sembunyikan kunci" else "Lihat kunci",
+                                                if (aiKeyVisible) "Hide key" else "Show key"
                                             ),
                                             tint = glass.textSecondary
                                         )
@@ -2751,13 +2879,13 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth().testTag("input_lyrics_ai_model"),
                                 label = { Text("Model") },
                                 placeholder = {
-                                    Text(providerDefaults[settings.lyricsAiProvider]?.ifBlank { "model" } ?: "model")
+                                    Text(providerDefaults[aiProviderDraft]?.ifBlank { "model" } ?: "model")
                                 },
                                 singleLine = true,
                                 shape = TextFieldShape16,
                                 colors = inputColors
                             )
-                            if (settings.lyricsAiProvider != "gemini") {
+                            if (aiProviderDraft != "gemini") {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedTextField(
                                     value = aiBaseUrlInput,
@@ -2766,7 +2894,7 @@ fun SettingsScreen(
                                     label = { Text("Base URL") },
                                     placeholder = {
                                         Text(
-                                            if (settings.lyricsAiProvider == "openai") {
+                                            if (aiProviderDraft == "openai") {
                                                 "https://api.openai.com/v1"
                                             } else {
                                                 "https://contoh.com/v1"
@@ -2797,7 +2925,7 @@ fun SettingsScreen(
                             Slider(
                                 value = aiTemperature,
                                 onValueChange = { aiTemperature = it },
-                                onValueChangeFinished = { onChangeLyricsAiTemperature(aiTemperature) },
+                                onValueChangeFinished = { aiSavedNote = false },
                                 valueRange = 0f..2f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = glass.accentCyan,
@@ -2872,15 +3000,19 @@ fun SettingsScreen(
                                 LiquidGlassButton(
                                     text = com.example.ui.tr("Simpan", "Save"),
                                     onClick = {
+                                        onChangeLyricsAiProvider(aiProviderDraft)
                                         onChangeLyricsAiModel(aiModelInput)
                                         onChangeLyricsAiBaseUrl(aiBaseUrlInput)
+                                        onChangeLyricsAiTemperature(aiTemperature)
                                         onChangeLyricsAiCustomInstruction(
                                             aiCustomInstructionInput
                                         )
                                         if (aiKeyInput.isNotBlank()) {
-                                            onSaveLyricsAiApiKey(settings.lyricsAiProvider, aiKeyInput)
+                                            onSaveLyricsAiApiKey(aiProviderDraft, aiKeyInput)
                                             aiKeyInput = ""
                                         }
+                                        aiRevealedSavedKey = null
+                                        aiKeyVisible = false
                                         aiSavedNote = true
                                     },
                                     modifier = Modifier.weight(1f),
@@ -2896,7 +3028,7 @@ fun SettingsScreen(
                                         if (!aiTesting) {
                                             aiTesting = true
                                             aiTestResult = null
-                                            val providerId = settings.lyricsAiProvider
+                                            val providerId = aiProviderDraft
                                             val model = aiModelInput
                                             val baseUrl = aiBaseUrlInput
                                             val temperature = aiTemperature
@@ -2980,15 +3112,17 @@ fun SettingsScreen(
                                     testTag = "btn_test_lyrics_ai"
                                 )
                             }
-                            if (settings.lyricsAiProvider in lyricsAiProvidersWithKey) {
+                            if (aiSavedKeyExists) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 LiquidGlassButton(
                                     text = com.example.ui.tr(
                                         "Hapus Kunci Provider Ini", "Delete This Provider's Key"
                                     ),
                                     onClick = {
-                                        onClearLyricsAiApiKey(settings.lyricsAiProvider)
+                                        onClearLyricsAiApiKey(aiProviderDraft)
                                         aiKeyInput = ""
+                                        aiRevealedSavedKey = null
+                                        aiKeyVisible = false
                                         aiSavedNote = false
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -2996,7 +3130,7 @@ fun SettingsScreen(
                                     testTag = "btn_clear_lyrics_ai_key"
                                 )
                             }
-                            if (settings.lyricsAiProvider != "gemini" &&
+                            if (aiProviderDraft != "gemini" &&
                                 aiBaseUrlInput.trim().startsWith("http://")
                             ) {
                                 Spacer(modifier = Modifier.height(8.dp))
