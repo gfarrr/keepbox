@@ -24,6 +24,41 @@ import org.json.JSONObject
 object LyricsTranslator {
     private const val MAX_CACHE_BYTES = 2L * 1024 * 1024
 
+    /** Sumber hasil terjemahan yang benar-benar tampil (jujur soal fallback). */
+    enum class Source { AI, MYMEMORY, MYMEMORY_AI_FAILED, MYMEMORY_AI_NO_KEY }
+
+    data class Result(val lines: List<String>, val source: Source)
+
+    /**
+     * Generasi invalidasi terjemahan di memori player. Naik setiap cache
+     * terjemahan dihapus; player mengamatinya dan membuang hasil lama
+     * tanpa perlu ganti lagu.
+     */
+    private val _invalidationGeneration = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val invalidationGeneration: kotlinx.coroutines.flow.StateFlow<Long> =
+        _invalidationGeneration
+
+    fun invalidateInMemoryTranslations() {
+        _invalidationGeneration.value += 1L
+    }
+
+    /**
+     * Kunci setelan terjemahan untuk invalidasi player: berubah bila
+     * sumber/provider/model/base URL/temperatur/instruksi/bahasa berubah.
+     */
+    internal fun translationSettingsKey(
+        source: String,
+        provider: String,
+        model: String,
+        baseUrl: String,
+        temperature: Float,
+        customInstruction: String,
+        targetLanguage: String
+    ): String = listOf(
+        source, provider, model, baseUrl, temperature.toString(),
+        customInstruction, targetLanguage
+    ).joinToString("|")
+
     const val CACHE_DIR_NAME = "lyrics_translation"
 
     fun cacheDir(context: Context): File = File(context.cacheDir, CACHE_DIR_NAME)
@@ -31,8 +66,12 @@ object LyricsTranslator {
     /** Ukuran cache terjemahan lirik tersimpan (AI + MyMemory). */
     fun cacheSizeBytes(context: Context): Long = directorySizeBytes(cacheDir(context))
 
-    /** Hapus cache terjemahan; mengembalikan (jumlah file, byte dibebaskan). */
-    fun clearCache(context: Context): Pair<Int, Long> = clearDirectory(cacheDir(context))
+    /** Hapus cache terjemahan saja (sampul tidak disentuh). */
+    fun clearCache(context: Context): Pair<Int, Long> {
+        val result = clearDirectory(cacheDir(context))
+        invalidateInMemoryTranslations()
+        return result
+    }
 
     internal fun directorySizeBytes(dir: File): Long =
         if (!dir.exists()) 0L
@@ -52,6 +91,13 @@ object LyricsTranslator {
     }
 
     suspend fun translateLines(context: Context, lines: List<String>, targetLanguage: String = "id"): List<String>? =
+        translateLinesDetailed(context, lines, targetLanguage)?.lines
+
+    suspend fun translateLinesDetailed(
+        context: Context,
+        lines: List<String>,
+        targetLanguage: String = "id"
+    ): Result? =
         withContext(Dispatchers.IO) {
             val clean = lines.map { it.trim() }
             if (clean.all { it.isBlank() }) return@withContext null
@@ -64,7 +110,9 @@ object LyricsTranslator {
             } catch (_: Throwable) {
                 null
             }
+            var fallbackSource = Source.MYMEMORY
             if (settings?.lyricsTranslationSource == "ai") {
+                fallbackSource = Source.MYMEMORY_AI_NO_KEY
                 val apiKey = runCatching {
                     SecureTokenStore(context.applicationContext)
                         .getLyricsAiApiKey(settings.lyricsAiProvider)
@@ -97,7 +145,9 @@ object LyricsTranslator {
                             )
                         ) + ".txt"
                     )
-                    readCache(aiCacheFile, clean.size)?.let { return@withContext it }
+                    readCache(aiCacheFile, clean.size)?.let {
+                        return@withContext Result(it, Source.AI)
+                    }
                     val aiResult = try {
                         LyricsAiTranslator.translateLines(config, apiKey, clean, targetLanguage)
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -107,9 +157,11 @@ object LyricsTranslator {
                     }
                     if (aiResult != null && aiResult.size == clean.size) {
                         writeCache(cacheDir, aiCacheFile, aiResult)
-                        return@withContext aiResult
+                        return@withContext Result(aiResult, Source.AI)
                     }
-                    // AI gagal: jatuh balik diam-diam ke MyMemory di bawah.
+                    // AI gagal: jatuh balik ke MyMemory, tapi sumbernya
+                    // dilaporkan jujur ke player (tidak lagi diam-diam).
+                    fallbackSource = Source.MYMEMORY_AI_FAILED
                 }
             }
 
@@ -118,7 +170,9 @@ object LyricsTranslator {
                 // Kunci lama dipertahankan agar cache MyMemory lama tetap terbaca.
                 cacheKey("$targetLanguage\n" + clean.joinToString("\n")) + ".txt"
             )
-            readCache(cacheFile, clean.size)?.let { return@withContext it }
+            readCache(cacheFile, clean.size)?.let {
+                return@withContext Result(it, fallbackSource)
+            }
             val result = ArrayList<String>(clean.size)
             var index = 0
             while (index < clean.size) {
@@ -136,7 +190,7 @@ object LyricsTranslator {
             }
             if (result.size != clean.size) return@withContext null
             writeCache(cacheDir, cacheFile, result)
-            result
+            Result(result, fallbackSource)
         }
 
     /**
