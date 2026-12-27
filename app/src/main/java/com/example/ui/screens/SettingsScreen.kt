@@ -221,6 +221,7 @@ fun SettingsScreen(
     onChangeLyricsAiModel: (String) -> Unit = {},
     onChangeLyricsAiBaseUrl: (String) -> Unit = {},
     onChangeLyricsAiTemperature: (Float) -> Unit = {},
+    onChangeLyricsAiCustomInstruction: (String) -> Unit = {},
     onSaveLyricsAiApiKey: (String, String) -> Unit = { _, _ -> },
     onClearLyricsAiApiKey: (String) -> Unit = {},
     hiddenItems: List<BackupItemEntity> = emptyList(),
@@ -2663,6 +2664,11 @@ fun SettingsScreen(
                             var aiTemperature by remember(settings.lyricsAiTemperature) {
                                 mutableStateOf(settings.lyricsAiTemperature)
                             }
+                            var aiCustomInstructionInput by remember(
+                                settings.lyricsAiCustomInstruction
+                            ) {
+                                mutableStateOf(settings.lyricsAiCustomInstruction)
+                            }
                             var aiTesting by remember { mutableStateOf(false) }
                             var aiTestResult by remember { mutableStateOf<String?>(null) }
                             var aiSavedNote by remember { mutableStateOf(false) }
@@ -2810,6 +2816,49 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = aiCustomInstructionInput,
+                                onValueChange = {
+                                    aiCustomInstructionInput = it.take(
+                                        com.example.media.ai
+                                            .LYRICS_AI_CUSTOM_INSTRUCTION_MAX_CHARS
+                                    )
+                                    aiSavedNote = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                                    .testTag("input_lyrics_ai_custom_instruction"),
+                                label = {
+                                    Text(
+                                        com.example.ui.tr(
+                                            "Instruksi Tambahan", "Additional Instruction"
+                                        )
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        com.example.ui.tr(
+                                            "cth. terjemahannya harus 100% betul, tetap puitis",
+                                            "e.g. keep it 100% accurate, stay poetic"
+                                        )
+                                    )
+                                },
+                                supportingText = {
+                                    Text(
+                                        com.example.ui.tr(
+                                            "Gaya terjemahan versimu sendiri. Kosongkan untuk bawaan. " +
+                                                "Hasil lama dengan instruksi berbeda diterjemahkan ulang.",
+                                            "Your own translation style. Leave empty for the default. " +
+                                                "Results with a different instruction are translated again."
+                                        )
+                                    )
+                                },
+                                minLines = 2,
+                                maxLines = 4,
+                                shape = TextFieldShape16,
+                                colors = inputColors
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 com.example.ui.tr(
                                     "Lirik dikirim ke provider AI pilihanmu saat terjemahan dimuat, termasuk otomatis bila mode terjemahan masih menyala. Kunci API disimpan terenkripsi di perangkat, terpisah per provider.",
@@ -2825,6 +2874,9 @@ fun SettingsScreen(
                                     onClick = {
                                         onChangeLyricsAiModel(aiModelInput)
                                         onChangeLyricsAiBaseUrl(aiBaseUrlInput)
+                                        onChangeLyricsAiCustomInstruction(
+                                            aiCustomInstructionInput
+                                        )
                                         if (aiKeyInput.isNotBlank()) {
                                             onSaveLyricsAiApiKey(settings.lyricsAiProvider, aiKeyInput)
                                             aiKeyInput = ""
@@ -2848,6 +2900,7 @@ fun SettingsScreen(
                                             val model = aiModelInput
                                             val baseUrl = aiBaseUrlInput
                                             val temperature = aiTemperature
+                                            val customInstruction = aiCustomInstructionInput
                                             val keyInput = aiKeyInput
                                             val target = settings.lyricsTargetLanguage
                                                 .takeIf { it != "off" } ?: "id"
@@ -2868,7 +2921,8 @@ fun SettingsScreen(
                                                                 .fromId(providerId),
                                                             model = model,
                                                             baseUrl = baseUrl,
-                                                            temperature = temperature
+                                                            temperature = temperature,
+                                                            customInstruction = customInstruction
                                                         ),
                                                         key,
                                                         target
