@@ -24,11 +24,38 @@ import org.json.JSONObject
 object LyricsTranslator {
     private const val MAX_CACHE_BYTES = 2L * 1024 * 1024
 
+    const val CACHE_DIR_NAME = "lyrics_translation"
+
+    fun cacheDir(context: Context): File = File(context.cacheDir, CACHE_DIR_NAME)
+
+    /** Ukuran cache terjemahan lirik tersimpan (AI + MyMemory). */
+    fun cacheSizeBytes(context: Context): Long = directorySizeBytes(cacheDir(context))
+
+    /** Hapus cache terjemahan; mengembalikan (jumlah file, byte dibebaskan). */
+    fun clearCache(context: Context): Pair<Int, Long> = clearDirectory(cacheDir(context))
+
+    internal fun directorySizeBytes(dir: File): Long =
+        if (!dir.exists()) 0L
+        else runCatching { dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+            .getOrDefault(0L)
+
+    internal fun clearDirectory(dir: File): Pair<Int, Long> {
+        if (!dir.exists()) return 0 to 0L
+        var count = 0
+        var bytes = 0L
+        runCatching {
+            dir.walkTopDown().filter { it.isFile }.forEach { count++; bytes += it.length() }
+            dir.deleteRecursively()
+            dir.mkdirs()
+        }
+        return count to bytes
+    }
+
     suspend fun translateLines(context: Context, lines: List<String>, targetLanguage: String = "id"): List<String>? =
         withContext(Dispatchers.IO) {
             val clean = lines.map { it.trim() }
             if (clean.all { it.isBlank() }) return@withContext null
-            val cacheDir = File(context.cacheDir, "lyrics_translation").apply { mkdirs() }
+            val cacheDir = cacheDir(context).apply { mkdirs() }
 
             val settings = try {
                 AppPreferencesRepository(context.applicationContext).getSnapshot()
