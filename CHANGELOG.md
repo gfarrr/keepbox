@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.0.2-beta.1 (Build 276)
+- Terjemahan lirik AI kini punya kolom **Instruksi Tambahan** di Pengaturan: tulis gaya terjemahan versimu sendiri (mis. "terjemahannya harus 100% betul, tetap puitis"), tersimpan dan ikut dipakai setiap terjemahan AI termasuk Tes Koneksi. Kosong berarti bawaan seperti sebelumnya. Instruksi dibersihkan jadi satu baris terbatas dan aturan jumlah baris tetap ditegaskan sesudahnya, jadi validasi baris tidak bisa rusak; hasil cache dengan instruksi berbeda diterjemahkan ulang, sedangkan instruksi kosong tetap memakai cache lama. Instruksi ikut tersimpan di index JSON.
+
 ### v2.0.1 (Build 275)
 - Tema warna baru **Abu**: abu-abu netral tenang dengan aksen perak-putih, tersedia mode gelap dan terang di pilihan tema Pengaturan. Tema lama dan tema bawaan tidak berubah; pilihan tema ikut tersimpan di index JSON seperti tema lain.
 
