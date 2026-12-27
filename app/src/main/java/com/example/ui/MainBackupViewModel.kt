@@ -835,8 +835,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _previewCacheSizeBytes = MutableStateFlow(0L)
     val previewCacheSizeBytes: StateFlow<Long> = _previewCacheSizeBytes.asStateFlow()
 
-    private val _musicCacheSizeBytes = MutableStateFlow(0L)
-    val musicCacheSizeBytes: StateFlow<Long> = _musicCacheSizeBytes.asStateFlow()
+    private val _lyricsTranslationCacheSizeBytes = MutableStateFlow(0L)
+    val lyricsTranslationCacheSizeBytes: StateFlow<Long> =
+        _lyricsTranslationCacheSizeBytes.asStateFlow()
+
+    private val _coverCacheSizeBytes = MutableStateFlow(0L)
+    val coverCacheSizeBytes: StateFlow<Long> = _coverCacheSizeBytes.asStateFlow()
 
     private var pairingPollJob: Job? = null
     private var activePreviewJob: Job? = null
@@ -2004,7 +2008,10 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         lastPreviewCacheRefreshAtMs = System.currentTimeMillis()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _previewCacheSizeBytes.value = locator.orchestrator.calculatePreviewCacheSizeBytes()
-            _musicCacheSizeBytes.value = locator.orchestrator.calculateMusicCacheSizeBytes()
+            _lyricsTranslationCacheSizeBytes.value =
+                locator.orchestrator.calculateLyricsTranslationCacheSizeBytes()
+            _coverCacheSizeBytes.value =
+                locator.orchestrator.calculateCoverCacheSizeBytes()
         }
     }
 
@@ -4450,12 +4457,26 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun clearMusicCacheManual() {
+    fun clearLyricsTranslationCacheManual() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val (deletedCount, freedBytes) = locator.orchestrator.clearMusicCacheNow()
-            _musicCacheSizeBytes.value = locator.orchestrator.calculateMusicCacheSizeBytes()
-            val formattedSize = com.example.backup.BackupAndRestoreOrchestrator.formatBytes(freedBytes)
-            postMessage(tr("Cache musik tersimpan dihapus ($deletedCount file, $formattedSize dibebaskan). Terjemahan & sampul dibuat ulang saat dibutuhkan.", "Saved music cache deleted ($deletedCount files, $formattedSize freed). Translations & covers are rebuilt when needed."))
+            val (deletedCount, freedBytes) =
+                locator.orchestrator.clearLyricsTranslationCacheNow()
+            _lyricsTranslationCacheSizeBytes.value =
+                locator.orchestrator.calculateLyricsTranslationCacheSizeBytes()
+            val formattedSize =
+                com.example.backup.BackupAndRestoreOrchestrator.formatBytes(freedBytes)
+            postMessage(tr("Cache terjemahan lirik dihapus ($deletedCount file, $formattedSize dibebaskan). Sampul Koleksi tetap utuh; terjemahan dibuat ulang saat dibutuhkan.", "Lyric translation cache deleted ($deletedCount files, $formattedSize freed). Collection covers stay intact; translations are rebuilt when needed."))
+        }
+    }
+
+    fun clearCoverCacheManual() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val (deletedCount, freedBytes) = locator.orchestrator.clearCoverCacheNow()
+            _coverCacheSizeBytes.value =
+                locator.orchestrator.calculateCoverCacheSizeBytes()
+            val formattedSize =
+                com.example.backup.BackupAndRestoreOrchestrator.formatBytes(freedBytes)
+            postMessage(tr("Cache sampul dihapus ($deletedCount file, $formattedSize dibebaskan). Terjemahan lirik tetap utuh; sampul dibuat ulang saat dibutuhkan.", "Cover cache deleted ($deletedCount files, $formattedSize freed). Lyric translations stay intact; covers are rebuilt when needed."))
         }
     }
 
