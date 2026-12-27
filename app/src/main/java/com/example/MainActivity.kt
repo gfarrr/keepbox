@@ -1126,6 +1126,7 @@ private fun SettingsRoute(
         onChangeLyricsAiModel = viewModel::setLyricsAiModel,
         onChangeLyricsAiBaseUrl = viewModel::setLyricsAiBaseUrl,
         onChangeLyricsAiTemperature = viewModel::setLyricsAiTemperature,
+        onChangeLyricsAiCustomInstruction = viewModel::setLyricsAiCustomInstruction,
         onSaveLyricsAiApiKey = viewModel::saveLyricsAiApiKey,
         onClearLyricsAiApiKey = viewModel::clearLyricsAiApiKey,
         onChangeThemeColorPreset = viewModel::setThemeColorPreset,
