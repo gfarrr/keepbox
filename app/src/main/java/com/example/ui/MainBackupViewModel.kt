@@ -835,6 +835,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _previewCacheSizeBytes = MutableStateFlow(0L)
     val previewCacheSizeBytes: StateFlow<Long> = _previewCacheSizeBytes.asStateFlow()
 
+    private val _musicCacheSizeBytes = MutableStateFlow(0L)
+    val musicCacheSizeBytes: StateFlow<Long> = _musicCacheSizeBytes.asStateFlow()
+
     private var pairingPollJob: Job? = null
     private var activePreviewJob: Job? = null
     private var activeStreamObserverJob: Job? = null
@@ -2001,6 +2004,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         lastPreviewCacheRefreshAtMs = System.currentTimeMillis()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _previewCacheSizeBytes.value = locator.orchestrator.calculatePreviewCacheSizeBytes()
+            _musicCacheSizeBytes.value = locator.orchestrator.calculateMusicCacheSizeBytes()
         }
     }
 
@@ -4443,6 +4447,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 message = "Membersihkan $deletedCount file cache lama, membebaskan total $formattedSize memori penyimpanan."
             )
             postMessage(tr("Cache pratinjau berhasil dihapus ($deletedCount file, $formattedSize dibebaskan).", "Preview cache deleted ($deletedCount files, $formattedSize freed)."))
+        }
+    }
+
+    fun clearMusicCacheManual() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val (deletedCount, freedBytes) = locator.orchestrator.clearMusicCacheNow()
+            _musicCacheSizeBytes.value = locator.orchestrator.calculateMusicCacheSizeBytes()
+            val formattedSize = com.example.backup.BackupAndRestoreOrchestrator.formatBytes(freedBytes)
+            postMessage(tr("Cache musik tersimpan dihapus ($deletedCount file, $formattedSize dibebaskan). Terjemahan & sampul dibuat ulang saat dibutuhkan.", "Saved music cache deleted ($deletedCount files, $formattedSize freed). Translations & covers are rebuilt when needed."))
         }
     }
 
