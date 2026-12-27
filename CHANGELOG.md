@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.0.2-beta.3 (Build 278)
+- **Hapus cache kini terpisah:** Pengaturan punya kartu **Cache Terjemahan Lirik** dan **Cache Sampul & Thumbnail** sendiri-sendiri, masing-masing dengan ukuran dan dialog konfirmasi. Menghapus terjemahan tidak lagi membuat sampul musik serta thumbnail foto & video di Koleksi hilang/loading ulang, dan menghapus sampul/thumbnail tidak menyentuh terjemahan lirik.
+- **Terjemahan di player ikut segar:** mengganti instruksi tambahan, sumber/provider/model/temperatur terjemahan, atau menghapus cache terjemahan langsung membuang hasil lama yang sedang tampil dan menerjemahkan ulang bila terjemahan menyala — tidak perlu ganti lagu dulu.
+- **Sumber terjemahan jujur:** halaman lirik menampilkan penanda kecil sumber hasil yang tampil — AI, MyMemory, "AI gagal, memakai MyMemory", atau "Kunci AI kosong, memakai MyMemory" — jadi fallback tidak lagi diam-diam.
+
 ### v2.0.2-beta.2 (Build 277)
 - **Hapus Cache Musik Tersimpan** di Pengaturan → Cache Pratinjau: kartu baru menunjukkan ukuran terjemahan lirik dan sampul Koleksi yang tersimpan di HP, dengan dialog konfirmasi berisi ukurannya sebelum menghapus. Lagu, file, dan backup Telegram tidak disentuh; terjemahan dan sampul dibuat ulang saat dibutuhkan (terjemahan AI memakai kuota lagi), dan terjemahan yang sedang tampil berlaku sampai lagu diganti.
 - **Setelan Terjemahan AI tidak lagi berubah diam-diam:** provider, model, base URL, temperatur, instruksi tambahan, dan kunci API kini hanya tersimpan saat tombol **Simpan** ditekan. Keluar sub-halaman atau pindah tab tanpa Simpan membuang perubahan dan kembali ke nilai tersimpan.
