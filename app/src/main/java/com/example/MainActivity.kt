@@ -1021,7 +1021,8 @@ private fun SettingsRoute(
     val loggingBotForm by viewModel.loggingBotForm.collectAsStateWithLifecycle()
     val monitoredFolders by viewModel.monitoredFolders.collectAsStateWithLifecycle()
     val previewCacheSizeBytes by viewModel.previewCacheSizeBytes.collectAsStateWithLifecycle()
-    val musicCacheSizeBytes by viewModel.musicCacheSizeBytes.collectAsStateWithLifecycle()
+    val lyricsTranslationCacheSizeBytes by viewModel.lyricsTranslationCacheSizeBytes.collectAsStateWithLifecycle()
+    val coverCacheSizeBytes by viewModel.coverCacheSizeBytes.collectAsStateWithLifecycle()
     val isBatteryOptimized by viewModel.isBatteryOptimized.collectAsStateWithLifecycle()
     val notificationBot by viewModel.notificationBotStatus.collectAsStateWithLifecycle()
     val notificationBotForm by viewModel.notificationBotForm.collectAsStateWithLifecycle()
@@ -1141,8 +1142,10 @@ private fun SettingsRoute(
         onDeleteHiddenItem = viewModel::requestDeleteCollectionItem,
         previewCacheSizeBytes = previewCacheSizeBytes,
         onClearPreviewCacheNow = viewModel::clearPreviewCacheManual,
-        musicCacheSizeBytes = musicCacheSizeBytes,
-        onClearMusicCacheNow = viewModel::clearMusicCacheManual,
+        lyricsTranslationCacheSizeBytes = lyricsTranslationCacheSizeBytes,
+        onClearLyricsTranslationCacheNow = viewModel::clearLyricsTranslationCacheManual,
+        coverCacheSizeBytes = coverCacheSizeBytes,
+        onClearCoverCacheNow = viewModel::clearCoverCacheManual,
         onSelectAutoClearCacheInterval = viewModel::updateAutoClearCacheInterval,
         bottomContentPadding = bottomContentPadding,
         isActive = isTabActive
