@@ -6981,35 +6981,51 @@ class BackupAndRestoreOrchestrator(
      * Off, 5 menit, 15 menit, 30 menit, 1 jam, 5 jam, atau 24 jam.
      */
     /**
-     * Cache musik tersimpan: terjemahan lirik (cacheDir/lyrics_translation)
-     * + sampul persisten Koleksi (filesDir/collection_covers). Cache
-     * pratinjau media TIDAK termasuk (punya tombol sendiri di atas) dan
-     * file lagu/backup tidak pernah disentuh.
+     * Cache terjemahan lirik dan cache sampul Koleksi dipisah: menghapus
+     * terjemahan tidak lagi membuat thumbnail/sampul Koleksi loading ulang,
+     * dan sebaliknya. Cache pratinjau media punya tombol sendiri; file
+     * lagu/backup tidak pernah disentuh.
      */
-    private fun musicCacheFolders(): List<File> = listOf(
-        com.example.media.LyricsTranslator.cacheDir(context),
-        File(context.filesDir, "collection_covers")
-    )
+    private fun lyricsTranslationCacheFolder(): File =
+        com.example.media.LyricsTranslator.cacheDir(context)
 
-    suspend fun calculateMusicCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
-        musicCacheFolders().sumOf { com.example.media.LyricsTranslator.directorySizeBytes(it) }
+    private fun coverCacheFolder(): File = File(context.filesDir, "collection_covers")
+
+    suspend fun calculateLyricsTranslationCacheSizeBytes(): Long =
+        withContext(Dispatchers.IO) {
+            com.example.media.LyricsTranslator.directorySizeBytes(lyricsTranslationCacheFolder())
+        }
+
+    suspend fun calculateCoverCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
+        com.example.media.LyricsTranslator.directorySizeBytes(coverCacheFolder())
     }
 
-    /** Mengembalikan (jumlah file, byte dibebaskan). Sampul dibuat ulang saat dibutuhkan. */
-    suspend fun clearMusicCacheNow(): Pair<Int, Long> = withContext(Dispatchers.IO) {
-        var count = 0
-        var bytes = 0L
-        for (folder in musicCacheFolders()) {
-            val (c, b) = com.example.media.LyricsTranslator.clearDirectory(folder)
-            count += c; bytes += b
+    /** Hapus cache terjemahan lirik saja; sampul Koleksi tetap utuh. */
+    suspend fun clearLyricsTranslationCacheNow(): Pair<Int, Long> =
+        withContext(Dispatchers.IO) {
+            val (count, bytes) =
+                com.example.media.LyricsTranslator.clearCache(context)
+            logger.log(
+                level = "INFO",
+                category = "CACHE",
+                title = "Cache Terjemahan Lirik Dihapus",
+                message = "Menghapus $count file cache terjemahan lirik, " +
+                    "${formatBytes(bytes)} dibebaskan. Sampul Koleksi tidak disentuh."
+            )
+            count to bytes
         }
+
+    /** Hapus cache sampul Koleksi saja; terjemahan lirik tetap utuh. */
+    suspend fun clearCoverCacheNow(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val (count, bytes) =
+            com.example.media.LyricsTranslator.clearDirectory(coverCacheFolder())
         runCatching { CollectionCoverMemoryCache.clear() }
-        runCatching { BackupMediaMetadataHelper.clearParsedLyricsCache() }
         logger.log(
             level = "INFO",
             category = "CACHE",
-            title = "Cache Musik Tersimpan Dihapus",
-            message = "Menghapus $count file cache musik (terjemahan lirik + sampul), ${formatBytes(bytes)} dibebaskan."
+            title = "Cache Sampul Dihapus",
+            message = "Menghapus $count file cache sampul Koleksi, " +
+                "${formatBytes(bytes)} dibebaskan. Terjemahan lirik tidak disentuh."
         )
         count to bytes
     }
