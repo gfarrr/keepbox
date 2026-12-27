@@ -1535,6 +1535,10 @@ object BackupMediaMetadataHelper {
         return cleanText to rawSegments
     }
 
+    fun clearParsedLyricsCache() {
+        synchronized(parsedLyricsCache) { parsedLyricsCache.clear() }
+    }
+
     fun parseLyricsLinesCached(rawLyrics: String?): List<AudioLyricLine> {
         if (rawLyrics.isNullOrBlank()) return emptyList()
         synchronized(parsedLyricsCache) {

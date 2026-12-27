@@ -6980,6 +6980,40 @@ class BackupAndRestoreOrchestrator(
      * Menjalankan penghapusan cache pratinjau otomatis sesuai interval pilihan pengguna:
      * Off, 5 menit, 15 menit, 30 menit, 1 jam, 5 jam, atau 24 jam.
      */
+    /**
+     * Cache musik tersimpan: terjemahan lirik (cacheDir/lyrics_translation)
+     * + sampul persisten Koleksi (filesDir/collection_covers). Cache
+     * pratinjau media TIDAK termasuk (punya tombol sendiri di atas) dan
+     * file lagu/backup tidak pernah disentuh.
+     */
+    private fun musicCacheFolders(): List<File> = listOf(
+        com.example.media.LyricsTranslator.cacheDir(context),
+        File(context.filesDir, "collection_covers")
+    )
+
+    suspend fun calculateMusicCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
+        musicCacheFolders().sumOf { com.example.media.LyricsTranslator.directorySizeBytes(it) }
+    }
+
+    /** Mengembalikan (jumlah file, byte dibebaskan). Sampul dibuat ulang saat dibutuhkan. */
+    suspend fun clearMusicCacheNow(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        var count = 0
+        var bytes = 0L
+        for (folder in musicCacheFolders()) {
+            val (c, b) = com.example.media.LyricsTranslator.clearDirectory(folder)
+            count += c; bytes += b
+        }
+        runCatching { CollectionCoverMemoryCache.clear() }
+        runCatching { BackupMediaMetadataHelper.clearParsedLyricsCache() }
+        logger.log(
+            level = "INFO",
+            category = "CACHE",
+            title = "Cache Musik Tersimpan Dihapus",
+            message = "Menghapus $count file cache musik (terjemahan lirik + sampul), ${formatBytes(bytes)} dibebaskan."
+        )
+        count to bytes
+    }
+
     suspend fun runAutoClearPreviewCacheIfDue(nowMillis: Long = System.currentTimeMillis()): Boolean = withContext(Dispatchers.IO) {
         val snap = preferences.getSnapshot()
         val intervalMs = snap.autoClearCacheInterval.intervalMillis
