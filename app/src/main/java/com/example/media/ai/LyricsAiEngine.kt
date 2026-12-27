@@ -27,6 +27,18 @@ enum class LyricsAiProvider(val id: String, val defaultModel: String, val defaul
 
 const val LYRICS_AI_CUSTOM_INSTRUCTION_MAX_CHARS = 500
 
+/** Tampilan kunci API tersimpan sebelum mata ditekan. Bukan kunci asli. */
+const val LYRICS_AI_MASKED_KEY = "••••••••••••"
+
+/**
+ * Hasil edit kolom kunci saat tampilan masih bertopeng: ketikan pengguna
+ * sesudah topeng adalah kunci baru, topengnya sendiri tidak pernah
+ * dianggap kunci (tidak boleh tersimpan/terkirim/log).
+ */
+fun lyricsAiKeyInputFromEdit(newValue: String): String =
+    if (newValue == LYRICS_AI_MASKED_KEY) ""
+    else newValue.removePrefix(LYRICS_AI_MASKED_KEY)
+
 /**
  * Bersihkan instruksi tambahan pengguna sebelum masuk prompt: semua
  * whitespace (termasuk baris baru) diruntuhkan jadi satu spasi agar
