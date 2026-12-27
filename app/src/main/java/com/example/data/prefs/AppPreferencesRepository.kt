@@ -227,6 +227,9 @@ data class BackupSettingsState(
     val lyricsAiModel: String = "",
     val lyricsAiBaseUrl: String = "",
     val lyricsAiTemperature: Float = 0.3f,
+    // Instruksi gaya tambahan pengguna untuk prompt terjemahan AI.
+    // Kosong secara bawaan; dibersihkan/dibatasi sebelum masuk prompt.
+    val lyricsAiCustomInstruction: String = "",
     // Menu atas Koleksi yang disembunyikan pengguna (tampilan saja).
     val collectionHiddenMenus: Set<String> = emptySet(),
     // Mode Performa pilihan pengguna: efek visual diringankan.
@@ -337,6 +340,7 @@ class AppPreferencesRepository(private val context: Context) {
         val LYRICS_AI_MODEL = stringPreferencesKey("lyrics_ai_model_v1")
         val LYRICS_AI_BASE_URL = stringPreferencesKey("lyrics_ai_base_url_v1")
         val LYRICS_AI_TEMPERATURE = floatPreferencesKey("lyrics_ai_temperature_v1")
+        val LYRICS_AI_CUSTOM_INSTRUCTION = stringPreferencesKey("lyrics_ai_custom_instruction_v1")
         val COLLECTION_HIDDEN_MENUS = stringSetPreferencesKey("collection_hidden_menus_v1")
         val PERSISTED_PENDING_MEDIA_URIS = stringSetPreferencesKey("persisted_pending_media_uris_v3")
         val PERSISTED_DIRTY_MEDIA_EVENT = booleanPreferencesKey("persisted_dirty_media_event_v4")
@@ -475,6 +479,9 @@ class AppPreferencesRepository(private val context: Context) {
             lyricsAiModel = prefs[Keys.LYRICS_AI_MODEL] ?: "",
             lyricsAiBaseUrl = prefs[Keys.LYRICS_AI_BASE_URL] ?: "",
             lyricsAiTemperature = (prefs[Keys.LYRICS_AI_TEMPERATURE] ?: 0.3f).coerceIn(0f, 2f),
+            lyricsAiCustomInstruction = com.example.media.ai.sanitizeLyricsAiCustomInstruction(
+                prefs[Keys.LYRICS_AI_CUSTOM_INSTRUCTION] ?: ""
+            ),
             collectionHiddenMenus = prefs[Keys.COLLECTION_HIDDEN_MENUS] ?: emptySet(),
             performanceModeEnabled = prefs[Keys.PERFORMANCE_MODE_ENABLED] ?: false
         )
@@ -763,6 +770,15 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLyricsAiCustomInstruction(instruction: String) {
+        val clean = com.example.media.ai.sanitizeLyricsAiCustomInstruction(instruction)
+        latestCachedSnapshot = latestCachedSnapshot.copy(lyricsAiCustomInstruction = clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LYRICS_AI_CUSTOM_INSTRUCTION] = clean
+            latestCachedSnapshot = mapPreferences(prefs)
+        }
+    }
+
     suspend fun setDarkThemeMode(mode: String) {
         latestCachedSnapshot = latestCachedSnapshot.copy(darkThemeMode = mode)
         context.dataStore.edit { prefs ->
@@ -844,6 +860,8 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.LYRICS_AI_MODEL] = imported.lyricsAiModel
             prefs[Keys.LYRICS_AI_BASE_URL] = imported.lyricsAiBaseUrl
             prefs[Keys.LYRICS_AI_TEMPERATURE] = imported.lyricsAiTemperature.coerceIn(0f, 2f)
+            prefs[Keys.LYRICS_AI_CUSTOM_INSTRUCTION] =
+                com.example.media.ai.sanitizeLyricsAiCustomInstruction(imported.lyricsAiCustomInstruction)
             prefs[Keys.COLLECTION_HIDDEN_MENUS] = imported.collectionHiddenMenus
             prefs[Keys.PERFORMANCE_MODE_ENABLED] = imported.performanceModeEnabled
             latestCachedSnapshot = mapPreferences(prefs)
