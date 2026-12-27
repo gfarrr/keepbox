@@ -48,7 +48,8 @@ object LyricsTranslator {
                         provider = provider,
                         model = settings.lyricsAiModel,
                         baseUrl = settings.lyricsAiBaseUrl,
-                        temperature = settings.lyricsAiTemperature
+                        temperature = settings.lyricsAiTemperature,
+                        customInstruction = settings.lyricsAiCustomInstruction
                     )
                     val tempBucket = when {
                         config.effectiveTemperature <= 0.5f -> "rendah"
@@ -58,9 +59,15 @@ object LyricsTranslator {
                     val aiCacheFile = File(
                         cacheDir,
                         cacheKey(
-                            "ai|${provider.id}|${config.effectiveBaseUrl}|" +
-                                "${config.effectiveModel}|$tempBucket|" +
-                                "$targetLanguage\n" + clean.joinToString("\n")
+                            aiCacheKeyMaterial(
+                                providerId = provider.id,
+                                baseUrl = config.effectiveBaseUrl,
+                                model = config.effectiveModel,
+                                tempBucket = tempBucket,
+                                customInstruction = config.effectiveCustomInstruction,
+                                targetLanguage = targetLanguage,
+                                lines = clean
+                            )
                         ) + ".txt"
                     )
                     readCache(aiCacheFile, clean.size)?.let { return@withContext it }
@@ -104,6 +111,26 @@ object LyricsTranslator {
             writeCache(cacheDir, cacheFile, result)
             result
         }
+
+    /**
+     * Bahan kunci cache AI. Instruksi tambahan ikut membedakan hasil;
+     * instruksi kosong mempertahankan format kunci lama agar cache yang
+     * sudah ada tetap terbaca.
+     */
+    internal fun aiCacheKeyMaterial(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        tempBucket: String,
+        customInstruction: String,
+        targetLanguage: String,
+        lines: List<String>
+    ): String {
+        val instructionSegment =
+            if (customInstruction.isBlank()) "" else "instr:$customInstruction|"
+        return "ai|$providerId|$baseUrl|$model|$tempBucket|" +
+            instructionSegment + "$targetLanguage\n" + lines.joinToString("\n")
+    }
 
     private fun cacheKey(raw: String): String =
         MessageDigest.getInstance("SHA-256")
