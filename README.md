@@ -12,11 +12,20 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.0.1** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.0.2** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.0.2
+
+- **instruksi tambahan terjemahan AI** — sekarang kamu bisa nulis sendiri gaya terjemahan liriknya, misal puitis dan alami jangan harfiah kata per kata. kosongin aja kalau mau bawaan seperti sebelumnya.
+- **setelan terjemahan nggak berubah diam-diam lagi** — provider, model, temperatur, instruksi, dan kunci API cuma tersimpan kalau tombol Simpan ditekan. keluar tanpa simpan ya balik ke awal.
+- **kunci API tampil ••••** — biar kelihatan ada isinya, ada tombol mata buat lihat/sembunyiin.
+- **hapus cache pisah-pisah** — cache terjemahan lirik sendiri, cache sampul & thumbnail (sampul musik, thumbnail foto & video) sendiri. hapus terjemahan nggak bikin thumbnail koleksi loading ulang lagi.
+- **terjemahan di player ikut segar** — ganti instruksi/setelan atau hapus cache terjemahan, hasil lama yang lagi tampil langsung diganti, nggak perlu ganti lagu dulu. halaman lirik juga nunjukin sumber terjemahannya jujur-jujuran: AI, MyMemory, atau AI gagal lalu pakai MyMemory.
+- tema Abu dari v2.0.1 dan semua yang baru di v2.0.0 di bawah ini tetap ada.
 
 ## yang baru di v2.0.1
 
