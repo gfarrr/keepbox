@@ -22,6 +22,8 @@ import com.example.ServiceLocator
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.prefs.BackupSettingsState
 import com.example.media.BackgroundMusicState
+import com.example.ui.theme.widgetThemePalette
+import androidx.compose.ui.graphics.toArgb
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,7 +51,12 @@ data class KeepboxWidgetState(
     val coverTopArgb: Int = 0,
     val coverBottomArgb: Int = 0,
     val coverAccentArgb: Int = 0,
-    val adaptiveColor: Boolean = false
+    val adaptiveColor: Boolean = false,
+    /** Warna tema app terpilih; hanya untuk widget 2x2. */
+    val themeName: String = "SENJA_CYAN",
+    val themeTopArgb: Int = 0xFF04101D.toInt(),
+    val themeBottomArgb: Int = 0xFF150E13.toInt(),
+    val themeAccentArgb: Int = 0xFF14C8F5.toInt()
 ) {
     val hasSong: Boolean get() = !songTitle.isNullOrBlank()
     val statusText: String
@@ -77,6 +84,12 @@ data class KeepboxWidgetState(
         get() = widgetDarkenForText(widgetCompositeOverDark(coverBottomArgb))
     /** Aksen yang cukup terang untuk teks status di atas latar gelap. */
     val effectiveAccentArgb: Int get() = widgetReadableAccent(coverAccentArgb)
+    /** Latar 2x2 dari tema app, digelapkan agar teks putih tetap terbaca. */
+    val effectiveThemeTopArgb: Int
+        get() = widgetDarkenForText(widgetCompositeOverDark(themeTopArgb))
+    val effectiveThemeBottomArgb: Int
+        get() = widgetDarkenForText(widgetCompositeOverDark(themeBottomArgb))
+    val effectiveThemeAccentArgb: Int get() = widgetReadableAccent(themeAccentArgb)
 }
 
 /** Luminansi relatif sRGB (0..1), murni aritmetika ARGB agar bisa dites. */
@@ -294,6 +307,7 @@ object KeepboxWidgetUpdater {
     ): KeepboxWidgetState {
         val preview = music.previewState
         val palette = music.coverPalette
+        val theme = widgetThemePalette(settings.themeColorPreset)
         val title = preview?.audioTitle?.takeIf { it.isNotBlank() }
             ?: music.activeItem?.displayName?.substringBeforeLast('.')
                 ?.takeIf { it.isNotBlank() }
@@ -310,7 +324,11 @@ object KeepboxWidgetUpdater {
             coverBottomArgb = palette.panelBottomColorArgb,
             coverAccentArgb = palette.accentColorArgb,
             // Warna adaptif hanya bila ada lagu dan paletnya dari sampul asli.
-            adaptiveColor = title != null && palette.isFromCover
+            adaptiveColor = title != null && palette.isFromCover,
+            themeName = settings.themeColorPreset,
+            themeTopArgb = theme.bgTop.toArgb(),
+            themeBottomArgb = theme.glassSurfaceElevated.toArgb(),
+            themeAccentArgb = theme.accentCyan.toArgb()
         )
     }
 
@@ -342,6 +360,17 @@ object KeepboxWidgetUpdater {
             R.id.widget_status_dot,
             if (state.standby) R.drawable.widget_dot_on else R.drawable.widget_dot_off
         )
+        // 2x2 mengikuti tema app (bukan sampul); scrim menjaga teks terbaca.
+        views.setImageViewBitmap(
+            R.id.widget_status_bg,
+            gradientBackground(
+                state.effectiveThemeTopArgb,
+                state.effectiveThemeBottomArgb,
+                state.effectiveThemeAccentArgb,
+                240, 240
+            )
+        )
+        views.setTextColor(R.id.widget_status, state.effectiveThemeAccentArgb)
         views.setOnClickPendingIntent(R.id.widget_status_root, openAppIntent(context))
         return views
     }
@@ -399,7 +428,15 @@ object KeepboxWidgetUpdater {
         // Latar adaptif warna sampul + scrim gelap agar teks tetap terbaca;
         // tanpa lagu/palet sampul, kembali ke kaca Senja Cyan bawaan.
         if (state.adaptiveColor) {
-            views.setImageViewBitmap(R.id.widget_bg_image, adaptiveBackground(state))
+            views.setImageViewBitmap(
+                R.id.widget_bg_image,
+                gradientBackground(
+                    state.effectiveBgTopArgb,
+                    state.effectiveBgBottomArgb,
+                    state.effectiveAccentArgb,
+                    360, 180
+                )
+            )
             views.setTextColor(R.id.widget_status, state.effectiveAccentArgb)
         } else {
             views.setImageViewResource(R.id.widget_bg_image, R.drawable.widget_background)
@@ -423,9 +460,13 @@ object KeepboxWidgetUpdater {
      * ditambah scrim hitam gradien di atasnya, sudut membulat + tepi aksen.
      * Bitmap kecil agar transaksi RemoteViews tetap ringan.
      */
-    private fun adaptiveBackground(state: KeepboxWidgetState): Bitmap {
-        val width = 360
-        val height = 180
+    private fun gradientBackground(
+        topArgb: Int,
+        bottomArgb: Int,
+        accentArgb: Int,
+        width: Int,
+        height: Int
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val rect = RectF(1f, 1f, width - 1f, height - 1f)
@@ -433,7 +474,7 @@ object KeepboxWidgetUpdater {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, width.toFloat(), height.toFloat(),
-                state.effectiveBgTopArgb, state.effectiveBgBottomArgb,
+                topArgb, bottomArgb,
                 Shader.TileMode.CLAMP
             )
         }
@@ -449,7 +490,7 @@ object KeepboxWidgetUpdater {
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
-            color = (state.effectiveAccentArgb and 0x00FFFFFF) or 0x59000000
+            color = (accentArgb and 0x00FFFFFF) or 0x59000000
         }
         canvas.drawRoundRect(rect, radius, radius, stroke)
         return bitmap
