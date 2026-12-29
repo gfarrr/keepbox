@@ -151,6 +151,20 @@
                 android:resource="@xml/keepbox_widget_info" />
         </receiver>
 
+        <!-- Widget kecil 2x2: status + jumlah/ukuran file saja, tanpa musik -->
+        <receiver
+            android:name=".widget.KeepboxStatusWidgetProvider"
+            android:enabled="true"
+            android:exported="false"
+            android:label="@string/widget_status_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/keepbox_widget_status_info" />
+        </receiver>
+
         <!-- FileProvider for opening backed-up files directly in supported 3rd-party applications -->
         <provider
             android:name="androidx.core.content.FileProvider"
