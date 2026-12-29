@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.1.0-beta.4 (Build 284)
+- **Widget 4x2 tanpa musik mengikuti tema app:** bila tidak ada lagu yang aktif (atau lagu tanpa sampul), widget besar 4x2 kini latar dan aksennya mengikuti tema warna yang dipilih di Pengaturan — sama seperti widget 2x2 — bukan lagi warna bawaan tetap. Saat lagu bersampul aktif, widget tetap mengikuti warna sampulnya. Warna tetap digelapkan dan dilapisi scrim agar teks terbaca.
+
 ### v2.1.0-beta.3 (Build 283)
 - **Widget 2x2 mengikuti tema app:** widget kecil 2x2 kini latar dan aksennya mengikuti tema warna yang dipilih di Pengaturan (Senja Cyan, Abu, dan lainnya), digelapkan dan dilapisi scrim agar teks tetap terbaca; mengganti tema langsung mengubah warna widget. Widget 4x2 tetap mengikuti warna sampul lagu yang aktif seperti sebelumnya.
 
