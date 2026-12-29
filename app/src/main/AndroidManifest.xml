@@ -137,6 +137,20 @@
             </intent-filter>
         </service>
 
+        <!-- Widget layar utama: status siaga + mini player, tanpa tombol backup -->
+        <receiver
+            android:name=".widget.KeepboxWidgetProvider"
+            android:enabled="true"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/keepbox_widget_info" />
+        </receiver>
+
         <!-- FileProvider for opening backed-up files directly in supported 3rd-party applications -->
         <provider
             android:name="androidx.core.content.FileProvider"
