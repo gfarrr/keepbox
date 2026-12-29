@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.1.0-beta.2 (Build 282)
+- **Widget 2x2 baru + warna adaptif:** kini ada widget kecil 2x2 berisi status Siaga serta jumlah dan ukuran file aman saja — tanpa musik. Widget 4x2 yang ada musiknya kini latarnya mengikuti warna sampul lagu yang aktif, digelapkan dan dilapisi scrim gelap agar teks putih tetap terbaca jelas walau sampulnya terang; tanpa lagu atau sampul, tampilannya kembali ke kaca Senja Cyan seperti sebelumnya.
+
 ### v2.1.0-beta.1 (Build 281)
 - **Widget layar utama:** widget Keepbox baru menampilkan status Siaga, jumlah file aman beserta total ukurannya, dan mini player musik (sampul, judul/artis, tombol play/pause dan next). Mengetuk widget membuka aplikasi. Sengaja tanpa tombol backup karena backup Keepbox berjalan otomatis. Widget diperbarui saat status backup, pengaturan, atau lagu berubah — tanpa polling berkala agar hemat baterai.
 
