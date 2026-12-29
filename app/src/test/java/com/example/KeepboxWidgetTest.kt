@@ -87,6 +87,36 @@ class KeepboxWidgetTest {
     }
 
     @Test
+    fun `widget 4x2 tanpa musik mengikuti tema app`() {
+        val abu = widgetThemePalette("ABU")
+        val noSong = KeepboxWidgetState(
+            songTitle = null,
+            adaptiveColor = false,
+            themeName = "ABU",
+            themeTopArgb = abu.bgTop.toArgb(),
+            themeBottomArgb = abu.glassSurfaceElevated.toArgb(),
+            themeAccentArgb = abu.accentCyan.toArgb()
+        )
+        assertEquals(noSong.effectiveThemeTopArgb, noSong.musicWidgetTopArgb)
+        assertEquals(noSong.effectiveThemeBottomArgb, noSong.musicWidgetBottomArgb)
+        assertEquals(noSong.effectiveThemeAccentArgb, noSong.musicWidgetAccentArgb)
+        assertTrue(widgetContrastWithWhite(noSong.musicWidgetTopArgb) >= 4.5)
+        // Lagu ada tapi palet bukan dari sampul: tetap tema app.
+        val noCover = noSong.copy(songTitle = "Lagu", adaptiveColor = false)
+        assertEquals(noCover.effectiveThemeTopArgb, noCover.musicWidgetTopArgb)
+        // Sampul asli aktif: warna sampul yang menang.
+        val withCover = noSong.copy(
+            songTitle = "Lagu",
+            adaptiveColor = true,
+            coverTopArgb = 0xFFFF0000.toInt(),
+            coverBottomArgb = 0xFF880000.toInt(),
+            coverAccentArgb = 0xFFFF6666.toInt()
+        )
+        assertEquals(withCover.effectiveBgTopArgb, withCover.musicWidgetTopArgb)
+        assertEquals(withCover.effectiveAccentArgb, withCover.musicWidgetAccentArgb)
+    }
+
+    @Test
     fun `judul kosong berarti belum ada lagu`() {
         assertFalse(KeepboxWidgetState(songTitle = "  ").hasSong)
         assertFalse(KeepboxWidgetState(songTitle = null).hasSong)
