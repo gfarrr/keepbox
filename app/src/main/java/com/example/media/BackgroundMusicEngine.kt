@@ -224,6 +224,10 @@ class BackgroundMusicEngine(
         appContext.getSharedPreferences("music_session", Context.MODE_PRIVATE)
     }
     @Volatile private var pendingRestoreSeekMs: Long = 0L
+    // Posisi restore hanya milik lagu sesi terakhir: bila pengguna
+    // langsung next/prev sebelum play, seek tidak boleh bocor ke
+    // lagu berikutnya saat media-nya terikat.
+    @Volatile private var pendingRestoreSeekItemId: String? = null
     @Volatile private var lastPersistedSessionKey: String = ""
     @Volatile private var lastPersistedPositionMs: Long = -1L
     private val initialSourceMode: MusicSourceMode
@@ -1325,8 +1329,22 @@ class BackgroundMusicEngine(
 
     fun requestSeekFraction(targetFraction: Float) {
         val currentPreview = _previewStateFlow.value ?: return
-        if (currentPreview.isCompleted) return
         val clamped = targetFraction.coerceIn(0f, 1f)
+        // Sesi restore belum memuat audio: seek hanya menggeser
+        // posisi lanjut, tanpa unduhan/buffering palsu. Play nanti
+        // mulai dari posisi ini (pendingRestoreSeek).
+        if (currentPreview.mediaUri == null && sharedExoPlayer?.currentMediaItem == null) {
+            val duration = _musicState.value.durationMs
+            if (duration > 0L) {
+                pendingRestoreSeekMs = (clamped * duration).toLong()
+                pendingRestoreSeekItemId = currentPreview.item.id
+                updateMusicStateAndNotify {
+                    it.copy(positionMs = pendingRestoreSeekMs)
+                }
+            }
+            return
+        }
+        if (currentPreview.isCompleted) return
         val orchestrator = orchestratorProvider()
         val alreadyBuffered = orchestrator.isSeekTargetBufferedOnDisk(currentPreview.item.id, clamped)
         orchestrator.requestPreviewSeekTarget(currentPreview.item.id, clamped)
@@ -1344,6 +1362,7 @@ class BackgroundMusicEngine(
         runCatching { sessionPrefs.edit().clear().apply() }
         lastPersistedSessionKey = ""
         pendingRestoreSeekMs = 0L
+        pendingRestoreSeekItemId = null
         val previousItemId = _musicState.value.activeItem?.id
         playGeneration.incrementAndGet()
         boundMediaGeneration = -1L
@@ -1908,10 +1927,16 @@ class BackgroundMusicEngine(
     private fun persistSessionIfNeeded(st: BackgroundMusicState) {
         val active = st.activeItem ?: return
         if (st.queue.isEmpty()) return
+        // Judul/artis metadata ikut disimpan agar mini player sesi
+        // restore langsung menampilkan nama asli, bukan nama file.
+        val metaPreview = st.previewState?.takeIf { it.item.id == active.id }
+        val metaTitle = metaPreview?.audioTitle?.takeIf { it.isNotBlank() }
+        val metaArtist = metaPreview?.audioArtist?.takeIf { it.isNotBlank() }
         val key = listOf(active.id, st.currentIndex, st.shuffleEnabled,
             st.repeatMode.name, st.sourceMode.name,
             st.queue.joinToString(",") { it.id },
-            st.shuffleOrderIds.joinToString(",")).joinToString("|")
+            st.shuffleOrderIds.joinToString(","),
+            metaTitle.orEmpty(), metaArtist.orEmpty()).joinToString("|")
         val posDelta = kotlin.math.abs(st.positionMs - lastPersistedPositionMs)
         if (key == lastPersistedSessionKey && posDelta < 5_000L) return
         lastPersistedSessionKey = key
@@ -1927,6 +1952,8 @@ class BackgroundMusicEngine(
                 .putString("source_mode", st.sourceMode.name)
                 .putLong("position_ms", st.positionMs)
                 .putLong("duration_ms", st.durationMs)
+                .putString("meta_title", metaTitle)
+                .putString("meta_artist", metaArtist)
                 .apply()
         }
     }
@@ -1965,18 +1992,60 @@ class BackgroundMusicEngine(
                 val source = runCatching { MusicSourceMode.valueOf(
                     sessionPrefs.getString("source_mode", MusicSourceMode.BOTH.name)!!) }
                     .getOrDefault(MusicSourceMode.BOTH)
+                val active = queue[idx]
                 pendingRestoreSeekMs = sessionPrefs.getLong("position_ms", 0L).coerceAtLeast(0L)
+                pendingRestoreSeekItemId = active.id
+                val restoredDurationMs = sessionPrefs.getLong("duration_ms", 0L)
+                // Preview seed sesi restore: tanpa ini mini player
+                // hanya menampilkan nama (sampul/warna kosong) dan
+                // ketukan tidak membuka player penuh, karena dialog
+                // mensyaratkan previewState non-null — baru terisi
+                // setelah play. Sampul diambil dari cache persisten
+                // yang sudah ada saja (tanpa unduhan/audio), palet
+                // warna diekstrak darinya seperti jalur play biasa.
+                val restoredCover = runCatching {
+                    orchestratorProvider().getExistingPersistentCoverFile(active)
+                }.getOrNull()
+                val restoredPalette = CoverColorExtractor.extractFromFile(restoredCover)
+                val restoredPreview = InAppMediaPreviewState(
+                    item = active,
+                    mediaUri = null,
+                    isVideo = false,
+                    isAudio = true,
+                    audioTitle = sessionPrefs.getString("meta_title", null)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: active.displayName.substringBeforeLast('.')
+                            .ifBlank { active.displayName },
+                    audioArtist = sessionPrefs.getString("meta_artist", null)
+                        ?.takeIf { it.isNotBlank() },
+                    audioDurationMs = restoredDurationMs.takeIf { it > 0L },
+                    coverFile = restoredCover,
+                    coverPalette = restoredPalette,
+                    mimeType = active.mimeType,
+                    isLoading = false,
+                    isBuffering = false,
+                    bufferedFraction = 0f,
+                    requiredBufferSeconds = 5,
+                    isStreamedFromTelegram = false,
+                    errorMessage = null,
+                    loadedSnapshotFraction = 0f,
+                    snapshotVersion = 0,
+                    isCompleted = false
+                )
                 if (_musicState.value.activeItem != null) return@runCatching
+                _previewStateFlow.value = restoredPreview
                 updateMusicStateAndNotify { st ->
                     val (hasPrev, hasNext) = computeNavFlags(queue, idx, shuffle)
-                    st.copy(activeItem = queue[idx], queue = queue, currentIndex = idx,
+                    st.copy(activeItem = active, previewState = restoredPreview,
+                        queue = queue, currentIndex = idx,
                         shuffleEnabled = shuffle, shuffleOrderIds = order,
                         repeatMode = repeat, sourceMode = source,
                         autoAdvanceEnabled = repeat != MusicRepeatMode.SINGLE,
                         isPlaying = false, isPreparing = false, isBuffering = false,
                         hasPrevious = hasPrev, hasNext = hasNext,
                         positionMs = pendingRestoreSeekMs,
-                        durationMs = sessionPrefs.getLong("duration_ms", 0L),
+                        durationMs = restoredDurationMs,
+                        coverPalette = restoredPalette,
                         errorMessage = null)
                 }
             }
@@ -2034,8 +2103,13 @@ class BackgroundMusicEngine(
             player.playWhenReady = shouldPlay
             player.setMediaItem(mediaItem)
             if (pendingRestoreSeekMs > 0L) {
-                player.seekTo(pendingRestoreSeekMs)
+                // Hanya untuk lagu sesi restore itu sendiri; lagu
+                // lain (next/prev sebelum play) mulai dari awal.
+                if (pendingRestoreSeekItemId == item.id) {
+                    player.seekTo(pendingRestoreSeekMs)
+                }
                 pendingRestoreSeekMs = 0L
+                pendingRestoreSeekItemId = null
             }
             player.prepare()
             if (shouldPlay) {
