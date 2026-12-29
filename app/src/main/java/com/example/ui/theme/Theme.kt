@@ -606,6 +606,10 @@ private fun resolveGlassPalette(preset: LiquidColorPreset, useDark: Boolean): Li
     }
 }
 
+/** Palet gelap preset tema untuk widget 2x2 (mengikuti tema app). */
+fun widgetThemePalette(presetName: String?): LiquidGlassColors =
+    resolveGlassPalette(LiquidColorPreset.fromNameOrDefault(presetName), useDark = true)
+
 private fun buildMaterialColorScheme(glass: LiquidGlassColors): ColorScheme {
     return if (glass.isDark) {
         darkColorScheme(
