@@ -12,11 +12,17 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.0.2** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.1.0** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.1.0
+
+- **widget layar utama** — widget 4x2 ada status Siaga, jumlah & ukuran file aman, plus mini player musik (play/pause/next) yang warnanya ngikutin cover lagu; nggak ada lagu, warnanya ngikutin tema app. widget 2x2 status aja tanpa musik, warnanya ngikutin tema app. teks tetap kebaca walau cover-nya terang. nggak ada tombol backup, kan backup-nya jalan sendiri wkwk.
+- **mini player sesi terakhir langsung normal** — buka app, mini player lagu terakhir langsung ada cover, warna, judul/artisnya. ketuk langsung kebuka player-nya dalam keadaan pause, play lanjut dari posisi terakhir.
+- instruksi tambahan terjemahan AI dan kawan-kawannya dari v2.0.2 di bawah ini tetap ada.
 
 ## yang baru di v2.0.2
 
@@ -59,6 +65,7 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 <p align="center">
   <img src="screenshots/promo-pengaturan.jpg" width="30%" alt="Pengaturan dan bot Keepbox" />
   <img src="screenshots/promo-katalog.jpg" width="30%" alt="Katalog dan File Terhapus Keepbox" />
+  <img src="screenshots/promo-widget.jpg" width="30%" alt="Widget Keepbox di layar utama" />
 </p>
 
 ## fitur
@@ -74,6 +81,7 @@ install apk-nya seperti biasa. habis install atau update, buka app-nya sekali du
 - **file besar aman** — file gede dipecah jadi potongan-potongan, ada verifikasi SHA-256 biar ketahuan kalau ada yang rusak di jalan.
 - **token bot terenkripsi** — token disimpan terenkripsi AES-256-GCM pakai Android Keystore, dan nggak pernah muncul di log.
 - **tampilan liquid glass gelap** — karena aku suka yang gelap, minimalis, transparan. pengaturan juga sudah kubuat ringkas berkelompok biar nggak panjang banget scroll-nya.
+- **widget layar utama** — status Siaga dan jumlah file aman langsung kelihatan dari home screen; yang 4x2 sekalian ada mini player musiknya.
 - **popup pembaruan** — kalau ada versi resmi baru, app-nya ngasih tahu sendiri pas dibuka. versi beta nggak akan ganggu.
 
 izin yang diminta cuma akses media (foto/video/audio). app ini nggak minta akses semua file. folder di luar galeri cuma bisa diakses kalau kamu sendiri yang milih foldernya.

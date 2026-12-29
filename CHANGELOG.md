@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v2.1.0 (Build 285)
+- **Widget layar utama:** Keepbox kini punya dua widget. Widget 4x2 menampilkan status Siaga/Jeda, jumlah file aman dan total ukurannya, serta mini player musik (sampul, judul/artis, play/pause, next); latarnya mengikuti warna sampul lagu aktif, dan tanpa lagu/sampul mengikuti tema app. Widget 2x2 menampilkan status, jumlah, dan ukuran file saja tanpa musik, warnanya mengikuti tema app. Warna digelapkan dan dilapisi scrim agar teks tetap terbaca walau sampul/tema terang. Mengetuk widget membuka aplikasi; sengaja tanpa tombol backup karena backup berjalan otomatis. Widget diperbarui saat status, pengaturan, atau lagu berubah, tanpa polling berkala agar hemat baterai.
+- **Mini player sesi terakhir langsung normal:** saat aplikasi dibuka dan sesi musik terakhir dipulihkan, mini player langsung menampilkan sampul, warna sampul, serta judul/artis asli. Mengetuknya membuka player penuh dalam keadaan pause tanpa harus play dulu; audio belum dimuat sampai play ditekan dan posisi lanjut dipertahankan. Seek sebelum play menggeser posisi lanjut tanpa unduhan palsu, dan posisi restore tidak bocor ke lagu berikutnya.
+
 ### v2.1.0-beta.4 (Build 284)
 - **Widget 4x2 tanpa musik mengikuti tema app:** bila tidak ada lagu yang aktif (atau lagu tanpa sampul), widget besar 4x2 kini latar dan aksennya mengikuti tema warna yang dipilih di Pengaturan — sama seperti widget 2x2 — bukan lagi warna bawaan tetap. Saat lagu bersampul aktif, widget tetap mengikuti warna sampulnya. Warna tetap digelapkan dan dilapisi scrim agar teks terbaca.
 
