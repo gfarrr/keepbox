@@ -8,6 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -15,6 +20,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.ServiceLocator
 import com.example.backup.BackupAndRestoreOrchestrator
+import com.example.data.prefs.BackupSettingsState
+import com.example.media.BackgroundMusicState
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,7 +44,12 @@ data class KeepboxWidgetState(
     val songArtist: String? = null,
     val coverPath: String? = null,
     val isPlaying: Boolean = false,
-    val english: Boolean = false
+    val english: Boolean = false,
+    /** Warna palet sampul lagu aktif; hanya dipakai bila [adaptiveColor]. */
+    val coverTopArgb: Int = 0,
+    val coverBottomArgb: Int = 0,
+    val coverAccentArgb: Int = 0,
+    val adaptiveColor: Boolean = false
 ) {
     val hasSong: Boolean get() = !songTitle.isNullOrBlank()
     val statusText: String
@@ -47,15 +59,86 @@ data class KeepboxWidgetState(
             english -> "Paused"
             else -> "Jeda"
         }
-    val summaryText: String
+    val countText: String
         get() {
             val count = String.format(
                 Locale.forLanguageTag(if (english) "en-US" else "id-ID"),
                 "%,d", completedCount.coerceAtLeast(0)
             )
-            val size = BackupAndRestoreOrchestrator.formatBytes(totalBytes.coerceAtLeast(0L))
-            return if (english) "$count files safe • $size" else "$count file aman • $size"
+            return if (english) "$count files safe" else "$count file aman"
         }
+    val sizeText: String
+        get() = BackupAndRestoreOrchestrator.formatBytes(totalBytes.coerceAtLeast(0L))
+    val summaryText: String get() = "$countText • $sizeText"
+
+    /** Warna latar efektif: palet sampul digelapkan agar teks putih kontras. */
+    val effectiveBgTopArgb: Int get() = widgetDarkenForText(widgetCompositeOverDark(coverTopArgb))
+    val effectiveBgBottomArgb: Int
+        get() = widgetDarkenForText(widgetCompositeOverDark(coverBottomArgb))
+    /** Aksen yang cukup terang untuk teks status di atas latar gelap. */
+    val effectiveAccentArgb: Int get() = widgetReadableAccent(coverAccentArgb)
+}
+
+/** Luminansi relatif sRGB (0..1), murni aritmetika ARGB agar bisa dites. */
+internal fun widgetLuminance(argb: Int): Double {
+    fun channel(value: Int): Double {
+        val c = value / 255.0
+        return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * channel((argb shr 16) and 0xFF) +
+        0.7152 * channel((argb shr 8) and 0xFF) +
+        0.0722 * channel(argb and 0xFF)
+}
+
+/** Rasio kontras teks putih di atas [argb] (WCAG). */
+internal fun widgetContrastWithWhite(argb: Int): Double =
+    1.05 / (widgetLuminance(argb) + 0.05)
+
+/** Ratakan warna tembus pandang palet di atas dasar gelap widget. */
+internal fun widgetCompositeOverDark(argb: Int): Int {
+    val alpha = ((argb ushr 24) and 0xFF) / 255.0
+    fun blend(channel: Int, base: Int): Int =
+        (channel * alpha + base * (1.0 - alpha)).toInt().coerceIn(0, 255)
+    val r = blend((argb shr 16) and 0xFF, 0x0C)
+    val g = blend((argb shr 8) and 0xFF, 0x14)
+    val b = blend(argb and 0xFF, 0x1D)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/**
+ * Gelapkan warna latar sampai teks putih di atasnya berkontras >= 4.5:1,
+ * walau sampulnya terang (kuning/putih). Hue dipertahankan, hanya diskala.
+ */
+internal fun widgetDarkenForText(argb: Int): Int {
+    var r = (argb shr 16) and 0xFF
+    var g = (argb shr 8) and 0xFF
+    var b = argb and 0xFF
+    var guard = 0
+    while (widgetContrastWithWhite((0xFF shl 24) or (r shl 16) or (g shl 8) or b) < 4.5 &&
+        guard < 24
+    ) {
+        r = (r * 0.85).toInt(); g = (g * 0.85).toInt(); b = (b * 0.85).toInt()
+        guard++
+    }
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/** Terangkan aksen (campur ke putih) sampai terbaca di latar gelap. */
+internal fun widgetReadableAccent(argb: Int): Int {
+    var r = (argb shr 16) and 0xFF
+    var g = (argb shr 8) and 0xFF
+    var b = argb and 0xFF
+    var guard = 0
+    while (widgetLuminance((0xFF shl 24) or (r shl 16) or (g shl 8) or b) < 0.30 &&
+        guard < 24
+    ) {
+        r += ((255 - r) * 0.25).toInt().coerceAtLeast(1)
+        g += ((255 - g) * 0.25).toInt().coerceAtLeast(1)
+        b += ((255 - b) * 0.25).toInt().coerceAtLeast(1)
+        guard++
+    }
+    return (0xFF shl 24) or (r.coerceAtMost(255) shl 16) or
+        (g.coerceAtMost(255) shl 8) or b.coerceAtMost(255)
 }
 
 /**
@@ -104,14 +187,43 @@ class KeepboxWidgetProvider : AppWidgetProvider() {
     }
 }
 
+/**
+ * Widget kecil 2x2: status siaga + jumlah/ukuran file aman saja,
+ * tanpa musik (permintaan Far). Ketuk membuka app.
+ */
+class KeepboxStatusWidgetProvider : AppWidgetProvider() {
+
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        KeepboxWidgetUpdater.refreshAsync(context.applicationContext)
+        KeepboxWidgetUpdater.startObserving(context.applicationContext)
+    }
+
+    override fun onEnabled(context: Context) {
+        KeepboxWidgetUpdater.startObserving(context.applicationContext)
+        KeepboxWidgetUpdater.refreshAsync(context.applicationContext)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        manager: AppWidgetManager,
+        id: Int,
+        newOptions: Bundle?
+    ) {
+        KeepboxWidgetUpdater.refreshAsync(context.applicationContext)
+    }
+}
+
 object KeepboxWidgetUpdater {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val observing = AtomicBoolean(false)
 
     fun hasWidgets(context: Context): Boolean = runCatching {
-        AppWidgetManager.getInstance(context)
-            .getAppWidgetIds(ComponentName(context, KeepboxWidgetProvider::class.java))
-            .isNotEmpty()
+        val manager = AppWidgetManager.getInstance(context)
+        manager.getAppWidgetIds(ComponentName(context, KeepboxWidgetProvider::class.java))
+            .isNotEmpty() ||
+            manager.getAppWidgetIds(
+                ComponentName(context, KeepboxStatusWidgetProvider::class.java)
+            ).isNotEmpty()
     }.getOrDefault(false)
 
     fun toggleAsync(context: Context) {
@@ -151,19 +263,7 @@ object KeepboxWidgetUpdater {
                     locator.preferences.settingsFlow,
                     locator.musicEngine.musicState
                 ) { count, bytes, settings, music ->
-                    val preview = music.previewState
-                    KeepboxWidgetState(
-                        standby = settings.autoBackupEnabled && settings.standby24x7Enabled,
-                        completedCount = count,
-                        totalBytes = bytes,
-                        songTitle = preview?.audioTitle?.takeIf { it.isNotBlank() }
-                            ?: music.activeItem?.displayName?.substringBeforeLast('.')
-                                ?.takeIf { it.isNotBlank() },
-                        songArtist = preview?.audioArtist?.takeIf { it.isNotBlank() },
-                        coverPath = preview?.coverFile?.absolutePath,
-                        isPlaying = music.isPlaying,
-                        english = settings.appLanguage == "en"
-                    )
+                    stateFrom(settings, count, bytes, music)
                 }
                     .distinctUntilChanged()
                     .debounce(300L)
@@ -175,34 +275,85 @@ object KeepboxWidgetUpdater {
     private suspend fun refresh(context: Context) {
         val locator = ServiceLocator.getInstance(context)
         val settings = locator.preferences.settingsFlow.first()
-        val music = locator.musicEngine.musicState.value
-        val preview = music.previewState
         render(
             context,
-            KeepboxWidgetState(
-                standby = settings.autoBackupEnabled && settings.standby24x7Enabled,
-                completedCount = locator.dao.observeVisibleCompletedCount().first(),
-                totalBytes = locator.dao.observeVisibleTotalBackedUpBytes().first(),
-                songTitle = preview?.audioTitle?.takeIf { it.isNotBlank() }
-                    ?: music.activeItem?.displayName?.substringBeforeLast('.')
-                        ?.takeIf { it.isNotBlank() },
-                songArtist = preview?.audioArtist?.takeIf { it.isNotBlank() },
-                coverPath = preview?.coverFile?.absolutePath,
-                isPlaying = music.isPlaying,
-                english = settings.appLanguage == "en"
+            stateFrom(
+                settings,
+                locator.dao.observeVisibleCompletedCount().first(),
+                locator.dao.observeVisibleTotalBackedUpBytes().first(),
+                locator.musicEngine.musicState.value
             )
+        )
+    }
+
+    private fun stateFrom(
+        settings: BackupSettingsState,
+        count: Int,
+        bytes: Long,
+        music: BackgroundMusicState
+    ): KeepboxWidgetState {
+        val preview = music.previewState
+        val palette = music.coverPalette
+        val title = preview?.audioTitle?.takeIf { it.isNotBlank() }
+            ?: music.activeItem?.displayName?.substringBeforeLast('.')
+                ?.takeIf { it.isNotBlank() }
+        return KeepboxWidgetState(
+            standby = settings.autoBackupEnabled && settings.standby24x7Enabled,
+            completedCount = count,
+            totalBytes = bytes,
+            songTitle = title,
+            songArtist = preview?.audioArtist?.takeIf { it.isNotBlank() },
+            coverPath = preview?.coverFile?.absolutePath,
+            isPlaying = music.isPlaying,
+            english = settings.appLanguage == "en",
+            coverTopArgb = palette.panelTopColorArgb,
+            coverBottomArgb = palette.panelBottomColorArgb,
+            coverAccentArgb = palette.accentColorArgb,
+            // Warna adaptif hanya bila ada lagu dan paletnya dari sampul asli.
+            adaptiveColor = title != null && palette.isFromCover
         )
     }
 
     private fun render(context: Context, state: KeepboxWidgetState) {
         val manager = AppWidgetManager.getInstance(context)
-        val ids = manager.getAppWidgetIds(
+        val musicIds = manager.getAppWidgetIds(
             ComponentName(context, KeepboxWidgetProvider::class.java)
         )
-        if (ids.isEmpty()) return
-        val views = buildViews(context, state)
-        ids.forEach { manager.updateAppWidget(it, views) }
+        if (musicIds.isNotEmpty()) {
+            val views = buildViews(context, state)
+            musicIds.forEach { manager.updateAppWidget(it, views) }
+        }
+        val statusIds = manager.getAppWidgetIds(
+            ComponentName(context, KeepboxStatusWidgetProvider::class.java)
+        )
+        if (statusIds.isNotEmpty()) {
+            val views = buildStatusViews(context, state)
+            statusIds.forEach { manager.updateAppWidget(it, views) }
+        }
     }
+
+    /** Widget 2x2: status + jumlah/ukuran file saja, tanpa musik. */
+    internal fun buildStatusViews(context: Context, state: KeepboxWidgetState): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_keepbox_status)
+        views.setTextViewText(R.id.widget_status, state.statusText)
+        views.setTextViewText(R.id.widget_count, state.countText)
+        views.setTextViewText(R.id.widget_size, state.sizeText)
+        views.setImageViewResource(
+            R.id.widget_status_dot,
+            if (state.standby) R.drawable.widget_dot_on else R.drawable.widget_dot_off
+        )
+        views.setOnClickPendingIntent(R.id.widget_status_root, openAppIntent(context))
+        return views
+    }
+
+    private fun openAppIntent(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
     internal fun buildViews(context: Context, state: KeepboxWidgetState): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_keepbox)
@@ -245,14 +396,17 @@ object KeepboxWidgetUpdater {
             )
         }
 
-        val openApp = PendingIntent.getActivity(
-            context, 0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        views.setOnClickPendingIntent(R.id.widget_root, openApp)
+        // Latar adaptif warna sampul + scrim gelap agar teks tetap terbaca;
+        // tanpa lagu/palet sampul, kembali ke kaca Senja Cyan bawaan.
+        if (state.adaptiveColor) {
+            views.setImageViewBitmap(R.id.widget_bg_image, adaptiveBackground(state))
+            views.setTextColor(R.id.widget_status, state.effectiveAccentArgb)
+        } else {
+            views.setImageViewResource(R.id.widget_bg_image, R.drawable.widget_background)
+            views.setTextColor(R.id.widget_status, 0xFF7DEFFC.toInt())
+        }
+
+        views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context))
         views.setOnClickPendingIntent(
             R.id.widget_play_pause,
             broadcastIntent(context, KeepboxWidgetProvider.ACTION_TOGGLE, 1)
@@ -262,6 +416,43 @@ object KeepboxWidgetUpdater {
             broadcastIntent(context, KeepboxWidgetProvider.ACTION_NEXT, 2)
         )
         return views
+    }
+
+    /**
+     * Latar gradien palet sampul (sudah digelapkan untuk kontras teks)
+     * ditambah scrim hitam gradien di atasnya, sudut membulat + tepi aksen.
+     * Bitmap kecil agar transaksi RemoteViews tetap ringan.
+     */
+    private fun adaptiveBackground(state: KeepboxWidgetState): Bitmap {
+        val width = 360
+        val height = 180
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = RectF(1f, 1f, width - 1f, height - 1f)
+        val radius = 34f
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, width.toFloat(), height.toFloat(),
+                state.effectiveBgTopArgb, state.effectiveBgBottomArgb,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rect, radius, radius, fill)
+        // Scrim gelap: jaminan keterbacaan teks putih di sampul seterang apa pun.
+        val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, height.toFloat(),
+                0x59000000, 0x8C000000, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rect, radius, radius, scrim)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = (state.effectiveAccentArgb and 0x00FFFFFF) or 0x59000000
+        }
+        canvas.drawRoundRect(rect, radius, radius, stroke)
+        return bitmap
     }
 
     private fun broadcastIntent(context: Context, action: String, requestCode: Int): PendingIntent =
