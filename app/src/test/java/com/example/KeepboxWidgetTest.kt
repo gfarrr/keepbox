@@ -2,7 +2,9 @@ package com.example
 
 import com.example.widget.KeepboxWidgetState
 import com.example.widget.widgetContrastWithWhite
+import com.example.ui.theme.widgetThemePalette
 import com.example.widget.widgetLuminance
+import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,6 +64,26 @@ class KeepboxWidgetTest {
         assertTrue(widgetContrastWithWhite(state.effectiveBgBottomArgb) >= 4.5)
         // Aksen gelap diterangkan sampai terbaca di latar gelap.
         assertTrue(widgetLuminance(state.effectiveAccentArgb) >= 0.30)
+    }
+
+    @Test
+    fun `widget 2x2 mengikuti tema app dan teks tetap kontras`() {
+        val abu = widgetThemePalette("ABU")
+        val senja = widgetThemePalette("SENJA_CYAN")
+        assertTrue(abu.bgTop != senja.bgTop || abu.accentCyan != senja.accentCyan)
+        // Nama tak dikenal jatuh ke Senja Cyan.
+        assertEquals(senja.bgTop, widgetThemePalette("tidak-ada").bgTop)
+        val state = KeepboxWidgetState(
+            themeName = "ABU",
+            themeTopArgb = abu.bgTop.toArgb(),
+            themeBottomArgb = abu.glassSurfaceElevated.toArgb(),
+            themeAccentArgb = abu.accentCyan.toArgb()
+        )
+        assertTrue(widgetContrastWithWhite(state.effectiveThemeTopArgb) >= 4.5)
+        assertTrue(widgetContrastWithWhite(state.effectiveThemeBottomArgb) >= 4.5)
+        assertTrue(widgetLuminance(state.effectiveThemeAccentArgb) >= 0.30)
+        // Ganti tema = state beda, widget ikut render ulang.
+        assertTrue(state != state.copy(themeName = "AURORA"))
     }
 
     @Test
