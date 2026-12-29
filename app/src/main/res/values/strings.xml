@@ -27,4 +27,6 @@
     <string name="standby_24x7_subtitle">Menjaga pemantau file baru tetap aktif 24/7 di latar belakang dengan notifikasi siaga tanpa dibekukan sistem.</string>
     <string name="standby_24x7_pill">Siaga 24/7</string>
     <string name="notification_listener_label">Teruskan Notifikasi ke Telegram</string>
+    <string name="widget_name">Keepbox Siaga &amp; Musik</string>
+    <string name="widget_description">Status siaga, file aman, dan mini player musik Keepbox</string>
 </resources>
