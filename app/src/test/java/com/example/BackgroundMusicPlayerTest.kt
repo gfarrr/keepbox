@@ -900,6 +900,15 @@ class BackgroundMusicPlayerTest {
         val prefs = context.getSharedPreferences("music_session", android.content.Context.MODE_PRIVATE)
         assertEquals("ses_2", prefs.getString("active_id", null))
         assertTrue((prefs.getString("queue_ids", "") ?: "").contains("ses_3"))
+        // Sampul persisten lagu aktif (seperti setelah pernah diputar):
+        // mini player restore harus langsung menampilkan sampul+warna.
+        val coverDir = File(context.filesDir, "collection_covers").apply { mkdirs() }
+        val coverBitmap = android.graphics.Bitmap.createBitmap(
+            48, 48, android.graphics.Bitmap.Config.ARGB_8888
+        ).apply { eraseColor(android.graphics.Color.rgb(190, 28, 120)) }
+        File(coverDir, "cover_id_ses_2.jpg").outputStream().use { out ->
+            coverBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        }
         // Engine baru (proses dibunuh): sesi pulih paused tanpa memuat audio.
         val engine2 = BackgroundMusicEngine(context, { orchestrator }, testScope,
             isOnlineProvider = { onlineFlag.get() })
@@ -914,6 +923,19 @@ class BackgroundMusicPlayerTest {
         assertEquals(MusicRepeatMode.REPEAT_QUEUE, engine2.musicState.value.repeatMode)
         assertEquals(MusicSourceMode.LOCAL, engine2.musicState.value.sourceMode)
         assertFalse(engine2.musicState.value.isPlaying)
+        // Preview seed restore terisi: ketukan mini player bisa
+        // membuka player penuh tanpa play dulu, sampul+palet warna
+        // tampil, dan audio belum dimuat (mediaUri null).
+        val restoredPreview = engine2.musicState.value.previewState
+        assertNotNull(restoredPreview)
+        assertEquals("ses_2", restoredPreview!!.item.id)
+        assertTrue(restoredPreview.isAudio)
+        assertNull(restoredPreview.mediaUri)
+        assertNotNull(restoredPreview.coverFile)
+        assertTrue(restoredPreview.coverFile!!.exists())
+        assertTrue(restoredPreview.coverPalette!!.isFromCover)
+        assertTrue(engine2.musicState.value.coverPalette.isFromCover)
+        assertEquals("ses_2", engine2.previewStateFlow.value?.item?.id)
         engine2.stopPlayback()
     }
 
