@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.0.3-beta.1 (Build 280)
+- **Mini player sesi terakhir langsung normal:** saat aplikasi dibuka dan sesi musik terakhir dipulihkan, mini player kini langsung menampilkan sampul, warna sampul, serta judul/artis asli — tidak lagi hanya nama tanpa sampul/warna. Mengetuknya langsung membuka player penuh dalam keadaan pause, tanpa harus menekan play dulu; audio tetap belum dimuat sampai play ditekan dan posisi lanjut tetap dipertahankan. Menggeser seekbar sebelum play menggeser posisi lanjut tanpa unduhan/buffering palsu, dan posisi restore tidak bocor ke lagu berikutnya bila langsung next/prev.
+
 ### v2.0.2 (Build 279)
 - **Instruksi Tambahan terjemahan AI:** Pengaturan terjemahan lirik AI kini punya kolom untuk menulis gaya terjemahan versimu sendiri (mis. puitis dan alami, jangan harfiah kata per kata). Instruksi tersimpan, ikut dipakai setiap terjemahan AI termasuk Tes Koneksi, dan ikut tersimpan di index JSON. Kosong berarti bawaan seperti sebelumnya. Instruksi dibersihkan jadi satu baris terbatas dan aturan jumlah baris tetap ditegaskan sesudahnya, jadi validasi baris tidak bisa rusak; hasil dengan instruksi berbeda diterjemahkan ulang, sedangkan instruksi kosong tetap memakai cache lama.
 - **Setelan Terjemahan AI tidak lagi berubah diam-diam:** provider, model, base URL, temperatur, instruksi tambahan, dan kunci API kini hanya tersimpan saat tombol **Simpan** ditekan. Keluar sub-halaman atau pindah tab tanpa Simpan membuang perubahan dan kembali ke nilai tersimpan.
