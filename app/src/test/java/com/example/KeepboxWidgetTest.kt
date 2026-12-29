@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.widget.KeepboxWidgetState
+import com.example.widget.widgetContrastWithWhite
+import com.example.widget.widgetLuminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +35,33 @@ class KeepboxWidgetTest {
         assertEquals("Paused", state.statusText)
         assertTrue(state.summaryText.startsWith("3 files safe"))
         assertTrue(state.hasSong)
+    }
+
+    @Test
+    fun `widget 2x2 jumlah dan ukuran terpisah`() {
+        val state = KeepboxWidgetState(
+            completedCount = 1240,
+            totalBytes = 12L * 1024L * 1024L * 1024L
+        )
+        assertEquals("1.240 file aman", state.countText)
+        assertTrue(state.sizeText.contains("GB"))
+        assertEquals("${'$'}{state.countText} • ${'$'}{state.sizeText}", state.summaryText)
+    }
+
+    @Test
+    fun `warna adaptif sampul terang tetap kontras untuk teks putih`() {
+        // Sampul kuning terang + putih: latar efektif harus cukup gelap.
+        val state = KeepboxWidgetState(
+            songTitle = "Lagu",
+            coverTopArgb = 0xFFFFEB3B.toInt(),
+            coverBottomArgb = 0xFFFFFFFF.toInt(),
+            coverAccentArgb = 0xFF212121.toInt(),
+            adaptiveColor = true
+        )
+        assertTrue(widgetContrastWithWhite(state.effectiveBgTopArgb) >= 4.5)
+        assertTrue(widgetContrastWithWhite(state.effectiveBgBottomArgb) >= 4.5)
+        // Aksen gelap diterangkan sampai terbaca di latar gelap.
+        assertTrue(widgetLuminance(state.effectiveAccentArgb) >= 0.30)
     }
 
     @Test
