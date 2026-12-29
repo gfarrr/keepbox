@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.1.0-beta.3 (Build 283)
+- **Widget 2x2 mengikuti tema app:** widget kecil 2x2 kini latar dan aksennya mengikuti tema warna yang dipilih di Pengaturan (Senja Cyan, Abu, dan lainnya), digelapkan dan dilapisi scrim agar teks tetap terbaca; mengganti tema langsung mengubah warna widget. Widget 4x2 tetap mengikuti warna sampul lagu yang aktif seperti sebelumnya.
+
 ### v2.1.0-beta.2 (Build 282)
 - **Widget 2x2 baru + warna adaptif:** kini ada widget kecil 2x2 berisi status Siaga serta jumlah dan ukuran file aman saja — tanpa musik. Widget 4x2 yang ada musiknya kini latarnya mengikuti warna sampul lagu yang aktif, digelapkan dan dilapisi scrim gelap agar teks putih tetap terbaca jelas walau sampulnya terang; tanpa lagu atau sampul, tampilannya kembali ke kaca Senja Cyan seperti sebelumnya.
 
