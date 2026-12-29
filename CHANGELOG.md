@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.1.0-beta.1 (Build 281)
+- **Widget layar utama:** widget Keepbox baru menampilkan status Siaga, jumlah file aman beserta total ukurannya, dan mini player musik (sampul, judul/artis, tombol play/pause dan next). Mengetuk widget membuka aplikasi. Sengaja tanpa tombol backup karena backup Keepbox berjalan otomatis. Widget diperbarui saat status backup, pengaturan, atau lagu berubah — tanpa polling berkala agar hemat baterai.
+
 ### v2.0.3-beta.1 (Build 280)
 - **Mini player sesi terakhir langsung normal:** saat aplikasi dibuka dan sesi musik terakhir dipulihkan, mini player kini langsung menampilkan sampul, warna sampul, serta judul/artis asli — tidak lagi hanya nama tanpa sampul/warna. Mengetuknya langsung membuka player penuh dalam keadaan pause, tanpa harus menekan play dulu; audio tetap belum dimuat sampai play ditekan dan posisi lanjut tetap dipertahankan. Menggeser seekbar sebelum play menggeser posisi lanjut tanpa unduhan/buffering palsu, dan posisi restore tidak bocor ke lagu berikutnya bila langsung next/prev.
 
