@@ -52,7 +52,7 @@ data class KeepboxWidgetState(
     val coverBottomArgb: Int = 0,
     val coverAccentArgb: Int = 0,
     val adaptiveColor: Boolean = false,
-    /** Warna tema app terpilih; hanya untuk widget 2x2. */
+    /** Warna tema app terpilih; widget 2x2 dan 4x2 tanpa sampul lagu. */
     val themeName: String = "SENJA_CYAN",
     val themeTopArgb: Int = 0xFF04101D.toInt(),
     val themeBottomArgb: Int = 0xFF150E13.toInt(),
@@ -90,6 +90,16 @@ data class KeepboxWidgetState(
     val effectiveThemeBottomArgb: Int
         get() = widgetDarkenForText(widgetCompositeOverDark(themeBottomArgb))
     val effectiveThemeAccentArgb: Int get() = widgetReadableAccent(themeAccentArgb)
+    /**
+     * Warna widget 4x2: sampul lagu aktif bila ada; tanpa lagu/sampul
+     * mengikuti tema app terpilih (bukan warna bawaan tetap).
+     */
+    val musicWidgetTopArgb: Int
+        get() = if (adaptiveColor) effectiveBgTopArgb else effectiveThemeTopArgb
+    val musicWidgetBottomArgb: Int
+        get() = if (adaptiveColor) effectiveBgBottomArgb else effectiveThemeBottomArgb
+    val musicWidgetAccentArgb: Int
+        get() = if (adaptiveColor) effectiveAccentArgb else effectiveThemeAccentArgb
 }
 
 /** Luminansi relatif sRGB (0..1), murni aritmetika ARGB agar bisa dites. */
@@ -426,22 +436,17 @@ object KeepboxWidgetUpdater {
         }
 
         // Latar adaptif warna sampul + scrim gelap agar teks tetap terbaca;
-        // tanpa lagu/palet sampul, kembali ke kaca Senja Cyan bawaan.
-        if (state.adaptiveColor) {
-            views.setImageViewBitmap(
-                R.id.widget_bg_image,
-                gradientBackground(
-                    state.effectiveBgTopArgb,
-                    state.effectiveBgBottomArgb,
-                    state.effectiveAccentArgb,
-                    360, 180
-                )
+        // tanpa lagu/palet sampul, mengikuti tema app terpilih.
+        views.setImageViewBitmap(
+            R.id.widget_bg_image,
+            gradientBackground(
+                state.musicWidgetTopArgb,
+                state.musicWidgetBottomArgb,
+                state.musicWidgetAccentArgb,
+                360, 180
             )
-            views.setTextColor(R.id.widget_status, state.effectiveAccentArgb)
-        } else {
-            views.setImageViewResource(R.id.widget_bg_image, R.drawable.widget_background)
-            views.setTextColor(R.id.widget_status, 0xFF7DEFFC.toInt())
-        }
+        )
+        views.setTextColor(R.id.widget_status, state.musicWidgetAccentArgb)
 
         views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context))
         views.setOnClickPendingIntent(
