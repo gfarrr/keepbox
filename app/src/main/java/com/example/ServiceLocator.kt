@@ -148,6 +148,7 @@ class TelegramBackupApplication : Application(), ImageLoaderFactory {
                         SystemDiagnosticTracker.inspectAndRecordProcessExits(this@TelegramBackupApplication)
                     }
                 }
+                com.example.widget.KeepboxWidgetUpdater.startObserving(this)
                 locator.startBackgroundAutoBackupEngine(
                     startupDelayMs = ServiceLocator.ENGINE_UI_START_DELAY_MS
                 )
