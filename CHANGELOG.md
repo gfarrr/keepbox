@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.1.1-beta.3 (Build 288)
+- **Kembali ke perilaku Beta 1:** perubahan Beta 2 (next disiapkan di depan, pemulihan sesi antrean-saja, ketukan dingin menunggu pemulihan) dibatalkan seluruhnya; mesin musik kembali persis seperti Beta 1 yang responsif dan tanpa error di widget. Perbaikan tombol widget Beta 1 tetap dipertahankan.
+- **PIN dan kode Telegram benar lebih cepat membuka:** kode pemulihan Telegram yang benar tidak lagi menunggu penghapusan pesan kode di chat selesai — kode sudah hangus sebelum penghapusan, yang kini berjalan di latar belakang. Brankas File Tersembunyi menggambar kerangkanya dulu dan memuat sampul bergiliran (maks. 3 bersamaan) agar tidak berebut CPU dengan frame pertama, dan tombol PIN/kode menampilkan indikator "Memeriksa…/Membuka…" selama proses. Kekuatan keamanan PIN tidak dikurangi.
+- **APK ARM saja, jauh lebih kecil:** APK kini hanya membawa library prosesor HP — armeabi-v7a (HP lama 32-bit) dan arm64-v8a (HP baru 64-bit) dalam satu APK yang sama, Android memilih sendiri yang cocok. Library x86/x86_64 untuk emulator Intel dan Chromebook dibuang, jadi ukuran APK turun dari sekitar 71,9 MB ke kisaran 40 MB tanpa fitur yang hilang di HP. Emulator Intel tidak lagi bisa memasang Keepbox.
+
 ### v2.1.1-beta.2 (Build 287)
 - **Next lebih cepat di mode Lokal/Cloud saja:** lagu berikutnya yang cocok dengan Sumber Putar kini dicari di depan sejak lagu sekarang mulai atau antrean, acak, mode ulang, sumber, dan status jaringan berubah, jadi menekan Next tidak lagi memindai antrean saat itu juga. Kandidat tetap diverifikasi saat Next ditekan; bila file lokalnya sudah terhapus atau keadaannya berubah, pencarian biasa berjalan sebagai cadangan. Mode Keduanya tidak berubah.
 - **Sesi musik pulih lebih ringan:** saat aplikasi bangun, pemulihan sesi terakhir kini hanya mengambil lagu-lagu antreannya dari database, bukan seluruh daftar file, sehingga mini player lebih cepat muncul dan memori lebih hemat seiring koleksi membesar.
