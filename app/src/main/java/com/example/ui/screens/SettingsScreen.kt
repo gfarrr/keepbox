@@ -4015,13 +4015,13 @@ internal class HiddenVaultCoverGate(
     private val staggerMs: Long = 40L
 ) {
     private val semaphore = Semaphore(permits)
-    private val allowedIds = mutableSetOf<Long>()
+    private val allowedIds = mutableSetOf<String>()
 
     /** True bila sel boleh tampil seketika tanpa melewati gerbang. */
-    fun isBypassed(itemId: Long, hasMemoryCacheHit: Boolean): Boolean =
+    fun isBypassed(itemId: String, hasMemoryCacheHit: Boolean): Boolean =
         hasMemoryCacheHit || synchronized(allowedIds) { itemId in allowedIds }
 
-    suspend fun allow(itemId: Long, hasMemoryCacheHit: Boolean, onAllowed: () -> Unit) {
+    suspend fun allow(itemId: String, hasMemoryCacheHit: Boolean, onAllowed: () -> Unit) {
         if (isBypassed(itemId, hasMemoryCacheHit)) {
             synchronized(allowedIds) { allowedIds += itemId }
             onAllowed()
