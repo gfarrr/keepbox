@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v2.1.1-beta.4 (Build 289)
+- **Fitur Beta 2 dihidupkan lagi:** next di mode Lokal/Cloud saja kembali disiapkan di depan (dengan verifikasi saat Next ditekan dan pencarian biasa sebagai cadangan), pemulihan sesi musik kembali hanya mengambil lagu antreannya dari database, dan ketukan play/next saat aplikasi baru bangun kembali menunggu pemulihan selesai lalu dijalankan. Perbaikan widget Beta 1, PIN/kode Telegram Beta 3, dan APK ARM saja tetap dipertahankan.
+- **Thumbnail File Tersembunyi tidak abu-abu lama saat scroll:** sampul yang sudah ada di cache memori dan sel yang pernah tampil kini langsung muncul tanpa antre giliran, dan giliran awal muatan sampul dipersingkat jauh. Frame pertama brankas tetap dilindungi dari badai decode thumbnail, tapi scroll ke bawah dan kembali ke atas tidak lagi menunggu sekitar 2 detik per sel.
+
 ### v2.1.1-beta.3 (Build 288)
 - **Kembali ke perilaku Beta 1:** perubahan Beta 2 (next disiapkan di depan, pemulihan sesi antrean-saja, ketukan dingin menunggu pemulihan) dibatalkan seluruhnya; mesin musik kembali persis seperti Beta 1 yang responsif dan tanpa error di widget. Perbaikan tombol widget Beta 1 tetap dipertahankan.
 - **PIN dan kode Telegram benar lebih cepat membuka:** kode pemulihan Telegram yang benar tidak lagi menunggu penghapusan pesan kode di chat selesai — kode sudah hangus sebelum penghapusan, yang kini berjalan di latar belakang. Brankas File Tersembunyi menggambar kerangkanya dulu dan memuat sampul bergiliran (maks. 3 bersamaan) agar tidak berebut CPU dengan frame pertama, dan tombol PIN/kode menampilkan indikator "Memeriksa…/Membuka…" selama proses. Kekuatan keamanan PIN tidak dikurangi.
