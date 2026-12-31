@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.1.1-beta.2 (Build 287)
+- **Next lebih cepat di mode Lokal/Cloud saja:** lagu berikutnya yang cocok dengan Sumber Putar kini dicari di depan sejak lagu sekarang mulai atau antrean, acak, mode ulang, sumber, dan status jaringan berubah, jadi menekan Next tidak lagi memindai antrean saat itu juga. Kandidat tetap diverifikasi saat Next ditekan; bila file lokalnya sudah terhapus atau keadaannya berubah, pencarian biasa berjalan sebagai cadangan. Mode Keduanya tidak berubah.
+- **Sesi musik pulih lebih ringan:** saat aplikasi bangun, pemulihan sesi terakhir kini hanya mengambil lagu-lagu antreannya dari database, bukan seluruh daftar file, sehingga mini player lebih cepat muncul dan memori lebih hemat seiring koleksi membesar.
+- **Ketukan widget saat aplikasi baru bangun tidak hilang:** play/pause dan next dari widget atau notifikasi yang ditekan sebelum sesi musik selesai dipulihkan kini menunggu pemulihan selesai lalu dijalankan, bukan dibuang.
+
 ### v2.1.1-beta.1 (Build 286)
 - **Tombol widget lebih responsif:** tombol play/pause dan next di widget 4x2 kini mengirim perintah langsung ke service musik, jalur yang sama dengan tombol notifikasi musik, tidak lagi lewat broadcast dan antrean latar belakang yang bisa tertahan beberapa detik. Ikon play/pause langsung berubah begitu perintah diterima, tanpa menunggu lagu selesai disiapkan. Widget lama yang belum ter-render ulang setelah update tetap meneruskan ketukan ke jalur baru ini.
 - **Widget lebih hemat saat backup massal:** perubahan jumlah dan ukuran file aman kini menggambar ulang widget paling cepat tiap 2 detik selama file selesai beruntun, dan sampul serta latar gradien memakai cache. Angka file tetap akurat dan perubahan lagu, status Siaga/Jeda, serta tema tetap tampil segera.
