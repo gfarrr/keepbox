@@ -1,5 +1,8 @@
 ## Catatan Rilis
 
+### v2.1.1-beta.5 (Build 290)
+- **Antrian musik lebih ringan dibuka:** selama panel Antrian terbuka, pembaruan posisi seekbar diperlambat agar tidak menggambar ulang daftar terus-menerus, thumbnail baris baru dimuat setelah animasi halaman mendarat (sampul dari cache tetap instan) dan decode-nya dibatasi 3 bersamaan tanpa menulis file, urutan tampil antrean hanya dihitung ulang saat antrean/acak/lagu aktif berubah, dan pencarian lagu berikutnya di mode Lokal/Cloud diberi jeda singkat agar tidak berebut CPU/IO dengan frame pertama Antrian saat tombol acak ditekan. Semantik acak, seret, geser-hapus, sapuan lirik, dan morfosis sampul tidak berubah.
+
 ### v2.1.1-beta.4 (Build 289)
 - **Fitur Beta 2 dihidupkan lagi:** next di mode Lokal/Cloud saja kembali disiapkan di depan (dengan verifikasi saat Next ditekan dan pencarian biasa sebagai cadangan), pemulihan sesi musik kembali hanya mengambil lagu antreannya dari database, dan ketukan play/next saat aplikasi baru bangun kembali menunggu pemulihan selesai lalu dijalankan. Perbaikan widget Beta 1, PIN/kode Telegram Beta 3, dan APK ARM saja tetap dipertahankan.
 - **Thumbnail File Tersembunyi tidak abu-abu lama saat scroll:** sampul yang sudah ada di cache memori dan sel yang pernah tampil kini langsung muncul tanpa antre giliran, dan giliran awal muatan sampul dipersingkat jauh. Frame pertama brankas tetap dilindungi dari badai decode thumbnail, tapi scroll ke bawah dan kembali ke atas tidak lagi menunggu sekitar 2 detik per sel.
