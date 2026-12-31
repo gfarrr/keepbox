@@ -93,6 +93,10 @@ interface BackupDao {
     @Query("SELECT * FROM backup_items WHERE id = :id LIMIT 1")
     suspend fun getItemById(id: String): BackupItemEntity?
 
+    /** Hanya baris antrean sesi musik; pemanggil memecah id per 900 dan mengurutkan ulang. */
+    @Query("SELECT * FROM backup_items WHERE id IN (:ids)")
+    suspend fun getItemsByIds(ids: List<String>): List<BackupItemEntity>
+
     @Query("SELECT * FROM backup_items WHERE sha256 = :sha256 AND sizeBytes = :sizeBytes AND sha256 != '' AND status IN ('COMPLETED', 'RESTORED', 'RESTORING', 'DOWNLOADING', 'ASSEMBLING') LIMIT 1")
     suspend fun findCompletedDuplicate(sha256: String, sizeBytes: Long): BackupItemEntity?
 
