@@ -1,6 +1,9 @@
 package com.example
 
 import com.example.widget.KeepboxWidgetState
+import com.example.widget.WidgetRenderDecision
+import com.example.widget.widgetEffectiveIsPlaying
+import com.example.widget.widgetRenderDecision
 import com.example.widget.widgetContrastWithWhite
 import com.example.ui.theme.widgetThemePalette
 import com.example.widget.widgetLuminance
@@ -114,6 +117,73 @@ class KeepboxWidgetTest {
         )
         assertEquals(withCover.effectiveBgTopArgb, withCover.musicWidgetTopArgb)
         assertEquals(withCover.effectiveAccentArgb, withCover.musicWidgetAccentArgb)
+    }
+
+    @Test
+    fun `render jumlah file di-throttle tapi musik dan status segera`() {
+        val base = KeepboxWidgetState(
+            standby = true, completedCount = 100, totalBytes = 1_000L,
+            songTitle = "Lagu", isPlaying = true
+        )
+        // Render pertama selalu segera.
+        assertEquals(
+            WidgetRenderDecision.RENDER_NOW,
+            widgetRenderDecision(null, base, lastRenderAtMs = 0L, nowMs = 0L)
+        )
+        // Hanya jumlah/ukuran berubah dalam 2 detik: ditahan (backup massal).
+        assertEquals(
+            WidgetRenderDecision.DEFER,
+            widgetRenderDecision(
+                base, base.copy(completedCount = 101, totalBytes = 2_000L),
+                lastRenderAtMs = 10_000L, nowMs = 10_500L
+            )
+        )
+        // Lewat 2 detik: render lagi dengan angka terbaru.
+        assertEquals(
+            WidgetRenderDecision.RENDER_NOW,
+            widgetRenderDecision(
+                base, base.copy(completedCount = 105, totalBytes = 5_000L),
+                lastRenderAtMs = 10_000L, nowMs = 12_000L
+            )
+        )
+        // Musik berubah: segera walau baru saja render.
+        assertEquals(
+            WidgetRenderDecision.RENDER_NOW,
+            widgetRenderDecision(
+                base, base.copy(isPlaying = false, completedCount = 101),
+                lastRenderAtMs = 10_000L, nowMs = 10_100L
+            )
+        )
+        // Status siaga berubah: segera.
+        assertEquals(
+            WidgetRenderDecision.RENDER_NOW,
+            widgetRenderDecision(
+                base, base.copy(standby = false),
+                lastRenderAtMs = 10_000L, nowMs = 10_100L
+            )
+        )
+        // Lagu/cover berubah: segera.
+        assertEquals(
+            WidgetRenderDecision.RENDER_NOW,
+            widgetRenderDecision(
+                base, base.copy(songTitle = "Lagu Lain", coverPath = "/tmp/c.jpg"),
+                lastRenderAtMs = 10_000L, nowMs = 10_100L
+            )
+        )
+    }
+
+    @Test
+    fun `ikon optimistis tidak dibalik render lama tapi state asli menang setelahnya`() {
+        // Ketuk pause: ikon langsung play walau state mesin masih playing.
+        assertFalse(widgetEffectiveIsPlaying(true, optimisticIsPlaying = false, optimisticAgeMs = 100L))
+        // Ketuk play: ikon langsung pause walau state belum playing.
+        assertTrue(widgetEffectiveIsPlaying(false, optimisticIsPlaying = true, optimisticAgeMs = 100L))
+        // State mesin menyusul dan cocok: pakai state.
+        assertTrue(widgetEffectiveIsPlaying(true, optimisticIsPlaying = true, optimisticAgeMs = 100L))
+        // Jendela optimistis lewat (perintah gagal): state asli menang lagi.
+        assertTrue(widgetEffectiveIsPlaying(true, optimisticIsPlaying = false, optimisticAgeMs = 5_000L))
+        // Tanpa ketukan: state apa adanya.
+        assertFalse(widgetEffectiveIsPlaying(false, optimisticIsPlaying = null, optimisticAgeMs = 0L))
     }
 
     @Test
