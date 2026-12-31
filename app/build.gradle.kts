@@ -16,8 +16,14 @@ android {
     applicationId = "com.gfarbeckup.dev"
     minSdk = 24
     targetSdk = 36
-    versionCode = 287
-    versionName = "2.1.1-beta.2"
+    versionCode = 288
+    versionName = "2.1.1-beta.3"
+
+    // ARM saja: HP lama 32-bit + HP baru 64-bit dalam satu APK.
+    // Library x86/x86_64 (emulator Intel/Chromebook) dibuang.
+    ndk {
+      abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+    }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
