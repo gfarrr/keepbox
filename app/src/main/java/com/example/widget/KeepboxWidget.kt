@@ -13,7 +13,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
@@ -22,6 +24,7 @@ import com.example.ServiceLocator
 import com.example.backup.BackupAndRestoreOrchestrator
 import com.example.data.prefs.BackupSettingsState
 import com.example.media.BackgroundMusicState
+import com.example.media.MusicPlaybackService
 import com.example.ui.theme.widgetThemePalette
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
@@ -29,12 +32,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Snapshot murni yang ditampilkan widget; mudah dites tanpa Android UI. */
@@ -164,6 +167,53 @@ internal fun widgetReadableAccent(argb: Int): Int {
         (g.coerceAtMost(255) shl 8) or b.coerceAtMost(255)
 }
 
+
+/** Jeda minimum render widget untuk perubahan jumlah/ukuran file saja. */
+internal const val WIDGET_COUNT_RENDER_THROTTLE_MS = 2_000L
+
+internal enum class WidgetRenderDecision { RENDER_NOW, DEFER }
+
+/**
+ * Perubahan musik/status/tema selalu render segera. Perubahan yang hanya
+ * jumlah/ukuran file (backup massal menyelesaikan file beruntun) ditahan
+ * sampai [WIDGET_COUNT_RENDER_THROTTLE_MS] dari render terakhir; state
+ * terbaru tetap dirender setelah jeda, jadi angka tidak pernah basi lama.
+ */
+internal fun widgetRenderDecision(
+    previous: KeepboxWidgetState?,
+    next: KeepboxWidgetState,
+    lastRenderAtMs: Long,
+    nowMs: Long
+): WidgetRenderDecision {
+    if (previous == null) return WidgetRenderDecision.RENDER_NOW
+    val onlyCountChanged = next.copy(
+        completedCount = previous.completedCount,
+        totalBytes = previous.totalBytes
+    ) == previous
+    if (!onlyCountChanged) return WidgetRenderDecision.RENDER_NOW
+    return if (nowMs - lastRenderAtMs >= WIDGET_COUNT_RENDER_THROTTLE_MS) {
+        WidgetRenderDecision.RENDER_NOW
+    } else {
+        WidgetRenderDecision.DEFER
+    }
+}
+
+/**
+ * Ikon optimistis dari ketukan tombol: selama state mesin belum menyusul
+ * (maks. 3 detik), render yang kebetulan lewat tidak boleh membalik ikon
+ * ke keadaan lama. Setelah state cocok atau jendela lewat, state asli menang.
+ */
+internal fun widgetEffectiveIsPlaying(
+    stateIsPlaying: Boolean,
+    optimisticIsPlaying: Boolean?,
+    optimisticAgeMs: Long
+): Boolean = when {
+    optimisticIsPlaying == null -> stateIsPlaying
+    optimisticIsPlaying == stateIsPlaying -> stateIsPlaying
+    optimisticAgeMs in 0..3_000L -> optimisticIsPlaying
+    else -> stateIsPlaying
+}
+
 /**
  * Widget layar utama Keepbox: status siaga + jumlah/ukuran file aman dan
  * mini player (sampul, judul, play/pause, next). Sengaja TANPA tombol
@@ -171,8 +221,15 @@ internal fun widgetReadableAccent(argb: Int): Int {
  *
  * RemoteViews (tanpa dependensi baru) agar ringan di perangkat kelas
  * Vivo Y20. Pembaruan digerakkan perubahan state (Room, pengaturan,
- * mesin musik) dengan debounce + distinct; tidak ada polling berkala
- * (updatePeriodMillis = 0).
+ * mesin musik) dengan distinct; perubahan jumlah/ukuran file saja
+ * di-throttle 2 detik agar backup massal tidak menggambar ulang widget
+ * terus-terusan, sedangkan musik/status render segera. Tidak ada polling
+ * berkala (updatePeriodMillis = 0).
+ *
+ * Tombol play/pause/next memakai PendingIntent foreground-service
+ * langsung ke MusicPlaybackService — jalur yang sama dengan tombol
+ * notifikasi musik — bukan broadcast + antrean IO, yang di Vivo bisa
+ * tertahan beberapa detik sebelum perintah sampai ke mesin musik.
  */
 class KeepboxWidgetProvider : AppWidgetProvider() {
 
@@ -197,10 +254,26 @@ class KeepboxWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
+        // Jalur lama: widget yang belum ter-render ulang setelah update app
+        // masih memegang PendingIntent broadcast ini. Teruskan langsung ke
+        // service musik (tanpa antrean IO / refresh database) agar ketukan
+        // tidak hilang dan tidak telat seperti jalur lama.
+        val serviceAction = when (intent.action) {
+            ACTION_TOGGLE -> MusicPlaybackService.ACTION_TOGGLE_PLAY_PAUSE
+            ACTION_NEXT -> MusicPlaybackService.ACTION_NEXT_TRACK
+            else -> return
+        }
         val appContext = context.applicationContext
-        when (intent.action) {
-            ACTION_TOGGLE -> KeepboxWidgetUpdater.toggleAsync(appContext)
-            ACTION_NEXT -> KeepboxWidgetUpdater.nextAsync(appContext)
+        runCatching {
+            val serviceIntent = Intent(appContext, MusicPlaybackService::class.java).apply {
+                action = serviceAction
+                putExtra(MusicPlaybackService.EXTRA_FROM_WIDGET, true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(serviceIntent)
+            } else {
+                appContext.startService(serviceIntent)
+            }
         }
     }
 
@@ -240,6 +313,17 @@ object KeepboxWidgetUpdater {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val observing = AtomicBoolean(false)
 
+    // Ikon optimistis ketukan terakhir; dibersihkan begitu state mesin cocok.
+    @Volatile private var optimisticIsPlaying: Boolean? = null
+    @Volatile private var optimisticAtMs: Long = 0L
+
+    // Cache bitmap: cover per path+mtime+ukuran, gradien per warna+ukuran.
+    // Render berulang (backup massal) tidak decode/menggambar ulang.
+    private val bitmapCacheLock = Any()
+    private var cachedCoverKey: String? = null
+    private var cachedCoverBitmap: Bitmap? = null
+    private val gradientCache = LinkedHashMap<String, Bitmap>()
+
     fun hasWidgets(context: Context): Boolean = runCatching {
         val manager = AppWidgetManager.getInstance(context)
         manager.getAppWidgetIds(ComponentName(context, KeepboxWidgetProvider::class.java))
@@ -249,17 +333,30 @@ object KeepboxWidgetUpdater {
             ).isNotEmpty()
     }.getOrDefault(false)
 
-    fun toggleAsync(context: Context) {
-        scope.launch {
-            runCatching { ServiceLocator.getInstance(context).musicEngine.togglePlayPause() }
-            runCatching { refresh(context) }
-        }
-    }
-
-    fun nextAsync(context: Context) {
-        scope.launch {
-            runCatching { ServiceLocator.getInstance(context).musicEngine.skipToNext() }
-            runCatching { refresh(context) }
+    /**
+     * Balik ikon play/pause seketika saat perintah tombol diterima service,
+     * sebelum mesin musik selesai memproses (buffering/restore). Partial
+     * update hanya menyentuh ikon; render state berikutnya merekonsiliasi.
+     */
+    fun optimisticIconUpdate(context: Context, expectedIsPlaying: Boolean) {
+        optimisticIsPlaying = expectedIsPlaying
+        optimisticAtMs = SystemClock.elapsedRealtime()
+        runCatching {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, KeepboxWidgetProvider::class.java)
+            )
+            if (ids.isEmpty()) return
+            val views = RemoteViews(context.packageName, R.layout.widget_keepbox)
+            views.setImageViewResource(
+                R.id.widget_play_pause,
+                if (expectedIsPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+            )
+            views.setContentDescription(
+                R.id.widget_play_pause,
+                if (expectedIsPlaying) "Pause" else "Play"
+            )
+            ids.forEach { manager.partiallyUpdateAppWidget(it, views) }
         }
     }
 
@@ -273,13 +370,29 @@ object KeepboxWidgetUpdater {
      * Kunci distinct hanya bidang yang tampil di widget, jadi tick posisi
      * musik tidak memicu render ulang.
      */
-    @OptIn(FlowPreview::class)
     fun startObserving(context: Context) {
         if (!hasWidgets(context)) return
         if (!observing.compareAndSet(false, true)) return
         scope.launch {
             runCatching {
                 val locator = ServiceLocator.getInstance(context)
+                var lastRendered: KeepboxWidgetState? = null
+                var lastRenderAtMs = 0L
+                var pendingState: KeepboxWidgetState? = null
+                var pendingJob: Job? = null
+                val renderLock = Any()
+
+                fun renderNow(state: KeepboxWidgetState) {
+                    synchronized(renderLock) {
+                        pendingJob?.cancel()
+                        pendingJob = null
+                        pendingState = null
+                        render(context, state)
+                        lastRendered = state
+                        lastRenderAtMs = SystemClock.elapsedRealtime()
+                    }
+                }
+
                 combine(
                     locator.dao.observeVisibleCompletedCount(),
                     locator.dao.observeVisibleTotalBackedUpBytes(),
@@ -289,8 +402,32 @@ object KeepboxWidgetUpdater {
                     stateFrom(settings, count, bytes, music)
                 }
                     .distinctUntilChanged()
-                    .debounce(300L)
-                    .collect { state -> render(context, state) }
+                    .collect { state ->
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val (previous, lastAtMs) = synchronized(renderLock) {
+                            lastRendered to lastRenderAtMs
+                        }
+                        when (widgetRenderDecision(previous, state, lastAtMs, nowMs)) {
+                            WidgetRenderDecision.RENDER_NOW -> renderNow(state)
+                            WidgetRenderDecision.DEFER -> synchronized(renderLock) {
+                                // Simpan state terbaru saja; satu timer trailing
+                                // merendernya saat jendela throttle berakhir.
+                                pendingState = state
+                                if (pendingJob?.isActive != true) {
+                                    val waitMs = (lastAtMs +
+                                        WIDGET_COUNT_RENDER_THROTTLE_MS - nowMs)
+                                        .coerceAtLeast(50L)
+                                    pendingJob = scope.launch {
+                                        delay(waitMs)
+                                        val trailing = synchronized(renderLock) {
+                                            pendingState.also { pendingState = null }
+                                        }
+                                        if (trailing != null) renderNow(trailing)
+                                    }
+                                }
+                            }
+                        }
+                    }
             }.onFailure { observing.set(false) }
         }
     }
@@ -342,7 +479,18 @@ object KeepboxWidgetUpdater {
         )
     }
 
-    private fun render(context: Context, state: KeepboxWidgetState) {
+    private fun render(context: Context, rawState: KeepboxWidgetState) {
+        val optimistic = optimisticIsPlaying
+        val effectivePlaying = widgetEffectiveIsPlaying(
+            rawState.isPlaying,
+            optimistic,
+            SystemClock.elapsedRealtime() - optimisticAtMs
+        )
+        if (optimistic != null && effectivePlaying == rawState.isPlaying) {
+            optimisticIsPlaying = null
+        }
+        val state = if (effectivePlaying == rawState.isPlaying) rawState
+            else rawState.copy(isPlaying = effectivePlaying)
         val manager = AppWidgetManager.getInstance(context)
         val musicIds = manager.getAppWidgetIds(
             ComponentName(context, KeepboxWidgetProvider::class.java)
@@ -451,11 +599,11 @@ object KeepboxWidgetUpdater {
         views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context))
         views.setOnClickPendingIntent(
             R.id.widget_play_pause,
-            broadcastIntent(context, KeepboxWidgetProvider.ACTION_TOGGLE, 1)
+            musicServiceIntent(context, MusicPlaybackService.ACTION_TOGGLE_PLAY_PAUSE, 1)
         )
         views.setOnClickPendingIntent(
             R.id.widget_next,
-            broadcastIntent(context, KeepboxWidgetProvider.ACTION_NEXT, 2)
+            musicServiceIntent(context, MusicPlaybackService.ACTION_NEXT_TRACK, 2)
         )
         return views
     }
@@ -466,6 +614,28 @@ object KeepboxWidgetUpdater {
      * Bitmap kecil agar transaksi RemoteViews tetap ringan.
      */
     private fun gradientBackground(
+        topArgb: Int,
+        bottomArgb: Int,
+        accentArgb: Int,
+        width: Int,
+        height: Int
+    ): Bitmap {
+        val key = "$topArgb|$bottomArgb|$accentArgb|${width}x$height"
+        synchronized(bitmapCacheLock) {
+            gradientCache[key]?.let { return it }
+        }
+        val drawn = drawGradientBackground(topArgb, bottomArgb, accentArgb, width, height)
+        synchronized(bitmapCacheLock) {
+            gradientCache[key] = drawn
+            // Simpan beberapa warna terakhir saja (cover + tema, dua ukuran).
+            while (gradientCache.size > 4) {
+                gradientCache.remove(gradientCache.keys.first())
+            }
+        }
+        return drawn
+    }
+
+    private fun drawGradientBackground(
         topArgb: Int,
         bottomArgb: Int,
         accentArgb: Int,
@@ -501,17 +671,39 @@ object KeepboxWidgetUpdater {
         return bitmap
     }
 
-    private fun broadcastIntent(context: Context, action: String, requestCode: Int): PendingIntent =
-        PendingIntent.getBroadcast(
-            context, requestCode,
-            Intent(context, KeepboxWidgetProvider::class.java).setAction(action),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    /**
+     * Perintah tombol langsung ke MusicPlaybackService, persis jalur tombol
+     * notifikasi musik. Request code dibedakan dari notifikasi (4605/4606)
+     * agar PendingIntent widget tidak menimpa/menyerupai milik notifikasi.
+     */
+    private fun musicServiceIntent(
+        context: Context,
+        action: String,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, MusicPlaybackService::class.java).apply {
+            this.action = action
+            putExtra(MusicPlaybackService.EXTRA_FROM_WIDGET, true)
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(context, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(context, requestCode, intent, flags)
+        }
+    }
 
-    /** Dekode sampul kecil saja (≤192px) agar transaksi RemoteViews ringan. */
+    /**
+     * Dekode sampul kecil saja (≤192px) agar transaksi RemoteViews ringan,
+     * di-cache per path+mtime+ukuran agar render berulang tidak decode ulang.
+     */
     private fun decodeCover(path: String?): Bitmap? {
         val file = path?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } ?: return null
-        return runCatching {
+        val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        synchronized(bitmapCacheLock) {
+            if (cachedCoverKey == key) return cachedCoverBitmap
+        }
+        val decoded = runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             var sample = 1
@@ -523,5 +715,10 @@ object KeepboxWidgetUpdater {
                 BitmapFactory.Options().apply { inSampleSize = sample }
             )
         }.getOrNull()
+        synchronized(bitmapCacheLock) {
+            cachedCoverKey = key
+            cachedCoverBitmap = decoded
+        }
+        return decoded
     }
 }
