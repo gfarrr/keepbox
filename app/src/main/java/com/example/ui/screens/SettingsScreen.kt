@@ -148,7 +148,10 @@ import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LiquidColorPreset
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.theme.LocalLowEndRenderMode
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.roundToInt
 
 private val OptionTileShape14 = RoundedCornerShape(14.dp)
@@ -3998,6 +4001,13 @@ private fun SettingToggleRow(
 }
 
 /**
+ * Membatasi berapa sampul brankas yang mulai dimuat bersamaan saat
+ * brankas pertama dibuka, agar belasan decode thumbnail tidak berebut
+ * CPU dengan frame pertama (penyebab PIN benar terasa ~2 detik).
+ */
+private val HiddenVaultCoverGate = Semaphore(3)
+
+/**
  * Sel grid File Tersembunyi: 3 kolom seperti Koleksi, sampul memakai
  * komponen + cache sampul Koleksi yang sama persis (foto, frame video,
  * artwork musik, sampul permanen, auto-fetch Telegram untuk cloud-only).
@@ -4029,6 +4039,15 @@ private fun HiddenVaultGridCell(
     val isMusic = item.category == "MUSIC" || descriptor.formatFamily == UniversalFormatFamily.AUDIO
     val isCloudOnly = item.sourceUri.startsWith("deleted_local://") || item.sourceUri.isBlank()
     var menuExpanded by remember(item.id) { mutableStateOf(false) }
+    // Sampul dimuat bergiliran (maks. 3 mulai bersamaan) supaya frame
+    // pertama brankas tampil dulu; placeholder kaca tampil sebelumnya.
+    var coverAllowed by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id) {
+        HiddenVaultCoverGate.withPermit {
+            coverAllowed = true
+            delay(350L)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -4051,17 +4070,19 @@ private fun HiddenVaultGridCell(
                     borderWidth = 1.dp
                 )
         ) {
-            CollectionVisualCoverOrIcon(
-                item = item,
-                descriptor = descriptor,
-                isPhoto = isPhoto,
-                isVideo = isVideo,
-                isMusic = isMusic,
-                isCloudOnly = isCloudOnly,
-                isCompactCard = true,
-                orchestrator = orchestrator,
-                lowEndMode = lowEndMode
-            )
+            if (coverAllowed) {
+                CollectionVisualCoverOrIcon(
+                    item = item,
+                    descriptor = descriptor,
+                    isPhoto = isPhoto,
+                    isVideo = isVideo,
+                    isMusic = isMusic,
+                    isCloudOnly = isCloudOnly,
+                    isCompactCard = true,
+                    orchestrator = orchestrator,
+                    lowEndMode = lowEndMode
+                )
+            }
             if (isVideo || isMusic) {
                 Box(
                     modifier = Modifier
@@ -4794,8 +4815,30 @@ private fun HiddenPinPad(
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
+        if (busy) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = accent,
+                    strokeWidth = 2.dp
+                )
+                Text(
+                    com.example.ui.tr("Memeriksa…", "Checking…"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glass.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
         LiquidGlassButton(
-            text = submitLabel,
+            text = if (busy) {
+                com.example.ui.tr("Membuka…", "Opening…")
+            } else {
+                submitLabel
+            },
             icon = if (isOtp) Icons.AutoMirrored.Filled.Send else Icons.Default.Lock,
             enabled = canSubmit,
             testTag = "btn_hidden_pin_submit",
