@@ -1579,4 +1579,152 @@ class BackgroundMusicPlayerTest {
         assertFalse(com.example.media.isPositionBeyondBufferedData(4_000L, 0L))
         assertFalse(com.example.media.isPositionBeyondBufferedData(90_000L, 0L))
     }
+
+    @Test
+    fun `precomputed next key invalidates on queue shuffle repeat source and online changes`() {
+        val base = com.example.media.PrecomputedNextTrack(
+            queueIds = listOf("a", "b", "c"),
+            currentIndex = 0,
+            activeId = "a",
+            shuffleEnabled = false,
+            shuffleOrderIds = emptyList(),
+            repeatMode = MusicRepeatMode.QUEUE,
+            effectiveSourceMode = MusicSourceMode.LOCAL,
+            isOnline = true,
+            candidateIndex = 2,
+            resolved = true
+        )
+        fun matches(
+            queueIds: List<String> = base.queueIds,
+            currentIndex: Int = base.currentIndex,
+            activeId: String? = base.activeId,
+            shuffleEnabled: Boolean = base.shuffleEnabled,
+            shuffleOrderIds: List<String> = base.shuffleOrderIds,
+            repeatMode: MusicRepeatMode = base.repeatMode,
+            source: MusicSourceMode = base.effectiveSourceMode,
+            online: Boolean = base.isOnline
+        ) = com.example.media.precomputedNextMatches(
+            base, queueIds, currentIndex, activeId, shuffleEnabled,
+            shuffleOrderIds, repeatMode, source, online
+        )
+        assertTrue(matches())
+        assertFalse(matches(queueIds = listOf("a", "c", "b")))
+        assertFalse(matches(currentIndex = 1, activeId = "b"))
+        assertFalse(matches(shuffleEnabled = true, shuffleOrderIds = listOf("a", "c", "b")))
+        assertFalse(matches(repeatMode = MusicRepeatMode.REPEAT_QUEUE))
+        assertFalse(matches(source = MusicSourceMode.CLOUD))
+        assertFalse(matches(online = false))
+        assertFalse(
+            com.example.media.precomputedNextMatches(
+                null, base.queueIds, 0, "a", false, emptyList(),
+                MusicRepeatMode.QUEUE, MusicSourceMode.LOCAL, true
+            )
+        )
+    }
+
+    @Test
+    fun `restore queue query returns only queued rows and reorder follows saved order`() = runBlocking {
+        val tracks = (1..4).map { idx ->
+            createDummyMp3Item("rq_$idx", "Rq_$idx.mp3", idx * 1_000L).also {
+                db.backupDao().upsertItem(it)
+            }
+        }
+        // Baris lain di tabel tidak ikut terbawa query antrean.
+        val fetched = db.backupDao().getItemsByIds(listOf("rq_3", "rq_1", "hilang"))
+        assertEquals(setOf("rq_1", "rq_3"), fetched.map { it.id }.toSet())
+        val reordered = com.example.media.reorderRestoredQueue(
+            listOf("rq_3", "hilang", "rq_1", "rq_3"), fetched
+        )
+        assertEquals(listOf("rq_3", "rq_1", "rq_3"), reordered.map { it.id })
+        assertEquals(900, com.example.media.RESTORE_QUEUE_QUERY_CHUNK)
+        assertEquals(4, tracks.size)
+    }
+
+    @Test
+    fun `precomputed next verifies candidate and falls back when its file vanished`() = runBlocking {
+        val local1 = createDummyMp3Item("pn_1", "Pn_1.mp3", 3_000L)
+        val local2 = createDummyMp3Item("pn_2", "Pn_2.mp3", 2_000L)
+        val local3 = createDummyMp3Item("pn_3", "Pn_3.mp3", 1_000L)
+        val queue = listOf(local1, local2, local3)
+        queue.forEach { db.backupDao().upsertItem(it) }
+        onlineFlag.set(true)
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        musicEngine.setShuffleEnabled(false)
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.playTrack(local1, queue)
+        waitUntilReady("pn_1")
+        // Kandidat berikutnya dihitung di depan: pn_2 (indeks 1).
+        withTimeout(5_000L) {
+            while (musicEngine.peekPrecomputedNext()?.candidateIndex != 1) {
+                shadowOf(Looper.getMainLooper()).idle(); delay(20L)
+            }
+        }
+        val observedActiveIds = java.util.Collections.synchronizedList(mutableListOf<String>())
+        musicEngine.onMusicStateChangedListener = { st ->
+            st.activeItem?.id?.let { observedActiveIds.add(it) }
+        }
+        // File kandidat terhapus setelah precompute: verifikasi saat
+        // Next harus gagal dan scan cadangan melompat ke pn_3 tanpa
+        // pn_2 sempat tampil sebagai lagu aktif.
+        assertTrue(File(tempDir, "Pn_2.mp3").delete())
+        assertTrue(musicEngine.skipToNext())
+        waitUntilReady("pn_3")
+        assertEquals("pn_3", musicEngine.musicState.value.activeItem?.id)
+        assertFalse(observedActiveIds.any { it == "pn_2" })
+        musicEngine.onMusicStateChangedListener = null
+        musicEngine.setSourceMode(MusicSourceMode.BOTH)
+    }
+
+    @Test
+    fun `cold toggle and next wait for session restore instead of being lost`() = runBlocking {
+        val tracks = (1..3).map { idx ->
+            createDummyMp3Item("cold_$idx", "Cold_$idx.mp3", idx * 1_000L).also {
+                db.backupDao().upsertItem(it)
+            }
+        }
+        onlineFlag.set(true)
+        musicEngine.setSourceMode(MusicSourceMode.LOCAL)
+        musicEngine.setShuffleEnabled(false)
+        musicEngine.setRepeatMode(MusicRepeatMode.QUEUE)
+        musicEngine.playTrack(tracks[1], tracks)
+        waitUntilReady("cold_2")
+
+        // Engine dingin (proses baru): toggle sebelum restore apa pun
+        // harus menunggu sesi pulih lalu benar-benar memutar.
+        val engine2 = BackgroundMusicEngine(context, { orchestrator }, testScope,
+            isOnlineProvider = { onlineFlag.get() })
+        assertNull(engine2.musicState.value.activeItem)
+        engine2.togglePlayPause()
+        withTimeout(6_000L) {
+            while (true) {
+                shadowOf(Looper.getMainLooper()).idle()
+                val snap = engine2.musicState.value
+                if (snap.activeItem?.id == "cold_2" &&
+                    snap.previewState?.mediaUri != null && !snap.isPreparing
+                ) break
+                delay(20L)
+            }
+        }
+        assertTrue(engine2.musicState.value.isPlaying)
+
+        // Next dingin pada engine baru lain: menunggu restore lalu
+        // lanjut ke lagu berikutnya antrean.
+        val engine3 = BackgroundMusicEngine(context, { orchestrator }, testScope,
+            isOnlineProvider = { onlineFlag.get() })
+        assertNull(engine3.musicState.value.activeItem)
+        assertTrue(engine3.skipToNext())
+        withTimeout(6_000L) {
+            while (true) {
+                shadowOf(Looper.getMainLooper()).idle()
+                val snap = engine3.musicState.value
+                if (snap.activeItem?.id == "cold_3" &&
+                    snap.previewState?.mediaUri != null && !snap.isPreparing
+                ) break
+                delay(20L)
+            }
+        }
+        engine3.stopPlayback()
+        engine2.stopPlayback()
+        musicEngine.setSourceMode(MusicSourceMode.BOTH)
+    }
 }
