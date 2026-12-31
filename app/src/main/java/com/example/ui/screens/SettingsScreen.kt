@@ -4001,11 +4001,43 @@ private fun SettingToggleRow(
 }
 
 /**
- * Membatasi berapa sampul brankas yang mulai dimuat bersamaan saat
- * brankas pertama dibuka, agar belasan decode thumbnail tidak berebut
- * CPU dengan frame pertama (penyebab PIN benar terasa ~2 detik).
+ * Menggilir *mulainya* muatan sampul brankas saat brankas pertama
+ * dibuka, agar belasan decode thumbnail tidak berebut CPU dengan frame
+ * pertama (penyebab PIN benar terasa ~2 detik).
+ *
+ * Beta.4: gerbang ini hanya menggilir awal muatan, bukan menahan sel
+ * abu-abu. Sampul yang sudah ada di cache memori dan sel yang pernah
+ * diizinkan (scroll bolak-balik) langsung tampil tanpa antre; izin
+ * dilepas setelah jeda singkat 40 ms, bukan ditahan selama muatan.
  */
-private val HiddenVaultCoverGate = Semaphore(3)
+internal class HiddenVaultCoverGate(
+    permits: Int = 6,
+    private val staggerMs: Long = 40L
+) {
+    private val semaphore = Semaphore(permits)
+    private val allowedIds = mutableSetOf<Long>()
+
+    /** True bila sel boleh tampil seketika tanpa melewati gerbang. */
+    fun isBypassed(itemId: Long, hasMemoryCacheHit: Boolean): Boolean =
+        hasMemoryCacheHit || synchronized(allowedIds) { itemId in allowedIds }
+
+    suspend fun allow(itemId: Long, hasMemoryCacheHit: Boolean, onAllowed: () -> Unit) {
+        if (isBypassed(itemId, hasMemoryCacheHit)) {
+            synchronized(allowedIds) { allowedIds += itemId }
+            onAllowed()
+            return
+        }
+        semaphore.withPermit {
+            synchronized(allowedIds) { allowedIds += itemId }
+            onAllowed()
+            // Tahan izin sebentar saja untuk menggilir awal decode
+            // berikutnya; sel ini sudah boleh memuat.
+            if (staggerMs > 0) delay(staggerMs)
+        }
+    }
+}
+
+private val HiddenVaultCoverGateInstance = HiddenVaultCoverGate()
 
 /**
  * Sel grid File Tersembunyi: 3 kolom seperti Koleksi, sampul memakai
@@ -4039,13 +4071,22 @@ private fun HiddenVaultGridCell(
     val isMusic = item.category == "MUSIC" || descriptor.formatFamily == UniversalFormatFamily.AUDIO
     val isCloudOnly = item.sourceUri.startsWith("deleted_local://") || item.sourceUri.isBlank()
     var menuExpanded by remember(item.id) { mutableStateOf(false) }
-    // Sampul dimuat bergiliran (maks. 3 mulai bersamaan) supaya frame
-    // pertama brankas tampil dulu; placeholder kaca tampil sebelumnya.
-    var coverAllowed by remember(item.id) { mutableStateOf(false) }
+    // Awal muatan sampul digilir singkat supaya frame pertama brankas
+    // tampil dulu. Sampul dari cache memori / sel yang pernah tampil
+    // langsung diizinkan, jadi scroll bolak-balik tidak abu-abu lagi.
+    val hasMemoryCacheHit = remember(item.id, item.sha256) {
+        CollectionCoverMemoryCache.get("${item.id}_${item.sha256}") != null
+    }
+    var coverAllowed by remember(item.id) {
+        mutableStateOf(
+            HiddenVaultCoverGateInstance.isBypassed(item.id, hasMemoryCacheHit)
+        )
+    }
     LaunchedEffect(item.id) {
-        HiddenVaultCoverGate.withPermit {
-            coverAllowed = true
-            delay(350L)
+        if (!coverAllowed) {
+            HiddenVaultCoverGateInstance.allow(item.id, hasMemoryCacheHit) {
+                coverAllowed = true
+            }
         }
     }
 
