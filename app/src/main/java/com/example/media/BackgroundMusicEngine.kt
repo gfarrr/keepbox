@@ -26,7 +26,6 @@ import com.example.data.db.BackupItemEntity
 import com.example.ui.InAppMediaPreviewState
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -63,59 +62,6 @@ internal fun isCloudBackedMusicItem(item: BackupItemEntity): Boolean =
  */
 internal fun isCloudOnlyMusicItem(item: BackupItemEntity, localAvailable: Boolean): Boolean =
     isCloudBackedMusicItem(item) && !localAvailable
-
-/**
- * Hasil scan lagu berikutnya yang dihitung di depan (mode Lokal/Cloud).
- * Kunci invalidasinya seluruh keadaan yang menentukan hasil scan:
- * antrean, posisi/lagu aktif, acak + siklusnya, mode ulang, sumber
- * efektif, dan status online. [resolved] false berarti kandidat belum
- * bisa ditentukan tanpa efek samping (siklus acak habis dan harus
- * diacak ulang) — ketukan Next memakai scan biasa saat itu juga.
- */
-internal data class PrecomputedNextTrack(
-    val queueIds: List<String>,
-    val currentIndex: Int,
-    val activeId: String?,
-    val shuffleEnabled: Boolean,
-    val shuffleOrderIds: List<String>,
-    val repeatMode: MusicRepeatMode,
-    val effectiveSourceMode: MusicSourceMode,
-    val isOnline: Boolean,
-    val candidateIndex: Int?,
-    val resolved: Boolean
-)
-
-internal fun precomputedNextMatches(
-    precomputed: PrecomputedNextTrack?,
-    queueIds: List<String>,
-    currentIndex: Int,
-    activeId: String?,
-    shuffleEnabled: Boolean,
-    shuffleOrderIds: List<String>,
-    repeatMode: MusicRepeatMode,
-    effectiveSourceMode: MusicSourceMode,
-    isOnline: Boolean
-): Boolean = precomputed != null &&
-    precomputed.queueIds == queueIds &&
-    precomputed.currentIndex == currentIndex &&
-    precomputed.activeId == activeId &&
-    precomputed.shuffleEnabled == shuffleEnabled &&
-    precomputed.shuffleOrderIds == shuffleOrderIds &&
-    precomputed.repeatMode == repeatMode &&
-    precomputed.effectiveSourceMode == effectiveSourceMode &&
-    precomputed.isOnline == isOnline
-
-/** Batas variabel SQLite aman untuk query IN restore antrean. */
-internal const val RESTORE_QUEUE_QUERY_CHUNK = 900
-
-/** Urutkan hasil query id mengikuti urutan antrean tersimpan; id hilang dilewati. */
-internal fun reorderRestoredQueue(
-    queueIds: List<String>,
-    items: List<BackupItemEntity>
-): List<BackupItemEntity> {
-    val byId = items.associateBy { it.id }
-    return queueIds.mapNotNull { byId[it] }
-}
 
 /** Snapshot penghapusan antrean untuk Urungkan. */
 data class RemovedQueueItem(
@@ -328,28 +274,6 @@ class BackgroundMusicEngine(
 
     @Volatile
     private var activeQueueScanJob: Job? = null
-
-    @Volatile
-    private var precomputedNext: PrecomputedNextTrack? = null
-
-    @Volatile
-    private var precomputeNextJob: Job? = null
-
-    /** Kunci scan yang sedang berjalan, agar notify beruntun tidak me-restart-nya. */
-    @Volatile
-    private var precomputeScheduledKey: PrecomputedNextTrack? = null
-
-    private val precomputeNextToken = AtomicLong(0L)
-
-    private val restoreLock = Any()
-
-    @Volatile
-    private var restoreJob: Job? = null
-
-    // Ketukan dingin (proses baru bangun, sesi belum pulih) ditahan
-    // satu saja agar tidak hilang dan tidak dobel saat restore selesai.
-    private val pendingColdToggle = AtomicBoolean(false)
-    private val pendingColdNext = AtomicBoolean(false)
 
     @Volatile
     private var positionTickerJob: Job? = null
@@ -1061,13 +985,7 @@ class BackgroundMusicEngine(
 
     fun skipToNext(): Boolean {
         val snap = _musicState.value
-        if (snap.activeItem == null || snap.queue.isEmpty() ||
-            snap.currentIndex !in snap.queue.indices
-        ) {
-            // Ketukan widget saat proses baru bangun: tunggu sesi
-            // pulih, jangan buang ketukannya.
-            return awaitRestoreThen(pendingColdNext) { skipToNext() }
-        }
+        if (snap.queue.isEmpty() || snap.currentIndex !in snap.queue.indices) return false
         if (!hasNextTrack()) return false
 
         val effectiveSource = effectiveSourceModeNow()
@@ -1083,11 +1001,16 @@ class BackgroundMusicEngine(
         val scanId = navScanToken.incrementAndGet()
         activeQueueScanJob?.cancel()
         activeQueueScanJob = engineScope.launch(Dispatchers.IO) {
-            val nextIndex = resolveNextIndexOnIo(
-                snap = snap,
-                effectiveSource = effectiveSource,
+            val orchestrator = orchestratorProvider()
+            val nextIndex = findNextOfflinePlayableIndexOnIo(
+                queue = snap.queue,
+                fromIndex = snap.currentIndex,
+                activeId = snap.activeItem?.id,
+                shuffleEnabled = snap.shuffleEnabled,
+                orchestrator = orchestrator,
                 wrapAroundIfStartingFromCloud = false,
-                recordHistory = true
+                recordHistory = true,
+                sourceMode = effectiveSource
             )
             if (playGeneration.get() != expectedGen || navScanToken.get() != scanId) return@launch
             if (nextIndex != null && nextIndex in snap.queue.indices) {
@@ -1101,215 +1024,6 @@ class BackgroundMusicEngine(
         }
         return true
     }
-
-    /**
-     * Tahan satu ketukan dingin sampai restore sesi selesai, lalu
-     * jalankan aksinya bila sesi memang pulih. Ketukan yang sama
-     * yang datang selagi menunggu digabung jadi satu.
-     */
-    private fun awaitRestoreThen(pending: AtomicBoolean, action: () -> Unit): Boolean {
-        if (!pending.compareAndSet(false, true)) return true
-        val job = restoreSessionIfNeeded()
-        engineScope.launch(Dispatchers.IO) {
-            job.join()
-            pending.set(false)
-            if (_musicState.value.activeItem != null) action()
-        }
-        return true
-    }
-
-    private fun isSourceReadyOnIo(
-        item: BackupItemEntity,
-        orchestrator: BackupAndRestoreOrchestrator,
-        sourceMode: MusicSourceMode
-    ): Boolean = when (sourceMode) {
-        MusicSourceMode.LOCAL -> runCatching {
-            orchestrator.isLocalSourceOrPreviewAvailable(item)
-        }.getOrDefault(false)
-        MusicSourceMode.CLOUD -> isCloudOnlyMusicItem(
-            item,
-            runCatching { orchestrator.isLocalSourceOrPreviewAvailable(item) }
-                .getOrDefault(false)
-        )
-        MusicSourceMode.BOTH -> true
-    }
-
-    /** Efek samping scan Next yang sah hanya saat lagu benar-benar diganti. */
-    private fun commitNextSideEffects(
-        snap: BackgroundMusicState,
-        candidateIndex: Int,
-        recordHistory: Boolean
-    ) {
-        val activeId = snap.activeItem?.id ?: return
-        synchronized(queueLock) {
-            if (snap.shuffleEnabled) {
-                shuffleVisitedIds.add(activeId)
-                snap.queue.getOrNull(candidateIndex)?.id?.let { shuffleVisitedIds.add(it) }
-            }
-            if (recordHistory) pushShuffleBackStackLocked(activeId)
-        }
-    }
-
-    /**
-     * Lagu berikutnya mode Lokal/Cloud: pakai kandidat yang sudah
-     * dihitung di depan bila kuncinya masih cocok dan kandidatnya
-     * terverifikasi masih siap (file lokal bisa terhapus di tengah);
-     * selain itu scan penuh seperti sebelumnya.
-     */
-    private fun resolveNextIndexOnIo(
-        snap: BackgroundMusicState,
-        effectiveSource: MusicSourceMode,
-        wrapAroundIfStartingFromCloud: Boolean,
-        recordHistory: Boolean
-    ): Int? {
-        val orchestrator = orchestratorProvider()
-        val precomputed = precomputedNext
-        val candidate = precomputed?.candidateIndex
-        if (precomputed != null && precomputed.resolved && candidate != null &&
-            candidate in snap.queue.indices &&
-            precomputedNextMatches(
-                precomputed = precomputed,
-                queueIds = snap.queue.map { it.id },
-                currentIndex = snap.currentIndex,
-                activeId = snap.activeItem?.id,
-                shuffleEnabled = snap.shuffleEnabled,
-                shuffleOrderIds = snap.shuffleOrderIds,
-                repeatMode = snap.repeatMode,
-                effectiveSourceMode = effectiveSource,
-                isOnline = snap.isOnline
-            ) &&
-            isSourceReadyOnIo(snap.queue[candidate], orchestrator, effectiveSource)
-        ) {
-            commitNextSideEffects(snap, candidate, recordHistory)
-            return candidate
-        }
-        return findNextOfflinePlayableIndexOnIo(
-            queue = snap.queue,
-            fromIndex = snap.currentIndex,
-            activeId = snap.activeItem?.id,
-            shuffleEnabled = snap.shuffleEnabled,
-            orchestrator = orchestrator,
-            wrapAroundIfStartingFromCloud = wrapAroundIfStartingFromCloud,
-            recordHistory = recordHistory,
-            sourceMode = effectiveSource
-        )
-    }
-
-    /**
-     * Hitung lagu berikutnya di depan setiap keadaan penentu berubah
-     * (antrean/posisi/acak/ulang/sumber/online), agar ketukan Next
-     * mode Lokal/Cloud tidak lagi scan antrean saat itu juga. Scan
-     * depan ini murni: riwayat, visited, dan reshuffle siklus tidak
-     * disentuh sebelum lagu benar-benar diganti.
-     */
-    private fun schedulePrecomputeNext(state: BackgroundMusicState) {
-        val effectiveSource = effectiveMusicSourceMode(state.sourceMode, state.isOnline)
-        if (state.activeItem == null || state.queue.isEmpty() ||
-            state.currentIndex !in state.queue.indices ||
-            effectiveSource == MusicSourceMode.BOTH
-        ) {
-            precomputeNextToken.incrementAndGet()
-            precomputeNextJob?.cancel()
-            precomputeNextJob = null
-            precomputeScheduledKey = null
-            precomputedNext = null
-            return
-        }
-        val queueIds = state.queue.map { it.id }
-        if (precomputeNextJob?.isActive == true && precomputedNextMatches(
-                precomputed = precomputeScheduledKey,
-                queueIds = queueIds,
-                currentIndex = state.currentIndex,
-                activeId = state.activeItem.id,
-                shuffleEnabled = state.shuffleEnabled,
-                shuffleOrderIds = state.shuffleOrderIds,
-                repeatMode = state.repeatMode,
-                effectiveSourceMode = effectiveSource,
-                isOnline = state.isOnline
-            )
-        ) return
-        if (precomputedNextMatches(
-                precomputed = precomputedNext,
-                queueIds = queueIds,
-                currentIndex = state.currentIndex,
-                activeId = state.activeItem.id,
-                shuffleEnabled = state.shuffleEnabled,
-                shuffleOrderIds = state.shuffleOrderIds,
-                repeatMode = state.repeatMode,
-                effectiveSourceMode = effectiveSource,
-                isOnline = state.isOnline
-            )
-        ) return
-        val token = precomputeNextToken.incrementAndGet()
-        precomputeNextJob?.cancel()
-        precomputeScheduledKey = PrecomputedNextTrack(
-            queueIds = queueIds,
-            currentIndex = state.currentIndex,
-            activeId = state.activeItem.id,
-            shuffleEnabled = state.shuffleEnabled,
-            shuffleOrderIds = state.shuffleOrderIds,
-            repeatMode = state.repeatMode,
-            effectiveSourceMode = effectiveSource,
-            isOnline = state.isOnline,
-            candidateIndex = null,
-            resolved = false
-        )
-        val snap = state
-        precomputeNextJob = engineScope.launch(Dispatchers.IO) {
-            val (candidate, resolved) = findNextOfflinePlayableIndexInternalOnIo(
-                queue = snap.queue,
-                fromIndex = snap.currentIndex,
-                activeId = snap.activeItem?.id,
-                shuffleEnabled = snap.shuffleEnabled,
-                orchestrator = orchestratorProvider(),
-                wrapAroundIfStartingFromCloud = false,
-                recordHistory = false,
-                sourceMode = effectiveSource,
-                commitSideEffects = false
-            )
-            if (precomputeNextToken.get() != token) return@launch
-            // Keadaan bisa berubah selama scan; hasil basi dibuang dan
-            // perubahan itu sendiri sudah menjadwalkan hitung ulang.
-            val now = _musicState.value
-            if (!precomputedNextMatches(
-                    precomputed = PrecomputedNextTrack(
-                        queueIds = queueIds,
-                        currentIndex = snap.currentIndex,
-                        activeId = snap.activeItem?.id,
-                        shuffleEnabled = snap.shuffleEnabled,
-                        shuffleOrderIds = snap.shuffleOrderIds,
-                        repeatMode = snap.repeatMode,
-                        effectiveSourceMode = effectiveSource,
-                        isOnline = snap.isOnline,
-                        candidateIndex = candidate,
-                        resolved = resolved
-                    ),
-                    queueIds = now.queue.map { it.id },
-                    currentIndex = now.currentIndex,
-                    activeId = now.activeItem?.id,
-                    shuffleEnabled = now.shuffleEnabled,
-                    shuffleOrderIds = now.shuffleOrderIds,
-                    repeatMode = now.repeatMode,
-                    effectiveSourceMode = effectiveMusicSourceMode(now.sourceMode, now.isOnline),
-                    isOnline = now.isOnline
-                )
-            ) return@launch
-            precomputedNext = PrecomputedNextTrack(
-                queueIds = queueIds,
-                currentIndex = snap.currentIndex,
-                activeId = snap.activeItem?.id,
-                shuffleEnabled = snap.shuffleEnabled,
-                shuffleOrderIds = snap.shuffleOrderIds,
-                repeatMode = snap.repeatMode,
-                effectiveSourceMode = effectiveSource,
-                isOnline = snap.isOnline,
-                candidateIndex = candidate,
-                resolved = resolved
-            )
-        }
-    }
-
-    internal fun peekPrecomputedNext(): PrecomputedNextTrack? = precomputedNext
 
     fun skipToPrevious(): Boolean {
         val snap = _musicState.value
@@ -1408,52 +1122,35 @@ class BackgroundMusicEngine(
         wrapAroundIfStartingFromCloud: Boolean,
         recordHistory: Boolean,
         sourceMode: MusicSourceMode = MusicSourceMode.LOCAL
-    ): Int? = findNextOfflinePlayableIndexInternalOnIo(
-        queue = queue,
-        fromIndex = fromIndex,
-        activeId = activeId,
-        shuffleEnabled = shuffleEnabled,
-        orchestrator = orchestrator,
-        wrapAroundIfStartingFromCloud = wrapAroundIfStartingFromCloud,
-        recordHistory = recordHistory,
-        sourceMode = sourceMode,
-        commitSideEffects = true
-    ).first
-
-    /**
-     * Scan lagu berikutnya. [commitSideEffects] false = hitung di
-     * depan saja: riwayat/visited tidak disentuh dan siklus acak
-     * yang habis tidak diacak ulang lebih awal; keadaan terakhir itu
-     * dilaporkan sebagai resolved=false agar ketukan Next scan ulang
-     * dengan efek samping penuh. Hasil: (indeks kandidat, resolved).
-     */
-    private fun findNextOfflinePlayableIndexInternalOnIo(
-        queue: List<BackupItemEntity>,
-        fromIndex: Int,
-        activeId: String?,
-        shuffleEnabled: Boolean,
-        orchestrator: BackupAndRestoreOrchestrator,
-        wrapAroundIfStartingFromCloud: Boolean,
-        recordHistory: Boolean,
-        sourceMode: MusicSourceMode = MusicSourceMode.LOCAL,
-        commitSideEffects: Boolean
-    ): Pair<Int?, Boolean> {
-        if (queue.isEmpty() || fromIndex !in queue.indices) return null to true
+    ): Int? {
+        if (queue.isEmpty() || fromIndex !in queue.indices) return null
         val availabilityCache = HashMap<Int, Boolean>()
-        fun isOfflineReady(idx: Int): Boolean =
-            availabilityCache.getOrPut(idx) {
-                isSourceReadyOnIo(queue[idx], orchestrator, sourceMode)
+        fun isOfflineReady(idx: Int): Boolean {
+            return availabilityCache.getOrPut(idx) {
+                when (sourceMode) {
+                    MusicSourceMode.LOCAL -> runCatching {
+                        orchestrator.isLocalSourceOrPreviewAvailable(queue[idx])
+                    }.getOrDefault(false)
+                    MusicSourceMode.CLOUD -> isCloudOnlyMusicItem(
+                        queue[idx],
+                        runCatching {
+                            orchestrator.isLocalSourceOrPreviewAvailable(queue[idx])
+                        }.getOrDefault(false)
+                    )
+                    MusicSourceMode.BOTH -> true
+                }
             }
+        }
 
         if (!shuffleEnabled) {
             for (idx in (fromIndex + 1)..queue.lastIndex) {
                 if (isOfflineReady(idx)) {
-                    if (commitSideEffects && recordHistory && activeId != null) {
+                    if (recordHistory && activeId != null) {
                         synchronized(queueLock) {
                             pushShuffleBackStackLocked(activeId)
                         }
                     }
-                    return idx to true
+                    return idx
                 }
             }
             if (wrapAroundIfStartingFromCloud ||
@@ -1461,53 +1158,46 @@ class BackgroundMusicEngine(
             ) {
                 for (idx in 0 until fromIndex) {
                     if (isOfflineReady(idx)) {
-                        if (commitSideEffects && recordHistory && activeId != null) {
+                        if (recordHistory && activeId != null) {
                             synchronized(queueLock) {
                                 pushShuffleBackStackLocked(activeId)
                             }
                         }
-                        return idx to true
+                        return idx
                     }
                 }
             }
-            return null to true
+            return null
         }
 
-        if (queue.size <= 1) return null to true
+        if (queue.size <= 1) return null
         // Ikuti urutan acak yang ditampilkan di Antrian: lewati yang
         // hanya di cloud, ambil berikutnya yang siap offline.
         var order = ensureShuffleOrder(queue, activeId)
         var startAt = order.indexOf(activeId).coerceAtLeast(0)
         val repeatQueue = _musicState.value.repeatMode == MusicRepeatMode.REPEAT_QUEUE
         if (startAt >= order.lastIndex) {
-            if (!repeatQueue || activeId == null) return null to true
-            // Siklus baru harus diacak ulang saat lagu benar-benar
-            // diganti, bukan saat menghitung di depan.
-            if (!commitSideEffects) return null to false
+            if (!repeatQueue || activeId == null) return null
             order = reshuffleCycleLocked(queue, activeId)
             startAt = -1
         }
         val maxStep = if (repeatQueue) order.size - 1 else order.lastIndex - startAt
-        // Peta id->indeks sekali, bukan indexOfFirst per langkah.
-        val indexById = HashMap<String, Int>(queue.size)
-        queue.forEachIndexed { idx, item -> indexById.putIfAbsent(item.id, idx) }
         for (step in 1..maxStep) {
             val candidateId = order[(startAt + step) % order.size]
-            val candidateIdx = indexById[candidateId] ?: continue
+            val candidateIdx = queue.indexOfFirst { it.id == candidateId }
+            if (candidateIdx !in queue.indices) continue
             if (isOfflineReady(candidateIdx)) {
-                if (commitSideEffects) {
-                    synchronized(queueLock) {
-                        if (activeId != null) {
-                            shuffleVisitedIds.add(activeId)
-                            if (recordHistory) pushShuffleBackStackLocked(activeId)
-                        }
-                        shuffleVisitedIds.add(candidateId)
+                synchronized(queueLock) {
+                    if (activeId != null) {
+                        shuffleVisitedIds.add(activeId)
+                        if (recordHistory) pushShuffleBackStackLocked(activeId)
                     }
+                    shuffleVisitedIds.add(candidateId)
                 }
-                return candidateIdx to true
+                return candidateIdx
             }
         }
-        return null to true
+        return null
     }
 
     private fun pickNextTrackIndexLocked(
@@ -1586,13 +1276,7 @@ class BackgroundMusicEngine(
 
     fun togglePlayPause() {
         val snap = _musicState.value
-        if (snap.activeItem == null) {
-            // Ketukan widget/notifikasi saat proses baru bangun dan
-            // sesi belum selesai dipulihkan: tunggu restore, lalu
-            // jalankan toggle-nya — ketukan tidak hilang.
-            awaitRestoreThen(pendingColdToggle) { togglePlayPause() }
-            return
-        }
+        if (snap.activeItem == null) return
         if (snap.previewState?.mediaUri == null && sharedExoPlayer?.currentMediaItem == null) {
             val idx = snap.currentIndex.coerceIn(0, (snap.queue.size - 1).coerceAtLeast(0))
             if (idx in snap.queue.indices) playTrackAtIndex(snap.queue, idx, autoPlay = true)
@@ -1696,15 +1380,6 @@ class BackgroundMusicEngine(
         activeQueueScanJob?.cancel()
         activeQueueScanJob = null
         navScanToken.incrementAndGet()
-        precomputeNextToken.incrementAndGet()
-        precomputeNextJob?.cancel()
-        precomputeNextJob = null
-        precomputeScheduledKey = null
-        precomputedNext = null
-        restoreJob?.cancel()
-        restoreJob = null
-        pendingColdToggle.set(false)
-        pendingColdNext.set(false)
         activePrepJob?.cancel()
         activePrepJob = null
         activeStreamObserverJob?.cancel()
@@ -1797,12 +1472,17 @@ class BackgroundMusicEngine(
         val scanId = navScanToken.incrementAndGet()
         activeQueueScanJob?.cancel()
         activeQueueScanJob = engineScope.launch(Dispatchers.IO) {
-            val nextIndex = resolveNextIndexOnIo(
-                snap = snap,
-                effectiveSource = effectiveSource,
+            val orchestrator = orchestratorProvider()
+            val nextIndex = findNextOfflinePlayableIndexOnIo(
+                queue = snap.queue,
+                fromIndex = snap.currentIndex,
+                activeId = snap.activeItem?.id,
+                shuffleEnabled = snap.shuffleEnabled,
+                orchestrator = orchestrator,
                 wrapAroundIfStartingFromCloud =
                     snap.repeatMode == MusicRepeatMode.REPEAT_QUEUE,
-                recordHistory = true
+                recordHistory = true,
+                sourceMode = effectiveSource
             )
             if (playGeneration.get() != currentGen || navScanToken.get() != scanId) return@launch
             if (nextIndex != null && nextIndex in snap.queue.indices) {
@@ -2241,10 +1921,6 @@ class BackgroundMusicEngine(
     private fun updateMusicStateAndNotify(transform: (BackgroundMusicState) -> BackgroundMusicState) {
         val updated = _musicState.updateAndGetCompat(transform)
         persistSessionIfNeeded(updated)
-        // Setiap perubahan antrean/posisi/acak/ulang/sumber/online
-        // melewati sini; kunci precompute menentukan perlu hitung
-        // ulang atau tidak.
-        schedulePrecomputeNext(updated)
         onMusicStateChangedListener?.invoke(updated)
     }
 
@@ -2282,115 +1958,97 @@ class BackgroundMusicEngine(
         }
     }
 
-    /**
-     * Pulihkan sesi antrean sebagai paused; tidak memuat audio.
-     * Single-flight: pemanggil bersamaan (start app + ketukan widget
-     * dingin) menunggu job yang sama, dan job-nya dikembalikan agar
-     * ketukan dingin bisa menunggu restore selesai.
-     */
-    fun restoreSessionIfNeeded(): Job {
-        synchronized(restoreLock) {
-            restoreJob?.takeIf { it.isActive }?.let { return it }
-            if (_musicState.value.activeItem != null) {
-                return Job().apply { complete() }
-            }
-            val job = engineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val queueIds = sessionPrefs.getString("queue_ids", null)
-                        ?.split("\n")?.filter { it.isNotBlank() } ?: return@runCatching
-                    if (queueIds.isEmpty() || _musicState.value.activeItem != null) return@runCatching
-                    val dao = com.example.ServiceLocator.getInstance(appContext).dao
-                    // Hanya baris antrean yang diambil (per 900 id agar
-                    // di bawah batas variabel SQLite), bukan seluruh
-                    // tabel file; urutan mengikuti antrean tersimpan.
-                    val queueItems = queueIds.chunked(RESTORE_QUEUE_QUERY_CHUNK)
-                        .flatMap { chunk -> dao.getItemsByIds(chunk) }
-                    val queue = reorderRestoredQueue(queueIds, queueItems)
-                    if (queue.isEmpty()) return@runCatching
-                    val activeId = sessionPrefs.getString("active_id", null)
-                    val idx = queue.indexOfFirst { it.id == activeId }
-                        .takeIf { it >= 0 }
-                        ?: sessionPrefs.getInt("current_index", 0).coerceIn(0, queue.lastIndex)
-                    val shuffle = sessionPrefs.getBoolean("shuffle", false)
-                    val order = if (shuffle) {
-                        val queueIdSet = queue.map { q -> q.id }.toSet()
-                        val saved = sessionPrefs.getString("shuffle_ids", null)
-                            ?.split("\n")?.filter { it in queueIdSet }
-                            ?: emptyList()
-                        val savedSet = saved.toSet()
-                        val missing = queue.map { it.id }.filter { it !in savedSet }
-                        (saved + missing).also { ord ->
-                            synchronized(queueLock) {
-                                shuffleOrderIds.clear(); shuffleOrderIds.addAll(ord)
-                            }
+    /** Pulihkan sesi antrean sebagai paused; tidak memuat audio. */
+    fun restoreSessionIfNeeded() {
+        if (_musicState.value.activeItem != null) return
+        engineScope.launch(Dispatchers.IO) {
+            runCatching {
+                val queueIds = sessionPrefs.getString("queue_ids", null)
+                    ?.split("\n")?.filter { it.isNotBlank() } ?: return@runCatching
+                if (queueIds.isEmpty() || _musicState.value.activeItem != null) return@runCatching
+                val dao = com.example.ServiceLocator.getInstance(appContext).dao
+                val byId = dao.getAllItemsSnapshot().associateBy { it.id }
+                val queue = queueIds.mapNotNull { byId[it] }
+                if (queue.isEmpty()) return@runCatching
+                val activeId = sessionPrefs.getString("active_id", null)
+                val idx = queue.indexOfFirst { it.id == activeId }
+                    .takeIf { it >= 0 }
+                    ?: sessionPrefs.getInt("current_index", 0).coerceIn(0, queue.lastIndex)
+                val shuffle = sessionPrefs.getBoolean("shuffle", false)
+                val order = if (shuffle) {
+                    val saved = sessionPrefs.getString("shuffle_ids", null)
+                        ?.split("\n")?.filter { it in queue.map { q -> q.id }.toSet() }
+                        ?: emptyList()
+                    val missing = queue.map { it.id }.filter { it !in saved }
+                    (saved + missing).also { ord ->
+                        synchronized(queueLock) {
+                            shuffleOrderIds.clear(); shuffleOrderIds.addAll(ord)
                         }
-                    } else emptyList()
-                    val repeat = runCatching { MusicRepeatMode.valueOf(
-                        sessionPrefs.getString("repeat_mode", MusicRepeatMode.QUEUE.name)!!) }
-                        .getOrDefault(MusicRepeatMode.QUEUE)
-                    val source = runCatching { MusicSourceMode.valueOf(
-                        sessionPrefs.getString("source_mode", MusicSourceMode.BOTH.name)!!) }
-                        .getOrDefault(MusicSourceMode.BOTH)
-                    val active = queue[idx]
-                    pendingRestoreSeekMs = sessionPrefs.getLong("position_ms", 0L).coerceAtLeast(0L)
-                    pendingRestoreSeekItemId = active.id
-                    val restoredDurationMs = sessionPrefs.getLong("duration_ms", 0L)
-                    // Preview seed sesi restore: tanpa ini mini player
-                    // hanya menampilkan nama (sampul/warna kosong) dan
-                    // ketukan tidak membuka player penuh, karena dialog
-                    // mensyaratkan previewState non-null — baru terisi
-                    // setelah play. Sampul diambil dari cache persisten
-                    // yang sudah ada saja (tanpa unduhan/audio), palet
-                    // warna diekstrak darinya seperti jalur play biasa.
-                    val restoredCover = runCatching {
-                        orchestratorProvider().getExistingPersistentCoverFile(active)
-                    }.getOrNull()
-                    val restoredPalette = CoverColorExtractor.extractFromFile(restoredCover)
-                    val restoredPreview = InAppMediaPreviewState(
-                        item = active,
-                        mediaUri = null,
-                        isVideo = false,
-                        isAudio = true,
-                        audioTitle = sessionPrefs.getString("meta_title", null)
-                            ?.takeIf { it.isNotBlank() }
-                            ?: active.displayName.substringBeforeLast('.')
-                                .ifBlank { active.displayName },
-                        audioArtist = sessionPrefs.getString("meta_artist", null)
-                            ?.takeIf { it.isNotBlank() },
-                        audioDurationMs = restoredDurationMs.takeIf { it > 0L },
-                        coverFile = restoredCover,
-                        coverPalette = restoredPalette,
-                        mimeType = active.mimeType,
-                        isLoading = false,
-                        isBuffering = false,
-                        bufferedFraction = 0f,
-                        requiredBufferSeconds = 5,
-                        isStreamedFromTelegram = false,
-                        errorMessage = null,
-                        loadedSnapshotFraction = 0f,
-                        snapshotVersion = 0,
-                        isCompleted = false
-                    )
-                    if (_musicState.value.activeItem != null || !isActive) return@runCatching
-                    _previewStateFlow.value = restoredPreview
-                    updateMusicStateAndNotify { st ->
-                        val (hasPrev, hasNext) = computeNavFlags(queue, idx, shuffle)
-                        st.copy(activeItem = active, previewState = restoredPreview,
-                            queue = queue, currentIndex = idx,
-                            shuffleEnabled = shuffle, shuffleOrderIds = order,
-                            repeatMode = repeat, sourceMode = source,
-                            autoAdvanceEnabled = repeat != MusicRepeatMode.SINGLE,
-                            isPlaying = false, isPreparing = false, isBuffering = false,
-                            hasPrevious = hasPrev, hasNext = hasNext,
-                            positionMs = pendingRestoreSeekMs,
-                            durationMs = restoredDurationMs,
-                            coverPalette = restoredPalette,
-                            errorMessage = null)
                     }
+                } else emptyList()
+                val repeat = runCatching { MusicRepeatMode.valueOf(
+                    sessionPrefs.getString("repeat_mode", MusicRepeatMode.QUEUE.name)!!) }
+                    .getOrDefault(MusicRepeatMode.QUEUE)
+                val source = runCatching { MusicSourceMode.valueOf(
+                    sessionPrefs.getString("source_mode", MusicSourceMode.BOTH.name)!!) }
+                    .getOrDefault(MusicSourceMode.BOTH)
+                val active = queue[idx]
+                pendingRestoreSeekMs = sessionPrefs.getLong("position_ms", 0L).coerceAtLeast(0L)
+                pendingRestoreSeekItemId = active.id
+                val restoredDurationMs = sessionPrefs.getLong("duration_ms", 0L)
+                // Preview seed sesi restore: tanpa ini mini player
+                // hanya menampilkan nama (sampul/warna kosong) dan
+                // ketukan tidak membuka player penuh, karena dialog
+                // mensyaratkan previewState non-null — baru terisi
+                // setelah play. Sampul diambil dari cache persisten
+                // yang sudah ada saja (tanpa unduhan/audio), palet
+                // warna diekstrak darinya seperti jalur play biasa.
+                val restoredCover = runCatching {
+                    orchestratorProvider().getExistingPersistentCoverFile(active)
+                }.getOrNull()
+                val restoredPalette = CoverColorExtractor.extractFromFile(restoredCover)
+                val restoredPreview = InAppMediaPreviewState(
+                    item = active,
+                    mediaUri = null,
+                    isVideo = false,
+                    isAudio = true,
+                    audioTitle = sessionPrefs.getString("meta_title", null)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: active.displayName.substringBeforeLast('.')
+                            .ifBlank { active.displayName },
+                    audioArtist = sessionPrefs.getString("meta_artist", null)
+                        ?.takeIf { it.isNotBlank() },
+                    audioDurationMs = restoredDurationMs.takeIf { it > 0L },
+                    coverFile = restoredCover,
+                    coverPalette = restoredPalette,
+                    mimeType = active.mimeType,
+                    isLoading = false,
+                    isBuffering = false,
+                    bufferedFraction = 0f,
+                    requiredBufferSeconds = 5,
+                    isStreamedFromTelegram = false,
+                    errorMessage = null,
+                    loadedSnapshotFraction = 0f,
+                    snapshotVersion = 0,
+                    isCompleted = false
+                )
+                if (_musicState.value.activeItem != null) return@runCatching
+                _previewStateFlow.value = restoredPreview
+                updateMusicStateAndNotify { st ->
+                    val (hasPrev, hasNext) = computeNavFlags(queue, idx, shuffle)
+                    st.copy(activeItem = active, previewState = restoredPreview,
+                        queue = queue, currentIndex = idx,
+                        shuffleEnabled = shuffle, shuffleOrderIds = order,
+                        repeatMode = repeat, sourceMode = source,
+                        autoAdvanceEnabled = repeat != MusicRepeatMode.SINGLE,
+                        isPlaying = false, isPreparing = false, isBuffering = false,
+                        hasPrevious = hasPrev, hasNext = hasNext,
+                        positionMs = pendingRestoreSeekMs,
+                        durationMs = restoredDurationMs,
+                        coverPalette = restoredPalette,
+                        errorMessage = null)
                 }
             }
-            restoreJob = job
-            return job
         }
     }
 
