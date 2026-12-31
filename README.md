@@ -12,11 +12,19 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.1.0** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.1.1** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.1.1
+
+- **apk jauh lebih kecil** — sekarang cuma bawa library HP ARM (32-bit lama + 64-bit baru dalam satu apk yang sama), library emulator Intel dibuang. ukurannya turun dari 71,9 MB jadi 41,3 MB, fitur di HP nggak ada yang hilang. emulator intel aja yang nggak bisa install lagi.
+- **tombol widget responsif** — play/pause/next di widget sekarang jalurnya sama kayak tombol notifikasi, langsung jalan nggak pakai nunggu beberapa detik, ikonnya langsung berubah. widget juga lebih hemat pas backup massal.
+- **next + antrian lebih ringan** — lagu berikutnya di mode Lokal/Cloud disiapkan duluan, sesi musik pulih cuma ngambil lagu antreannya, dan buka Antrian sambil pencet acak nggak berat lagi walau lagunya ratusan.
+- **file tersembunyi lebih cepat kebuka** — PIN/kode telegram yang benar nggak nunggu lama lagi, ada tulisan "Memeriksa…", dan thumbnail brankas nggak abu-abu lama pas scroll.
+- widget layar utama dan kawan-kawannya dari v2.1.0 di bawah ini tetap ada.
 
 ## yang baru di v2.1.0
 
