@@ -85,6 +85,19 @@ class MusicPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val engine = ServiceLocator.getInstance(applicationContext).musicEngine
+        // Ketukan widget: balik ikon seketika sebelum mesin memproses, agar
+        // tidak menunggu buffering/restore/render state berikutnya.
+        if (intent?.getBooleanExtra(EXTRA_FROM_WIDGET, false) == true) {
+            val expectedPlaying = when (intent.action) {
+                ACTION_TOGGLE_PLAY_PAUSE -> !engine.musicState.value.isPlaying
+                ACTION_NEXT_TRACK -> true
+                else -> null
+            }
+            if (expectedPlaying != null) {
+                com.example.widget.KeepboxWidgetUpdater
+                    .optimisticIconUpdate(applicationContext, expectedPlaying)
+            }
+        }
         when (intent?.action) {
             ACTION_STOP_PLAYBACK -> {
                 engine.stopPlayback()
@@ -110,6 +123,27 @@ class MusicPlaybackService : MediaSessionService() {
             // notifikasi) wajib diikuti startForeground; promosikan ulang
             // sekalian memulihkan notifikasi bila sempat hilang.
             handleMusicStateUpdate(currentState, forceForeground = true)
+        } else if (intent?.action == ACTION_TOGGLE_PLAY_PAUSE ||
+            intent?.action == ACTION_NEXT_TRACK ||
+            intent?.action == ACTION_PREV_TRACK
+        ) {
+            // Service dihidupkan via startForegroundService (mis. ketukan
+            // widget saat proses mati dan sesi belum selesai dipulihkan):
+            // wajib startForeground walau sesi belum aktif, kalau tidak
+            // Android 12+ membunuh app. Promosikan notifikasi minimal,
+            // lalu berhenti sendiri bila sesi memang tidak kunjung aktif.
+            promoteMinimalForeground()
+            mainHandler.postDelayed({
+                val latest = ServiceLocator.getInstance(applicationContext)
+                    .musicEngine.musicState.value
+                if (!latest.hasActiveSession) {
+                    hasPromotedForeground = false
+                    ServiceCompat.stopForeground(
+                        this, ServiceCompat.STOP_FOREGROUND_REMOVE
+                    )
+                    stopSelf()
+                }
+            }, 3_000L)
         }
 
         return super.onStartCommand(intent, flags, startId)
@@ -163,6 +197,29 @@ class MusicPlaybackService : MediaSessionService() {
             block()
         } else {
             mainHandler.post(block)
+        }
+    }
+
+    /** Promosi foreground minimal untuk memenuhi kewajiban FGS start. */
+    private fun promoteMinimalForeground() {
+        ensureMusicNotificationChannel()
+        val notification = NotificationCompat.Builder(this, MUSIC_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_music)
+            .setContentTitle(getString(R.string.music_notification_preparing))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .build()
+        runCatching {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, MUSIC_NOTIFICATION_ID, notification, fgsType)
+            hasPromotedForeground = true
         }
     }
 
@@ -267,6 +324,7 @@ class MusicPlaybackService : MediaSessionService() {
 
     companion object {
         const val EXTRA_OPEN_ACTIVE_MUSIC_PLAYER = "com.example.media.extra.OPEN_ACTIVE_MUSIC_PLAYER"
+        const val EXTRA_FROM_WIDGET = "com.example.media.extra.FROM_WIDGET"
         const val ACTION_PREV_TRACK = "com.example.media.action.PREV_TRACK"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.media.action.TOGGLE_PLAY_PAUSE"
         const val ACTION_NEXT_TRACK = "com.example.media.action.NEXT_TRACK"
