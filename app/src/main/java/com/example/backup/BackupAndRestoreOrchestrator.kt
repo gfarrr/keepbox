@@ -5427,6 +5427,10 @@ class BackupAndRestoreOrchestrator(
      * Mengembalikan file sampul (cover thumbnail) persisten jika sudah tersimpan di penyimpanan internal aplikasi.
      * File sampul ini tetap bertahan walau file foto/video asli di perangkat telah dihapus.
      */
+    /** Versi baca-saja untuk thumbnail daftar: tidak menyalin alias ke file utama. */
+    fun getExistingPersistentCoverFileReadOnly(item: BackupItemEntity): File? =
+        getCoverFileCandidates(item).firstOrNull { it.exists() && it.length() > 0L }
+
     fun getExistingPersistentCoverFile(item: BackupItemEntity): File? {
         val candidates = getCoverFileCandidates(item)
         val found = candidates.firstOrNull { it.exists() && it.length() > 0L } ?: return null
