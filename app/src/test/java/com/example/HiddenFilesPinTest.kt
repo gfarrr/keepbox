@@ -30,6 +30,7 @@ class HiddenFilesPinTest {
 
     private class FakeBotClient : BaseTelegramBotClient() {
         var failSend = false
+        var deleteDelayMs = 0L
         val sentTexts = mutableListOf<String>()
         val deletedMessageIds = mutableListOf<Long>()
         private var nextMessageId = 100L
@@ -51,6 +52,7 @@ class HiddenFilesPinTest {
             chatId: Long,
             messageId: Long
         ): TelegramApiResult<Boolean> {
+            if (deleteDelayMs > 0L) kotlinx.coroutines.delay(deleteDelayMs)
             deletedMessageIds += messageId
             return TelegramApiResult.Success(true)
         }
@@ -161,7 +163,33 @@ class HiddenFilesPinTest {
             HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
             manager.verifyOtp(code)
         )
+        // Penghapusan pesan kini fire-and-forget: tunggu sebentar.
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (bot.deletedMessageIds.isEmpty() &&
+            System.currentTimeMillis() < deadline
+        ) {
+            kotlinx.coroutines.delay(10L)
+        }
         assertEquals(listOf(100L), bot.deletedMessageIds)
+    }
+
+    @Test
+    fun otpVerifyDoesNotWaitForSlowDelete() = runBlocking {
+        val (manager, _, bot) = manager()
+        manager.setPin("1357")
+        assertEquals(
+            HiddenFilesPinManager.OtpSendResult.Sent,
+            manager.sendOtp()
+        )
+        bot.deleteDelayMs = 5_000L
+        val started = System.currentTimeMillis()
+        assertEquals(
+            HiddenFilesPinManager.OtpVerifyResult.Success,
+            manager.verifyOtp(bot.lastCode())
+        )
+        // Verify kembali jauh sebelum hapus pesan (5 dtk) selesai.
+        assertTrue(System.currentTimeMillis() - started < 2_500L)
+        assertTrue(bot.deletedMessageIds.isEmpty())
     }
 
     @Test
