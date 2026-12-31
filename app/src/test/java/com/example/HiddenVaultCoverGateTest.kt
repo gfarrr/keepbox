@@ -15,12 +15,12 @@ class HiddenVaultCoverGateTest {
     @Test
     fun memoryCacheHitBypassesGateEvenWhenPermitsExhausted() = runBlocking {
         val gate = HiddenVaultCoverGate(permits = 1, staggerMs = 5_000L)
-        val first = async { gate.allow(1L, hasMemoryCacheHit = false) {} }
+        val first = async { gate.allow("1", hasMemoryCacheHit = false) {} }
         delay(50L) // izin satu-satunya sedang ditahan jeda gilir
 
         var allowed = false
         withTimeout(1_000L) {
-            gate.allow(2L, hasMemoryCacheHit = true) { allowed = true }
+            gate.allow("2", hasMemoryCacheHit = true) { allowed = true }
         }
         assertTrue(allowed)
         first.cancel()
@@ -29,10 +29,10 @@ class HiddenVaultCoverGateTest {
     @Test
     fun previouslyAllowedIdBypassesGateOnScrollBack() = runBlocking {
         val gate = HiddenVaultCoverGate(permits = 1, staggerMs = 0L)
-        gate.allow(7L, hasMemoryCacheHit = false) {}
+        gate.allow("7", hasMemoryCacheHit = false) {}
 
-        assertTrue(gate.isBypassed(7L, hasMemoryCacheHit = false))
-        assertFalse(gate.isBypassed(8L, hasMemoryCacheHit = false))
+        assertTrue(gate.isBypassed("7", hasMemoryCacheHit = false))
+        assertFalse(gate.isBypassed("8", hasMemoryCacheHit = false))
     }
 
     @Test
@@ -41,7 +41,7 @@ class HiddenVaultCoverGateTest {
         val order = mutableListOf<String>()
 
         val first = async {
-            gate.allow(1L, hasMemoryCacheHit = false) { order += "first-allowed" }
+            gate.allow("1", hasMemoryCacheHit = false) { order += "first-allowed" }
             order += "first-returned"
         }
         delay(10L)
@@ -49,7 +49,7 @@ class HiddenVaultCoverGateTest {
         assertEquals(listOf("first-allowed"), order)
 
         withTimeout(1_000L) {
-            gate.allow(2L, hasMemoryCacheHit = false) { order += "second-allowed" }
+            gate.allow("2", hasMemoryCacheHit = false) { order += "second-allowed" }
         }
         first.await()
         assertEquals(
