@@ -341,6 +341,19 @@ class BackgroundMusicEngine(
 
     private val precomputeNextToken = AtomicLong(0L)
 
+    // Cache id antrean per referensi list: notify beruntun tidak
+    // membayar map O(n) + banding list O(n) di thread pemanggil.
+    @Volatile private var cachedQueueIdsRef: List<BackupItemEntity>? = null
+    @Volatile private var cachedQueueIds: List<String> = emptyList()
+
+    private fun queueIdsFor(queue: List<BackupItemEntity>): List<String> {
+        if (cachedQueueIdsRef === queue) return cachedQueueIds
+        val ids = queue.map { it.id }
+        cachedQueueIdsRef = queue
+        cachedQueueIds = ids
+        return ids
+    }
+
     private val restoreLock = Any()
 
     @Volatile
@@ -1169,7 +1182,7 @@ class BackgroundMusicEngine(
             candidate in snap.queue.indices &&
             precomputedNextMatches(
                 precomputed = precomputed,
-                queueIds = snap.queue.map { it.id },
+                queueIds = queueIdsFor(snap.queue),
                 currentIndex = snap.currentIndex,
                 activeId = snap.activeItem?.id,
                 shuffleEnabled = snap.shuffleEnabled,
@@ -1215,7 +1228,7 @@ class BackgroundMusicEngine(
             precomputedNext = null
             return
         }
-        val queueIds = state.queue.map { it.id }
+        val queueIds = queueIdsFor(state.queue)
         if (precomputeNextJob?.isActive == true && precomputedNextMatches(
                 precomputed = precomputeScheduledKey,
                 queueIds = queueIds,
@@ -1256,6 +1269,12 @@ class BackgroundMusicEngine(
         )
         val snap = state
         precomputeNextJob = engineScope.launch(Dispatchers.IO) {
+            // Jeda singkat: ledakan notify (buka Antrian + acak)
+            // menyatu jadi satu scan dan tidak berebut CPU/IO
+            // dengan frame pertama daftar. Next yang ditekan
+            // sebelum scan selesai tetap scan cadangan biasa.
+            delay(500L)
+            if (precomputeNextToken.get() != token) return@launch
             val (candidate, resolved) = findNextOfflinePlayableIndexInternalOnIo(
                 queue = snap.queue,
                 fromIndex = snap.currentIndex,
@@ -1284,7 +1303,7 @@ class BackgroundMusicEngine(
                         candidateIndex = candidate,
                         resolved = resolved
                     ),
-                    queueIds = now.queue.map { it.id },
+                    queueIds = queueIdsFor(now.queue),
                     currentIndex = now.currentIndex,
                     activeId = now.activeItem?.id,
                     shuffleEnabled = now.shuffleEnabled,
