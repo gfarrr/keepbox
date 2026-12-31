@@ -7,7 +7,10 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -298,9 +301,13 @@ class HiddenFilesPinManager(
             state.put("lockUntilWall", 0L)
             saveState(state)
             // Best-effort: hapus pesan kode dari chat agar tidak mengendap.
+            // Kode sudah hangus di atas, jadi penghapusan tidak ditunggu:
+            // layar berikutnya tidak perlu menunggu jaringan.
             val config = tokenStore.getBackupBotConfig()
             if (config != null && messageId > 0L && chatId != 0L) {
-                runCatching { backupClient.deleteMessage(config.token, chatId, messageId) }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching { backupClient.deleteMessage(config.token, chatId, messageId) }
+                }
             }
             OtpVerifyResult.Success
         } else {
