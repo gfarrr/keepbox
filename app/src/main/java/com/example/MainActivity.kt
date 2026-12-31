@@ -1362,6 +1362,26 @@ private fun InAppMediaPreviewHost(
     val musicUiControls = if (activePreview.isAudio) {
         val controls by remember(viewModel) {
             viewModel.backgroundMusicState
+                // Tick posisi/buffer tidak mengubah snapshot kontrol:
+                // displayQueue O(n) hanya dihitung saat antrean,
+                // acak, lagu aktif, atau kontrol benar-benar berubah.
+                .distinctUntilChanged { old, new ->
+                    old.queue === new.queue &&
+                        old.shuffleOrderIds === new.shuffleOrderIds &&
+                        old.activeItem?.id == new.activeItem?.id &&
+                        old.currentIndex == new.currentIndex &&
+                        old.hasPrevious == new.hasPrevious &&
+                        old.hasNext == new.hasNext &&
+                        old.autoAdvanceEnabled == new.autoAdvanceEnabled &&
+                        old.repeatMode == new.repeatMode &&
+                        old.sourceMode == new.sourceMode &&
+                        old.isOnline == new.isOnline &&
+                        old.shuffleEnabled == new.shuffleEnabled &&
+                        old.isPlaying == new.isPlaying &&
+                        old.isPreparing == new.isPreparing &&
+                        old.durationMs == new.durationMs &&
+                        old.coverPalette == new.coverPalette
+                }
                 .map { st ->
                     // displayQueue O(n) dihitung SEKALI di Default
                     // (flowOn di bawah), bukan di main tiap tick posisi:
