@@ -257,6 +257,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -2186,7 +2188,15 @@ fun InAppMusicPlayerView(
         }
     }
 
-    LaunchedEffect(exoPlayer, itemId, isUserSeeking) {
+    var showQueue by remember { mutableStateOf(false) }
+    // Thumbnail Antrian baru decode setelah morfosis mendarat;
+    // cache-hit tetap instan karena bitmap awal dari cache.
+    var queueThumbsEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(showQueue) {
+        if (showQueue) { delay(350L); queueThumbsEnabled = true }
+        else queueThumbsEnabled = false
+    }
+    LaunchedEffect(exoPlayer, itemId, isUserSeeking, showQueue) {
         while (isActive) {
             val playingNow = resolveExoEffectivePlaying(exoPlayer)
             if (!isUserSeeking) {
@@ -2213,7 +2223,7 @@ fun InAppMusicPlayerView(
                     isPlaying = playingNow
                 }
             }
-            delay(if (playingNow || isExoBuffering) 150L else 450L)
+            delay(if (showQueue) 1000L else if (playingNow || isExoBuffering) 150L else 450L)
         }
     }
 
@@ -2362,7 +2372,6 @@ fun InAppMusicPlayerView(
     val bufferedSecTarget = state.requiredBufferSeconds.coerceAtLeast(5)
     val bufferedSecCurrent = state.bufferedDurationSeconds.coerceAtMost(bufferedSecTarget)
 
-    var showQueue by remember { mutableStateOf(false) }
     var showRepeatSheet by remember { mutableStateOf(false) }
     var showSourceSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { onRefreshSourceOnline?.invoke() }
@@ -3144,7 +3153,7 @@ fun InAppMusicPlayerView(
                                         modifier = Modifier.width(30.dp)
                                     )
                                     QueueCoverThumb(
-                                        decodeEnabled = draggingId == null,
+                                        decodeEnabled = draggingId == null && queueThumbsEnabled,
                                         item = qItem,
                                         isCurrent = isCurrent,
                                         isPlaying = effectiveIsPlaying,
@@ -4798,6 +4807,8 @@ internal fun queueDragSwap(
  * tanpa ekstrak/fetch jaringan saat scroll. Tanpa sampul:
  * ikon musik seperti tampilan lama.
  */
+private val QueueCoverDecodeGate = Semaphore(3)
+
 @Composable
 private fun QueueCoverThumb(
     decodeEnabled: Boolean = true,
@@ -4820,9 +4831,10 @@ private fun QueueCoverThumb(
             // Jeda singkat: baris yang hanya lewat saat fling
             // tidak membuka disk.
             delay(40L)
-            val decoded = withContext(Dispatchers.IO) {
+            val decoded = QueueCoverDecodeGate.withPermit {
+              withContext(Dispatchers.IO) {
                 val coverFile = runCatching {
-                    orchestrator.getExistingPersistentCoverFile(item)
+                    orchestrator.getExistingPersistentCoverFileReadOnly(item)
                 }.getOrNull()
                 if (coverFile != null && coverFile.exists() &&
                     coverFile.length() > 0L
@@ -4834,6 +4846,7 @@ private fun QueueCoverThumb(
                         )
                     }.getOrNull()
                 } else null
+              }
             }
             if (decoded != null) {
                 CollectionCoverMemoryCache.put(cacheKey, decoded)
