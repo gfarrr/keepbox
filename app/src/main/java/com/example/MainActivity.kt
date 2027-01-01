@@ -941,8 +941,10 @@ private fun rememberDownloadButtonState(
         activeProgress = activeProgress,
         itemId = item.id,
         statusRestored = item.status == com.example.data.db.JobStatus.RESTORED.name,
+        restoredPathExists = !item.restoredPath.isNullOrBlank(),
         isCloudOnly = isCloudOnly,
-        hasLocalOriginal = false,
+        hasLocalOriginal = item.sourceUri.isNotBlank() &&
+            !item.sourceUri.startsWith("deleted_local://"),
         nowMs = nowTick,
         savedExpiryMs = 2_500L
     )
@@ -1353,9 +1355,11 @@ private fun AppModalsHost(
     )
 
     val detailIsCloudOnly = selectedDetailItem?.let {
-        it.id in missingLocalItemIds ||
-            it.sourceUri.startsWith("deleted_local://") ||
-            it.sourceUri.isBlank()
+        com.example.ui.isCloudOnlyBadge(
+            isMissingLocal = it.id in missingLocalItemIds,
+            sourceUri = it.sourceUri,
+            restoredPath = it.restoredPath
+        )
     } == true
     BackupItemDetailDialog(
         item = selectedDetailItem,
@@ -1374,9 +1378,11 @@ private fun AppModalsHost(
     DeleteCollectionItemDialog(
         item = itemPendingDelete,
         isCloudOnly = itemPendingDelete?.let {
-            it.id in missingLocalItemIds ||
-                it.sourceUri.startsWith("deleted_local://") ||
-                it.sourceUri.isBlank()
+            com.example.ui.isCloudOnlyBadge(
+                isMissingLocal = it.id in missingLocalItemIds,
+                sourceUri = it.sourceUri,
+                restoredPath = it.restoredPath
+            )
         } == true,
         onConfirmDelete = viewModel::confirmDeleteCollectionItem,
         onDismiss = viewModel::dismissDeleteCollectionItemDialog
@@ -1418,13 +1424,43 @@ private fun InAppMediaPreviewHost(
             }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    val previewIsCloudOnly = activePreview.item.let {
-        it.id in missingLocalItemIds ||
-            it.sourceUri.startsWith("deleted_local://") ||
-            it.sourceUri.isBlank()
-    }
+    // Item live dari DB khusus badge + tombol: snapshot pratinjau tidak
+    // pernah diperbarui, jadi status/restoredPath sesudah Unduh Asli atau
+    // hapus-lokal harus dibaca dari baris terbaru (atau aliasnya). Isi
+    // pratinjau (media/sampul) tetap memakai snapshot, tidak diganti.
+    val liveBadgeItem by remember(previewItemId) {
+        viewModel.allItems
+            .map { items ->
+                val snapshot = activePreview.item
+                val exact = items.firstOrNull { it.id == previewItemId }
+                // Baris persis tanpa restoredPath kalah dari alias yang
+                // mencatat salinan Downloads-nya.
+                exact?.takeIf { !it.restoredPath.isNullOrBlank() }
+                    ?: items.firstOrNull { candidate ->
+                        !candidate.restoredPath.isNullOrBlank() && (
+                        (snapshot.sha256.isNotBlank() && snapshot.sizeBytes > 0L &&
+                            candidate.sha256.equals(snapshot.sha256, ignoreCase = true) &&
+                            candidate.sizeBytes == snapshot.sizeBytes) ||
+                            (snapshot.displayName.isNotBlank() && snapshot.sizeBytes > 0L &&
+                                candidate.displayName.equals(snapshot.displayName, ignoreCase = true) &&
+                                candidate.sizeBytes == snapshot.sizeBytes))
+                    } ?: exact
+            }
+            .distinctUntilChanged { old, new ->
+                old?.id == new?.id &&
+                    old?.status == new?.status &&
+                    old?.sourceUri == new?.sourceUri &&
+                    old?.restoredPath == new?.restoredPath
+            }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val badgeItem = liveBadgeItem ?: activePreview.item
+    val previewIsCloudOnly = com.example.ui.isCloudOnlyBadge(
+        isMissingLocal = badgeItem.id in missingLocalItemIds,
+        sourceUri = badgeItem.sourceUri,
+        restoredPath = badgeItem.restoredPath
+    )
     val downloadButtonState = rememberDownloadButtonState(
-        viewModel, activePreview.item, previewIsCloudOnly
+        viewModel, badgeItem, previewIsCloudOnly
     )
 
     val musicUiControls = if (activePreview.isAudio) {
