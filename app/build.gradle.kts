@@ -16,8 +16,8 @@ android {
     applicationId = "com.gfarbeckup.dev"
     minSdk = 24
     targetSdk = 36
-    versionCode = 293
-    versionName = "2.1.2-beta.2"
+    versionCode = 294
+    versionName = "2.1.2"
 
     // ARM saja: HP lama 32-bit + HP baru 64-bit dalam satu APK.
     // Library x86/x86_64 (emulator Intel/Chromebook) dibuang.
