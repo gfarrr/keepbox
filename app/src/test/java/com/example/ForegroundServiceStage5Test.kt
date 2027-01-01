@@ -326,7 +326,7 @@ class ForegroundServiceStage5Test {
             // Skenario 5: Download / Restore file yang sudah dicadangkan
             val restoreResult = orchestrator.restoreBackedUpFile(item.id)
             assertTrue("Restore should succeed: ${restoreResult.exceptionOrNull()}", restoreResult.isSuccess)
-            val restoredPathLabel = restoreResult.getOrThrow()
+            val restoredPathLabel = restoreResult.getOrThrow().path
             assertTrue(restoredPathLabel.contains("document_restore_test.pdf"))
 
             val restoredItem = db.backupDao().getItemById(item.id)!!
