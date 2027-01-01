@@ -9,6 +9,10 @@ import com.example.ui.RestoreSessionState
 import com.example.ui.decideAlreadyDownloaded
 import com.example.ui.decideCacheReuse
 import com.example.ui.deriveDownloadButtonState
+import com.example.ui.hasLocalPresenceEvidence
+import com.example.ui.isCloudOnlyBadge
+import com.example.ui.restoredCopyDisplayName
+import com.example.ui.statusAfterLocalDelete
 import com.example.ui.restoreDedupeKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,7 +229,8 @@ class RestoreDownloadUiStateTest {
     fun derive_expiredSavedWithRestoredBecomesAlreadyOnDevice() {
         val justExpired = derive(
             sessionState = RestoreSessionState.Saved(path = "/sdcard/Download/a.jpg", atMs = 40_000L),
-            statusRestored = true
+            statusRestored = true,
+            restoredPathExists = true
         )
         assertEquals(DownloadButtonState.AlreadyOnDevice, justExpired)
 
@@ -276,20 +281,122 @@ class RestoreDownloadUiStateTest {
     }
 
     @Test
-    fun derive_restoredSignalsMeanAlreadyOnDevice() {
+    fun derive_restoredCopyProofMeansAlreadyOnDevice() {
         assertEquals(
             DownloadButtonState.AlreadyOnDevice,
             derive(restoredPathExists = true)
         )
         assertEquals(
             DownloadButtonState.AlreadyOnDevice,
+            derive(statusRestored = true, restoredPathExists = true)
+        )
+    }
+
+    @Test
+    fun derive_statusRestoredFlagAloneDoesNotLockButton() {
+        // Bug beta.1: copy deleted via Keepbox, RESTORED flag remained and
+        // the button stayed "Di Perangkat" forever.
+        assertEquals(
+            DownloadButtonState.Idle,
             derive(statusRestored = true)
         )
-        // Even a cloud-only item that was restored here is already on device.
         assertEquals(
-            DownloadButtonState.AlreadyOnDevice,
+            DownloadButtonState.Idle,
             derive(statusRestored = true, isCloudOnly = true)
         )
+        // Recorded restoredPath but presence scan says missing (copy gone
+        // externally): cloud-only wins, button offers download again.
+        assertEquals(
+            DownloadButtonState.Idle,
+            derive(statusRestored = true, restoredPathExists = true, isCloudOnly = true)
+        )
+    }
+
+    // ---- cloud-only badge / missing evidence ----
+
+    @Test
+    fun badge_deletedLocalWithRestoredCopyIsLocalPlusCloud() {
+        assertFalse(
+            isCloudOnlyBadge(
+                isMissingLocal = false,
+                sourceUri = "deleted_local://item-1",
+                restoredPath = "Download/TelegramAutoBackup/a.jpg"
+            )
+        )
+        assertFalse(
+            isCloudOnlyBadge(
+                isMissingLocal = false,
+                sourceUri = "",
+                restoredPath = "/storage/emulated/0/Android/data/x/a.jpg"
+            )
+        )
+    }
+
+    @Test
+    fun badge_deletedLocalWithoutRestoredCopyIsCloudOnly() {
+        assertTrue(
+            isCloudOnlyBadge(
+                isMissingLocal = false,
+                sourceUri = "deleted_local://item-1",
+                restoredPath = null
+            )
+        )
+        assertTrue(
+            isCloudOnlyBadge(
+                isMissingLocal = false,
+                sourceUri = "",
+                restoredPath = "  "
+            )
+        )
+    }
+
+    @Test
+    fun badge_missingScanWinsOverStaleRestoredPath() {
+        assertTrue(
+            isCloudOnlyBadge(
+                isMissingLocal = true,
+                sourceUri = "deleted_local://item-1",
+                restoredPath = "Download/TelegramAutoBackup/a.jpg"
+            )
+        )
+        assertFalse(
+            isCloudOnlyBadge(
+                isMissingLocal = false,
+                sourceUri = "content://media/external/images/media/42",
+                restoredPath = null
+            )
+        )
+    }
+
+    @Test
+    fun missingEvidence_originalOrRestoredCopyCountsAsPresent() {
+        assertTrue(hasLocalPresenceEvidence(originalPresent = true, restoredCopyPresent = false))
+        assertTrue(hasLocalPresenceEvidence(originalPresent = false, restoredCopyPresent = true))
+        assertTrue(hasLocalPresenceEvidence(originalPresent = true, restoredCopyPresent = true))
+        assertFalse(hasLocalPresenceEvidence(originalPresent = false, restoredCopyPresent = false))
+    }
+
+    @Test
+    fun restoredCopyName_parsesRecordedPathAndFallsBack() {
+        assertEquals(
+            "a (1).jpg",
+            restoredCopyDisplayName("Download/TelegramAutoBackup/a (1).jpg", "a.jpg")
+        )
+        assertEquals(
+            "a.jpg",
+            restoredCopyDisplayName("/storage/emulated/0/Android/data/x/TelegramAutoBackup/a.jpg", "b.jpg")
+        )
+        assertEquals("a.jpg", restoredCopyDisplayName(null, "a.jpg"))
+        assertEquals("a.jpg", restoredCopyDisplayName("  ", "a.jpg"))
+        assertEquals(null, restoredCopyDisplayName(null, " "))
+    }
+
+    @Test
+    fun statusAfterLocalDelete_downgradesOnlyRestored() {
+        assertEquals("COMPLETED", statusAfterLocalDelete("RESTORED"))
+        assertEquals("COMPLETED", statusAfterLocalDelete("COMPLETED"))
+        assertEquals("QUEUED", statusAfterLocalDelete("QUEUED"))
+        assertEquals("NOT_BACKED_UP", statusAfterLocalDelete("NOT_BACKED_UP"))
     }
 
     @Test
