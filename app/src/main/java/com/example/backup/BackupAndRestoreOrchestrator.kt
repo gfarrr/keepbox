@@ -71,6 +71,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1826,7 +1827,7 @@ class BackupAndRestoreOrchestrator(
         var lastRecoveredStatus = "IDLE"
 
         for (item in itemsToInspect) {
-            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id) || restoreDownloadDeferreds[canonicalRestoreKey(item)]?.isActive == true) {
+            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || item.id in activeDownloadItemIds || restoreDownloadDeferreds[canonicalRestoreKey(item)]?.isActive == true) {
                 continue
             }
             val savedParts = dao.getPartsForItem(item.id)
@@ -3190,7 +3191,7 @@ class BackupAndRestoreOrchestrator(
                     coroutineScope {
                         val partJobs = ArrayList<Deferred<Unit>>(pendingSpecs.size)
                         for (spec in pendingSpecs) {
-                            coroutineContext.ensureActive()
+                            currentCoroutineContext().ensureActive()
                             partUploadSemaphore.acquire()
 
                             var permitTransferredToJob = false
@@ -3221,7 +3222,7 @@ class BackupAndRestoreOrchestrator(
                                 } else {
                                     var previewYieldRounds = 0
                                     while ((activeUserPreviewCount.get() > 0 || backupClient.backgroundUploadYieldActive) && previewYieldRounds < 40) {
-                                        coroutineContext.ensureActive()
+                                        currentCoroutineContext().ensureActive()
                                         previewYieldRounds++
                                         delayProvider(250L)
                                     }
@@ -4959,7 +4960,7 @@ class BackupAndRestoreOrchestrator(
                             async {
                                 for (requestedIdx in seekPartChannel) {
                                     while (true) {
-                                        coroutineContext.ensureActive()
+                                        currentCoroutineContext().ensureActive()
                                         val seekPart = partQueueMutex.withLock {
                                             val cursor = seekCursorPartIndex.get().let { if (it > 0) it else requestedIdx }
                                             if (inFlightPartIndices.any { it >= cursor }) {
@@ -4989,7 +4990,7 @@ class BackupAndRestoreOrchestrator(
                         val workers = (1..workerCount).map {
                             async {
                                 while (true) {
-                                    coroutineContext.ensureActive()
+                                    currentCoroutineContext().ensureActive()
                                     val nextPart = partQueueMutex.withLock {
                                         if (remainingParts.isEmpty()) {
                                             null
@@ -5171,7 +5172,7 @@ class BackupAndRestoreOrchestrator(
             ) {
                 partCoordinator.forgetItem(resolvedBackupItem.id)
             }
-            if (coroutineContext[Job]?.isActive == false) {
+            if (currentCoroutineContext()[Job]?.isActive == false) {
                 requestedPreviewSeekFractions.remove(item.id)
                 previewSeekRequestSeq.remove(item.id)
                 val existingStream = _progressiveStreamMap.value[item.id]
@@ -5443,7 +5444,7 @@ class BackupAndRestoreOrchestrator(
                 try {
                     restoreBackedUpFileInternal(targetItem, forceNewCopy)
                 } finally {
-                    restoreDownloadDeferreds.remove(key, coroutineContext[Job] as? Deferred<Result<RestoreOutcome>>)
+                    restoreDownloadDeferreds.remove(key, currentCoroutineContext()[Job] as? Deferred<Result<RestoreOutcome>>)
                 }
             }
             restoreDownloadDeferreds[key] = deferred
@@ -5525,7 +5526,7 @@ class BackupAndRestoreOrchestrator(
             leases += partCoordinator.acquireCacheLease(id)
         }
         activeDownloadItemIds.add(effectiveItemId)
-        coroutineContext[Job]?.let { activeDownloadJobs[effectiveItemId] = it }
+        currentCoroutineContext()[Job]?.let { activeDownloadJobs[effectiveItemId] = it }
         var restoreSucceeded = false
         var statusTouched = false
         val previousStatus = if (item.status in setOf(
@@ -5754,7 +5755,7 @@ class BackupAndRestoreOrchestrator(
                 if (claim == null && !directDownloadClaims.add(part.partIndex)) {
                     // Worker lain sudah mengunduh langsung part ini.
                     while (part.partIndex !in downloadedPartsByIndex) {
-                        coroutineContext.ensureActive()
+                        currentCoroutineContext().ensureActive()
                         delay(100L)
                     }
                     return
@@ -5844,7 +5845,7 @@ class BackupAndRestoreOrchestrator(
                 val workers = (0 until workerCount).map { workerIndex ->
                     async {
                         while (true) {
-                            coroutineContext.ensureActive()
+                            currentCoroutineContext().ensureActive()
                             if (downloadedPartsByIndex.size >= parts.size) break
                             val previewActive = isPreviewActiveFor(leasedIds)
                             if (previewActive && !isProgressive &&
@@ -6117,7 +6118,7 @@ class BackupAndRestoreOrchestrator(
                 FileInputStream(partFile).use { input ->
                     var read: Int
                     while (input.read(buffer).also { read = it } != -1) {
-                        coroutineContext.ensureActive()
+                        currentCoroutineContext().ensureActive()
                         out.write(buffer, 0, read)
                         written += read
                         onProgress(written, "ASSEMBLING")
@@ -6514,7 +6515,7 @@ class BackupAndRestoreOrchestrator(
             var total = 0L
             var read: Int
             while (input.read(buffer).also { read = it } != -1) {
-                coroutineContext.ensureActive()
+                currentCoroutineContext().ensureActive()
                 output.write(buffer, 0, read)
                 digest.update(buffer, 0, read)
                 total += read
@@ -7559,7 +7560,7 @@ class BackupAndRestoreOrchestrator(
                     inFlightCoverDownloads[item.id] = coverJob
                     try {
                         autoCoverDownloadSemaphore.withPermit {
-                            coroutineContext.ensureActive()
+                            currentCoroutineContext().ensureActive()
                             if (activeUserPreviewCount.get() > 0) {
                                 return@withPermit getExistingPersistentCoverFile(item)
                             }
