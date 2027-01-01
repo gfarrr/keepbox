@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.Surface
@@ -892,7 +893,8 @@ fun LiquidGlassButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
     iconSize: Dp = 18.dp,
     iconSpacing: Dp = 7.dp,
-    textStyle: TextStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    textStyle: TextStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+    isLoading: Boolean = false
 ) {
     val glass = LocalLiquidGlassColors.current
     val shimmerPhase = LocalEdgeShimmerPhase.current
@@ -1012,7 +1014,14 @@ fun LiquidGlassButton(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (icon != null) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = contentColor,
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(iconSpacing))
+            } else if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
