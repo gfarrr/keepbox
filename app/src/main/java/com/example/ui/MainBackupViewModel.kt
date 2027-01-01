@@ -1295,7 +1295,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 continue
             }
-            if (!bypassPresentCache && uriStr in verifiedMissingLocalUris) {
+            if (!bypassPresentCache && verifiedMissingLocalUris.contains(uriStr)) {
                 missing.add(dbItem.id)
                 continue
             }
@@ -3775,7 +3775,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
     fun dismissActivityItem(item: BackupItemEntity) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            if (item.id in activeTransfersMap.value.keys) {
+            if (activeTransfersMap.value.containsKey(item.id)) {
                 postMessage(tr("Transfer '${item.displayName}' masih berjalan.", "Transfer '${item.displayName}' is still running."))
                 return@launch
             }
