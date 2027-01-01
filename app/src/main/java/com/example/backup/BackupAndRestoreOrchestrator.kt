@@ -879,7 +879,7 @@ class BackupAndRestoreOrchestrator(
 
             val pendingItems = dao.getPendingItemsForWorker()
             val waitingItems = pendingItems.filter {
-                it.id !in activeMap.keys && it.canonicalTransferStatus == TransferCanonicalStatus.WAITING
+                !activeMap.containsKey(it.id) && it.canonicalTransferStatus == TransferCanonicalStatus.WAITING
             }
             val waitingCount = waitingItems.size
             val hasForegroundTransferContext = BackupForegroundService.isServiceCurrentlyForeground ||
@@ -1827,7 +1827,7 @@ class BackupAndRestoreOrchestrator(
         var lastRecoveredStatus = "IDLE"
 
         for (item in itemsToInspect) {
-            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || item.id in activeDownloadItemIds || restoreDownloadDeferreds[canonicalRestoreKey(item)]?.isActive == true) {
+            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id) || restoreDownloadDeferreds[canonicalRestoreKey(item)]?.isActive == true) {
                 continue
             }
             val savedParts = dao.getPartsForItem(item.id)
@@ -2452,7 +2452,7 @@ class BackupAndRestoreOrchestrator(
 
                     val hasRecentWaitingItem = pendingItems.any { candidate ->
                         !activeItemJobs.containsKey(candidate.id) &&
-                            candidate.id !in attemptedIdsInWave &&
+                            !attemptedIdsInWave.contains(candidate.id) &&
                             candidate.status != JobStatus.PAUSED.name &&
                             candidate.createdAt > 0L &&
                             (now - candidate.createdAt) in -60_000L..(15 * 60_000L)
@@ -2505,13 +2505,13 @@ class BackupAndRestoreOrchestrator(
                                     ?: candidate.nextRetryAt
                                 if (!effectiveManual ||
                                     globalRateLimitUntilMillis.get() > now ||
-                                    candidate.id in attemptedIdsInWave
+                                    attemptedIdsInWave.contains(candidate.id)
                                 ) {
                                     return@firstOrNull false
                                 }
                             }
 
-                            if (candidate.id in attemptedIdsInWave) return@firstOrNull false
+                            if (attemptedIdsInWave.contains(candidate.id)) return@firstOrNull false
 
                             if (!effectiveManual &&
                                 (candidate.status == JobStatus.FAILED_RETRYABLE.name || candidate.status == JobStatus.FAILED.name)
@@ -2575,7 +2575,7 @@ class BackupAndRestoreOrchestrator(
 
                                 // Terapkan jeda antar-file sesuai mode Kecepatan Upload terbaru jika masih ada item berikutnya
                                 val remainingPending = dao.getPendingItemsForWorker().any {
-                                    it.id !in attemptedIdsInWave &&
+                                    !attemptedIdsInWave.contains(it.id) &&
                                         !activeItemJobs.containsKey(it.id) &&
                                         it.status != JobStatus.PAUSED.name
                                 }
@@ -4976,7 +4976,7 @@ class BackupAndRestoreOrchestrator(
                                         } ?: break
                                         if (!downloadOnePart(seekPart)) {
                                             partQueueMutex.withLock {
-                                                if (seekPart.partIndex !in downloadedPartsByIndex) {
+                                                if (!downloadedPartsByIndex.containsKey(seekPart.partIndex)) {
                                                     remainingParts.add(seekPart)
                                                 }
                                             }
@@ -5008,7 +5008,7 @@ class BackupAndRestoreOrchestrator(
 
                                     if (!downloadOnePart(nextPart)) {
                                         partQueueMutex.withLock {
-                                            if (nextPart.partIndex !in downloadedPartsByIndex) {
+                                            if (!downloadedPartsByIndex.containsKey(nextPart.partIndex)) {
                                                 remainingParts.add(nextPart)
                                             }
                                         }
@@ -5040,7 +5040,7 @@ class BackupAndRestoreOrchestrator(
 
             // Follow-back terakhir: part milik restore yang belum tersalin.
             for (part in parts) {
-                if (part.partIndex !in downloadedPartsByIndex) {
+                if (!downloadedPartsByIndex.containsKey(part.partIndex)) {
                     seedBackFromRestore(part)
                 }
             }
@@ -5153,7 +5153,7 @@ class BackupAndRestoreOrchestrator(
             } else {
                 // Hapus folder staging hanya setelah file akhir terverifikasi
                 // dan tidak ada restore yang masih membutuhkannya (lease).
-                if (resolvedBackupItem.id !in activeRestoreSessions &&
+                if (!activeRestoreSessions.containsKey(resolvedBackupItem.id) &&
                     restoreDownloadDeferreds.values.none { it.isActive }
                 ) {
                     stagingDir.deleteRecursively()
@@ -5167,7 +5167,7 @@ class BackupAndRestoreOrchestrator(
             listOf(item.id, resolvedBackupItem.id).distinct().forEach { releaseCacheLease(it) }
             if (coordinatorUsable && streamCompletedSuccessfully &&
                 !isCacheInUse(resolvedBackupItem.id) &&
-                resolvedBackupItem.id !in activeRestoreSessions &&
+                !activeRestoreSessions.containsKey(resolvedBackupItem.id) &&
                 restoreDownloadDeferreds.values.none { it.isActive }
             ) {
                 partCoordinator.forgetItem(resolvedBackupItem.id)
@@ -5468,7 +5468,7 @@ class BackupAndRestoreOrchestrator(
     ): Result<RestoreOutcome> = withContext(Dispatchers.IO) {
         val (item, parts) = resolveEffectiveBackupAndParts(targetItem)
         val effectiveItemId = item.id
-        if (canonicalRestoreKey(targetItem) !in restoreDeletedKeys) {
+        if (!restoreDeletedKeys.contains(canonicalRestoreKey(targetItem))) {
             restoreDeletedItemIds.remove(effectiveItemId)
         }
         val coordinatorUsable = registerPartCoordinator(item, parts, aliasItemId = targetItem.id)
@@ -5563,7 +5563,7 @@ class BackupAndRestoreOrchestrator(
 
         suspend fun finishSuccess(outcome: RestoreOutcome, logMessage: String): RestoreOutcome {
             val latestRow = dao.getItemById(effectiveItemId)
-            if (effectiveItemId in restoreDeletedItemIds || latestRow == null) {
+            if (restoreDeletedItemIds.contains(effectiveItemId) || latestRow == null) {
                 // File terlanjur terpublikasi sebelum guard: hapus lagi.
                 deleteExportedDownload(outcome.path, item)
                 throw AbortRestorePartException(
@@ -5625,7 +5625,7 @@ class BackupAndRestoreOrchestrator(
                 null
             }
             if (cacheCandidate != null) {
-                if (effectiveItemId in restoreDeletedItemIds) {
+                if (restoreDeletedItemIds.contains(effectiveItemId)) {
                     throw AbortRestorePartException(
                         tr("Item sudah dihapus, unduhan dibatalkan.", "Item was deleted, download cancelled.")
                     )
@@ -5754,7 +5754,7 @@ class BackupAndRestoreOrchestrator(
             suspend fun downloadPartDirect(part: BackupPartEntity, claim: PartClaim?) {
                 if (claim == null && !directDownloadClaims.add(part.partIndex)) {
                     // Worker lain sudah mengunduh langsung part ini.
-                    while (part.partIndex !in downloadedPartsByIndex) {
+                    while (!downloadedPartsByIndex.containsKey(part.partIndex)) {
                         currentCoroutineContext().ensureActive()
                         delay(100L)
                     }
@@ -5853,7 +5853,7 @@ class BackupAndRestoreOrchestrator(
                             ) {
                                 // Foto/file: jangan rebut bandwidth pratinjau.
                                 for (part in parts) {
-                                    if (part.partIndex !in downloadedPartsByIndex) {
+                                    if (!downloadedPartsByIndex.containsKey(part.partIndex)) {
                                         seedRestorePartFromDisk(targetItem, item, part, restoreTempDir)
                                             ?.let { downloadedPartsByIndex[part.partIndex] = it }
                                     }
@@ -5869,7 +5869,7 @@ class BackupAndRestoreOrchestrator(
                             when (val result = partCoordinator.claimNext(PartOwner.RESTORE, effectiveItemId)) {
                                 is ClaimResult.Claimed -> {
                                     val part = parts.first { it.partIndex == result.claim.partIndex }
-                                    if (part.partIndex in downloadedPartsByIndex) {
+                                    if (downloadedPartsByIndex.containsKey(part.partIndex)) {
                                         partCoordinator.markCompleted(result.claim, verified = true)
                                     } else {
                                         downloadPartDirect(part, result.claim)
@@ -5879,7 +5879,7 @@ class BackupAndRestoreOrchestrator(
                                     val part = parts.first { it.partIndex == result.partIndex }
                                     val outcome = result.outcome.await()
                                     if (outcome is PartOutcome.Completed &&
-                                        part.partIndex !in downloadedPartsByIndex
+                                        !downloadedPartsByIndex.containsKey(part.partIndex)
                                     ) {
                                         val seeded = seedRestorePartFromDisk(
                                             targetItem, item, part, restoreTempDir
@@ -5905,7 +5905,7 @@ class BackupAndRestoreOrchestrator(
                                     // file-nya benar-benar ada di staging restore.
                                     var missing = false
                                     for (part in parts) {
-                                        if (part.partIndex !in downloadedPartsByIndex) {
+                                        if (!downloadedPartsByIndex.containsKey(part.partIndex)) {
                                             val seeded = seedRestorePartFromDisk(
                                                 targetItem, item, part, restoreTempDir
                                             )
@@ -5921,7 +5921,7 @@ class BackupAndRestoreOrchestrator(
                                 }
                                 is ClaimResult.AlreadyCompleted -> {
                                     val part = parts.first { it.partIndex == result.partIndex }
-                                    if (part.partIndex !in downloadedPartsByIndex) {
+                                    if (!downloadedPartsByIndex.containsKey(part.partIndex)) {
                                         seedRestorePartFromDisk(targetItem, item, part, restoreTempDir)
                                             ?.let { downloadedPartsByIndex[part.partIndex] = it }
                                             ?: downloadPartDirect(part, claim = null)
@@ -5931,7 +5931,7 @@ class BackupAndRestoreOrchestrator(
                                     // Koordinator tidak bisa dipakai (metadata berubah):
                                     // jalur lama per part yang belum ada.
                                     val next = parts.firstOrNull {
-                                        it.partIndex !in downloadedPartsByIndex
+                                        !downloadedPartsByIndex.containsKey(it.partIndex)
                                     } ?: break
                                     downloadPartDirect(next, claim = null)
                                 }
@@ -5966,7 +5966,7 @@ class BackupAndRestoreOrchestrator(
                 logger.log("ERROR", "RESTORE", "Verifikasi SHA-256 Gagal: $displayName", err)
                 throw AbortRestorePartException(err)
             }
-            if (effectiveItemId in restoreDeletedItemIds) {
+            if (restoreDeletedItemIds.contains(effectiveItemId)) {
                 throw AbortRestorePartException(
                     tr("Item sudah dihapus, unduhan dibatalkan.", "Item was deleted, download cancelled.")
                 )
@@ -6006,7 +6006,7 @@ class BackupAndRestoreOrchestrator(
                     failedFilesCount = 1
                 )
             }
-            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+            if (statusTouched && !restoreDeletedItemIds.contains(effectiveItemId)) {
                 runCatching {
                     val current = dao.getItemById(effectiveItemId)?.status
                     if (current != JobStatus.CANCELED.name &&
@@ -6022,10 +6022,10 @@ class BackupAndRestoreOrchestrator(
             recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
             throw abort
         } catch (ce: CancellationException) {
-            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+            if (statusTouched && !restoreDeletedItemIds.contains(effectiveItemId)) {
                 runCatching {
                     when {
-                        effectiveItemId in restoreTimeoutItemIds -> {
+                        restoreTimeoutItemIds.contains(effectiveItemId) -> {
                             // Timeout FGS: status tetap DOWNLOADING agar
                             // recovery mengantrekan ulang unduhannya.
                             restoreTimeoutItemIds.remove(effectiveItemId)
@@ -6049,7 +6049,7 @@ class BackupAndRestoreOrchestrator(
             throw ce
         } catch (t: Throwable) {
             // Kegagalan tak terduga tidak boleh meninggalkan status ASSEMBLING macet.
-            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+            if (statusTouched && !restoreDeletedItemIds.contains(effectiveItemId)) {
                 runCatching {
                     dao.updateStatus(
                         effectiveItemId, previousStatus,
