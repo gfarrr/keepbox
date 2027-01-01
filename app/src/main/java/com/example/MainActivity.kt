@@ -900,6 +900,54 @@ private fun HomeRoute(
     )
 }
 
+/** Derivasi state tombol Unduh Asli bersama untuk viewer/rincian. */
+@Composable
+private fun rememberDownloadButtonState(
+    viewModel: com.example.ui.MainBackupViewModel,
+    item: com.example.data.db.BackupItemEntity?,
+    isCloudOnly: Boolean
+): com.example.ui.DownloadButtonState {
+    val restoreUiStates by viewModel.restoreUiStates.collectAsStateWithLifecycle()
+    val activeTransfers by viewModel.activeTransfersMap.collectAsStateWithLifecycle()
+    // Tick agar label Tersimpan kedaluwarsa tepat waktu tanpa interaksi.
+    var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(restoreUiStates) {
+        kotlinx.coroutines.delay(2_600L)
+        nowTick = System.currentTimeMillis()
+    }
+    if (item == null) return com.example.ui.DownloadButtonState.Idle
+    val sessionState = restoreUiStates[
+        com.example.ui.restoreDedupeKey(item.sha256, item.sizeBytes, item.displayName, item.id)
+    ]
+    val activeProgress = activeTransfers.values.firstOrNull {
+        it.operationType == com.example.data.db.TransferOperationType.RESTORE &&
+            (it.itemId == item.id || it.requestedItemId == item.id)
+    }?.let { progress ->
+        com.example.ui.RestoreActiveProgress(
+            phase = when (progress.restorePhase) {
+                "QUEUED" -> com.example.ui.RestorePhase.QUEUED
+                "ASSEMBLING" -> com.example.ui.RestorePhase.ASSEMBLING
+                "VERIFYING" -> com.example.ui.RestorePhase.VERIFYING
+                "SAVING" -> com.example.ui.RestorePhase.SAVING
+                else -> com.example.ui.RestorePhase.DOWNLOADING
+            },
+            pct = progress.accurateProgressPercent,
+            requestedItemId = progress.requestedItemId,
+            itemId = progress.itemId
+        )
+    }
+    return com.example.ui.deriveDownloadButtonState(
+        sessionState = sessionState,
+        activeProgress = activeProgress,
+        itemId = item.id,
+        statusRestored = item.status == com.example.data.db.JobStatus.RESTORED.name,
+        isCloudOnly = isCloudOnly,
+        hasLocalOriginal = false,
+        nowMs = nowTick,
+        savedExpiryMs = 2_500L
+    )
+}
+
 @Composable
 private fun CollectionRoute(
     viewModel: MainBackupViewModel,
@@ -935,6 +983,9 @@ private fun CollectionRoute(
         onSortOptionChange = viewModel::setSortOption,
         onItemClick = viewModel::onCollectionItemPrimaryClick,
         onRestoreClick = viewModel::restoreItem,
+        onRestoreAgainClick = viewModel::restoreItemAgain,
+        restoreUiStatesFlow = viewModel.restoreUiStates,
+        activeTransfersFlow = viewModel.activeTransfersMap,
         onBackupNowClick = viewModel::backupSingleCollectionItem,
         onOpenExternalClick = viewModel::openItemWithThirdPartyApp,
         onViewDetailClick = viewModel::openItemDetail,
@@ -1301,15 +1352,20 @@ private fun AppModalsHost(
         onDismiss = viewModel::dismissOldFilesPreview
     )
 
+    val detailIsCloudOnly = selectedDetailItem?.let {
+        it.id in missingLocalItemIds ||
+            it.sourceUri.startsWith("deleted_local://") ||
+            it.sourceUri.isBlank()
+    } == true
     BackupItemDetailDialog(
         item = selectedDetailItem,
         parts = selectedDetailParts,
-        isCloudOnly = selectedDetailItem?.let {
-            it.id in missingLocalItemIds ||
-                it.sourceUri.startsWith("deleted_local://") ||
-                it.sourceUri.isBlank()
-        } == true,
+        isCloudOnly = detailIsCloudOnly,
         onRestore = viewModel::restoreItem,
+        downloadButtonState = rememberDownloadButtonState(
+            viewModel, selectedDetailItem, detailIsCloudOnly
+        ),
+        onRestoreAgain = viewModel::restoreItemAgain,
         onBackupNow = viewModel::backupSingleCollectionItem,
         onDeleteItem = viewModel::requestDeleteCollectionItem,
         onDismiss = viewModel::closeItemDetail
@@ -1355,9 +1411,21 @@ private fun InAppMediaPreviewHost(
     val previewItemId = activePreview.item.id
     val livePreviewTransferProgress by remember(previewItemId) {
         viewModel.activeTransfersMap
-            .map { map -> map[previewItemId] }
+            .map { map ->
+                map[previewItemId] ?: map.values.firstOrNull {
+                    it.requestedItemId == previewItemId
+                }
+            }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
+    val previewIsCloudOnly = activePreview.item.let {
+        it.id in missingLocalItemIds ||
+            it.sourceUri.startsWith("deleted_local://") ||
+            it.sourceUri.isBlank()
+    }
+    val downloadButtonState = rememberDownloadButtonState(
+        viewModel, activePreview.item, previewIsCloudOnly
+    )
 
     val musicUiControls = if (activePreview.isAudio) {
         val controls by remember(viewModel) {
@@ -1425,11 +1493,7 @@ private fun InAppMediaPreviewHost(
         } else {
             { }
         },
-        isCloudOnly = activePreview.item.let {
-            it.id in missingLocalItemIds ||
-                it.sourceUri.startsWith("deleted_local://") ||
-                it.sourceUri.isBlank()
-        },
+        isCloudOnly = previewIsCloudOnly,
         liveTransferProgress = livePreviewTransferProgress,
         sharedMusicPlayer = if (activePreview.isAudio) viewModel.getSharedMusicExoPlayer() else null,
         musicHasPreviousTrack = musicUiControls?.hasPrevious ?: false,
@@ -1463,6 +1527,7 @@ private fun InAppMediaPreviewHost(
         // pemutar: tap nyasar tidak boleh mengunduh/menghapus/membuka
         // rincian dari overlay yang sedang menutup.
         onDownloadToDevice = { if (touchEnabled) viewModel.restoreItem(it) },
+        downloadButtonState = downloadButtonState,
         onBackupItemNow = { if (touchEnabled) viewModel.backupSingleCollectionItem(it) },
         onOpenWithExternalApp = { if (touchEnabled) viewModel.openItemWithThirdPartyApp(it) },
         onOpenDetails = { if (touchEnabled) viewModel.openItemDetail(it) },
