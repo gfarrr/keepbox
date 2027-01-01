@@ -413,6 +413,154 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** ID item + alias duplikatnya (SHA+ukuran atau nama+ukuran sama). */
+    private fun aliasIdsFor(items: Collection<BackupItemEntity>): Set<String> {
+        if (items.isEmpty()) return emptySet()
+        val ids = items.mapTo(HashSet()) { it.id }
+        val shaKeys = items.filter { it.sha256.isNotBlank() && it.sizeBytes > 0L }
+            .mapTo(HashSet()) { "${it.sha256.lowercase()}_${it.sizeBytes}" }
+        val nameKeys = items.filter { it.displayName.isNotBlank() && it.sizeBytes > 0L }
+            .mapTo(HashSet()) { "${it.displayName.trim().lowercase()}_${it.sizeBytes}" }
+        for (candidate in allItems.value) {
+            val shaHit = candidate.sha256.isNotBlank() && candidate.sizeBytes > 0L &&
+                "${candidate.sha256.lowercase()}_${candidate.sizeBytes}" in shaKeys
+            val nameHit = candidate.displayName.isNotBlank() && candidate.sizeBytes > 0L &&
+                "${candidate.displayName.trim().lowercase()}_${candidate.sizeBytes}" in nameKeys
+            if (shaHit || nameHit) ids.add(candidate.id)
+        }
+        return ids
+    }
+
+    /**
+     * Unduhan selesai: label Lokal + Cloud berubah seketika, tanpa menunggu
+     * scan galeri berikutnya. Alias ikut dibersihkan dari daftar missing.
+     */
+    private suspend fun markLocalPresentImmediately(items: Collection<BackupItemEntity>) {
+        if (items.isEmpty()) return
+        localSyncMutex.withLock { markLocalPresentLocked(items) }
+    }
+
+    private fun markLocalPresentLocked(items: Collection<BackupItemEntity>) {
+        items.forEach { verifiedMissingLocalUris.remove(it.sourceUri) }
+        val ids = aliasIdsFor(items)
+        val current = _missingLocalItemIds.value
+        val updated = current - ids
+        if (updated != current) {
+            _missingLocalItemIds.value = updated
+            persistMissingLocalItemIds(updated)
+        }
+    }
+
+    /**
+     * File lokal baru saja dihapus (backup cloud dipertahankan): label
+     * Hanya di Cloud + tombol Unduh Asli kembali seketika. State sesi
+     * Tersimpan dibuang agar tombol tidak terkunci "Di Perangkat".
+     */
+    private suspend fun markLocalMissingImmediately(items: Collection<BackupItemEntity>) {
+        if (items.isEmpty()) return
+        localSyncMutex.withLock { markLocalMissingLocked(items) }
+    }
+
+    private fun markLocalMissingLocked(items: Collection<BackupItemEntity>) {
+        val ids = aliasIdsFor(items)
+        val current = _missingLocalItemIds.value
+        val updated = current + ids
+        if (updated != current) {
+            _missingLocalItemIds.value = updated
+            persistMissingLocalItemIds(updated)
+        }
+        val keys = items.mapTo(HashSet()) {
+            restoreDedupeKey(it.sha256, it.sizeBytes, it.displayName, it.id)
+        }
+        synchronized(_restoreUiStates) {
+            _restoreUiStates.value = _restoreUiStates.value - keys
+        }
+    }
+
+    /** Item dihapus permanen: bersihkan state sesi + missing-nya. */
+    private suspend fun clearRestoreSessionAndMissing(items: Collection<BackupItemEntity>) {
+        if (items.isEmpty()) return
+        localSyncMutex.withLock { clearRestoreSessionAndMissingLocked(items) }
+    }
+
+    private fun clearRestoreSessionAndMissingLocked(items: Collection<BackupItemEntity>) {
+        val ids = aliasIdsFor(items)
+        val current = _missingLocalItemIds.value
+        val updated = current - ids
+        if (updated != current) {
+            _missingLocalItemIds.value = updated
+            persistMissingLocalItemIds(updated)
+        }
+        val keys = items.mapTo(HashSet()) {
+            restoreDedupeKey(it.sha256, it.sizeBytes, it.displayName, it.id)
+        }
+        synchronized(_restoreUiStates) {
+            _restoreUiStates.value = _restoreUiStates.value - keys
+        }
+    }
+
+    /**
+     * ID item yang salinan hasil unduhannya (restoredPath) terbukti masih ada:
+     * path absolut dicek langsung, salinan Downloads dicek batch nama+ukuran
+     * MediaStore (termasuk nama aktual "(1)"). Inilah bukti lokal kedua di
+     * samping file asli sourceUri; tanpa ini item yang aslinya sudah dihapus
+     * selamanya terbaca Hanya di Cloud walau salinannya ada.
+     */
+    private fun restoredPresentItemIds(
+        dbItems: List<BackupItemEntity>
+    ): Set<String> {
+        val candidates = dbItems.filter {
+            !it.id.startsWith("device_") && !it.restoredPath.isNullOrBlank()
+        }
+        if (candidates.isEmpty()) return emptySet()
+        val present = HashSet<String>()
+        val needQuery = ArrayList<BackupItemEntity>()
+        for (item in candidates) {
+            val restoredPath = item.restoredPath.orEmpty()
+            val absolutePresent = restoredPath.startsWith("/") && runCatching {
+                File(restoredPath).let { file ->
+                    file.isFile && file.length() > 0L &&
+                        (item.sizeBytes <= 0L || file.length() == item.sizeBytes)
+                }
+            }.getOrDefault(false)
+            if (hasLocalPresenceEvidence(absolutePresent, restoredCopyPresent = false)) {
+                present.add(item.id)
+            } else {
+                needQuery.add(item)
+            }
+        }
+        if (needQuery.isNotEmpty()) {
+            val pairs = needQuery.mapNotNull { item ->
+                restoredCopyDisplayName(item.restoredPath, item.displayName)
+                    ?.let { it to item.sizeBytes }
+            }
+            val foundKeys = queryRestoredDownloadsNameSizePairs(pairs)
+            for (item in needQuery) {
+                val key = buildNameSizeKey(
+                    restoredCopyDisplayName(item.restoredPath, item.displayName).orEmpty(),
+                    item.sizeBytes
+                )
+                if (key != null && key in foundKeys) present.add(item.id)
+            }
+        }
+        if (present.isEmpty()) return present
+        // Alias duplikat file yang sama ikut terbukti lokal: salinan
+        // Downloads-nya satu, walau restoredPath tercatat di baris alias.
+        val presentItems = candidates.filter { it.id in present }
+        val shaKeys = presentItems.filter { it.sha256.isNotBlank() && it.sizeBytes > 0L }
+            .mapTo(HashSet()) { "${it.sha256.lowercase()}_${it.sizeBytes}" }
+        val nameKeys = presentItems.filter { it.displayName.isNotBlank() && it.sizeBytes > 0L }
+            .mapTo(HashSet()) { "${it.displayName.trim().lowercase()}_${it.sizeBytes}" }
+        for (candidate in dbItems) {
+            val shaHit = candidate.sha256.isNotBlank() && candidate.sizeBytes > 0L &&
+                "${candidate.sha256.lowercase()}_${candidate.sizeBytes}" in shaKeys
+            val nameHit = candidate.displayName.isNotBlank() && candidate.sizeBytes > 0L &&
+                "${candidate.displayName.trim().lowercase()}_${candidate.sizeBytes}" in nameKeys
+            if (shaHit || nameHit) present.add(candidate.id)
+        }
+        return present
+    }
+
     @Volatile
     private var lastGalleryRefreshAtMs: Long = 0L
 
@@ -1061,6 +1209,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     }.getOrDefault(emptySet())
 
                     val presentMediaKeys = queryPresentMediaStoreKeysBatch(dbItems)
+                    val restoredPresentIds = restoredPresentItemIds(dbItems)
                     val now = System.currentTimeMillis()
                     val detectedMissingIds = HashSet<String>(_missingLocalItemIds.value)
                     val missingCandidateUris = HashSet<String>()
@@ -1069,6 +1218,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     for (dbItem in dbItems) {
                         if (dbItem.id.startsWith("device_")) continue
                         val uriStr = dbItem.sourceUri
+                        if (dbItem.id in restoredPresentIds) {
+                            // Salinan Downloads terbukti ada: lokal, walau
+                            // file asli sudah dihapus (deleted_local://).
+                            verifiedMissingLocalUris.remove(uriStr)
+                            detectedMissingIds.remove(dbItem.id)
+                            continue
+                        }
                         if (uriStr.startsWith("deleted_local://") || uriStr.isBlank() || uriStr in deletedLocalOnlyUris) {
                             detectedMissingIds.add(dbItem.id)
                             continue
@@ -1279,10 +1435,18 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         val now = System.currentTimeMillis()
         val missing = java.util.Collections.synchronizedSet(HashSet<String>())
         val uncachedItems = ArrayList<BackupItemEntity>()
+        // Bukti salinan Downloads diperiksa SEBELUM shortcut deleted_local /
+        // verifiedMissing: salinan yang ada membatalkan keduanya, dan
+        // shortcut lama tidak boleh menyembunyikannya selamanya.
+        val restoredPresentIds = restoredPresentItemIds(dbItems)
 
         for (dbItem in dbItems) {
             if (dbItem.id.startsWith("device_")) continue
             val uriStr = dbItem.sourceUri
+            if (dbItem.id in restoredPresentIds) {
+                verifiedMissingLocalUris.remove(uriStr)
+                continue
+            }
             if (uriStr.startsWith("deleted_local://") || uriStr.isBlank() || uriStr in deletedLocalOnlyUris) {
                 missing.add(dbItem.id)
                 continue
@@ -1592,13 +1756,20 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         return PresentMediaStoreKeys(foundInExternal = foundInExternal, foundByVolume = foundByVolume)
     }
 
-    private fun queryPresentMediaStoreNameSizeBatch(items: List<BackupItemEntity>): Set<String> {
-        val wantedKeys = HashSet<String>(items.size)
+    private fun queryPresentMediaStoreNameSizeBatch(items: List<BackupItemEntity>): Set<String> =
+        queryPresentMediaStoreNameSizePairs(items.map { it.displayName to it.sizeBytes })
+
+    // Nama beda, bukan overload: List<Pair<...>> dan List<BackupItemEntity>
+    // terhapus jadi List yang sama di JVM (platform declaration clash).
+    private fun queryPresentMediaStoreNameSizePairs(
+        nameSizePairs: List<Pair<String, Long>>
+    ): Set<String> {
+        val wantedKeys = HashSet<String>(nameSizePairs.size)
         val distinctNames = LinkedHashSet<String>()
-        for (item in items) {
-            val key = buildNameSizeKey(item.displayName, item.sizeBytes) ?: continue
+        for ((displayName, sizeBytes) in nameSizePairs) {
+            val key = buildNameSizeKey(displayName, sizeBytes) ?: continue
             wantedKeys.add(key)
-            distinctNames.add(item.displayName.trim())
+            distinctNames.add(displayName.trim())
         }
         if (distinctNames.isEmpty()) return emptySet()
 
@@ -1634,6 +1805,94 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+        return foundKeys
+    }
+
+    /**
+     * Bukti salinan Downloads: nama+ukuran HANYA di
+     * Download/TelegramAutoBackup. File kembaran nama+ukuran di folder lain
+     * (mis. WhatsApp) bukan bukti salinan unduhan masih ada.
+     */
+    private fun queryRestoredDownloadsNameSizePairs(
+        nameSizePairs: List<Pair<String, Long>>
+    ): Set<String> {
+        val wantedKeys = HashSet<String>(nameSizePairs.size)
+        val distinctNames = LinkedHashSet<String>()
+        for ((displayName, sizeBytes) in nameSizePairs) {
+            val key = buildNameSizeKey(displayName, sizeBytes) ?: continue
+            wantedKeys.add(key)
+            distinctNames.add(displayName.trim())
+        }
+        if (distinctNames.isEmpty()) return emptySet()
+        val foundKeys = HashSet<String>(wantedKeys.size)
+        val contentResolver = appContext.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = MediaStore.Downloads.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY
+            )
+            val projection = arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE
+            )
+            for (nameChunk in distinctNames.toList().chunked(120)) {
+                if (foundKeys.size >= wantedKeys.size) break
+                val placeholders = nameChunk.joinToString(",") { "?" }
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} IN ($placeholders) AND " +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)"
+                val args = (nameChunk + listOf(
+                    "Download/TelegramAutoBackup/",
+                    "Download/TelegramAutoBackup"
+                )).toTypedArray()
+                runCatching {
+                    contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                        val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                        if (nameCol >= 0 && sizeCol >= 0) {
+                            while (cursor.moveToNext()) {
+                                val key = buildNameSizeKey(
+                                    cursor.getString(nameCol).orEmpty(),
+                                    cursor.getLong(sizeCol)
+                                )
+                                if (key != null && key in wantedKeys) foundKeys.add(key)
+                            }
+                        }
+                    }
+                }
+            }
+            return foundKeys
+        }
+        // Android lama: tabel Files dengan path Downloads/TelegramAutoBackup.
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATA
+        )
+        for (nameChunk in distinctNames.toList().chunked(120)) {
+            if (foundKeys.size >= wantedKeys.size) break
+            val placeholders = nameChunk.joinToString(",") { "?" }
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} IN ($placeholders)"
+            runCatching {
+                contentResolver.query(
+                    collection, projection, selection, nameChunk.toTypedArray(), null
+                )?.use { cursor ->
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (nameCol >= 0 && sizeCol >= 0 && dataCol >= 0) {
+                        while (cursor.moveToNext()) {
+                            val path = cursor.getString(dataCol).orEmpty()
+                            if (!path.contains("/Download/TelegramAutoBackup/")) continue
+                            val key = buildNameSizeKey(
+                                cursor.getString(nameCol).orEmpty(),
+                                cursor.getLong(sizeCol)
+                            )
+                            if (key != null && key in wantedKeys) foundKeys.add(key)
                         }
                     }
                 }
@@ -1764,10 +2023,15 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val timestampUpdates = ArrayList<Pair<String, Long>>()
             val staleIdsToDelete = ArrayList<String>()
             val restoredFromLocalIds = HashSet<String>()
+            val restoredPresentIds = restoredPresentItemIds(dbSnapshot)
             val nowMs = System.currentTimeMillis()
             for (dbItem in dbSnapshot) {
                 val matchedCandidate = scannedByUri[dbItem.sourceUri]
                     ?: scannedByNameSize["${dbItem.displayName.lowercase()}_${dbItem.sizeBytes}"]
+                if (dbItem.id in restoredPresentIds) {
+                    verifiedMissingLocalUris.remove(dbItem.sourceUri)
+                    restoredFromLocalIds.add(dbItem.id)
+                }
                 if (matchedCandidate != null) {
                     verifiedMissingLocalUris.remove(dbItem.sourceUri)
                     if (verifiedPresentLocalUris.size < 5_000) {
@@ -3404,6 +3668,13 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             val res = locator.orchestrator.deleteCollectionItem(target, mode, consented)
             res.onSuccess { outcome ->
                 if (outcome.deletedFromCollection) {
+                    clearRestoreSessionAndMissing(listOf(target))
+                } else if (mode == DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER &&
+                    outcome.localFileDeleted
+                ) {
+                    markLocalMissingImmediately(listOf(target))
+                }
+                if (outcome.deletedFromCollection) {
                     runCatching {
                         locator.dao.deleteCollectionHiddenItem(
                             com.example.data.db.collectionItemKey(target)
@@ -3523,6 +3794,16 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }
             val res = locator.orchestrator.deleteMultipleCollectionItems(targets, mode, consented)
             res.onSuccess { outcome ->
+                val affectedTargets = targets.filter { it.id in outcome.affectedIds }
+                if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE &&
+                    outcome.deletedFromCollectionCount > 0
+                ) {
+                    clearRestoreSessionAndMissing(affectedTargets)
+                } else if (mode == DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER &&
+                    outcome.localOnlyDeletedCount > 0
+                ) {
+                    markLocalMissingImmediately(affectedTargets)
+                }
                 if (mode == DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE &&
                     outcome.deletedFromCollectionCount > 0
                 ) {
@@ -3840,6 +4121,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 locator.orchestrator.startRestoreDownload(item, forceNewCopy).await()
             }.getOrElse { err -> Result.failure(err) }
             res.onSuccess { outcome ->
+                // Label Lokal + Cloud seketika; jangan tunggu scan galeri.
+                markLocalPresentImmediately(listOf(item))
                 synchronized(_restoreUiStates) {
                     _restoreUiStates.value = _restoreUiStates.value +
                         (key to RestoreSessionState.Saved(outcome.path, System.currentTimeMillis()))
@@ -5191,6 +5474,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         /** Jeda scan galeri penuh setelah resume pertama (pengaman ANR). */
         const val FIRST_RESUME_FULL_SCAN_DELAY_MS = 5_000L
 
+        /** Baris pemenang merge: prioritas status, seri dimenangkan yang punya salinan Downloads. */
+        private fun preferredOver(
+            item: BackupItemEntity,
+            existing: BackupItemEntity
+        ): Boolean {
+            val itemPriority = statusPriority(item.status)
+            val existingPriority = statusPriority(existing.status)
+            if (itemPriority != existingPriority) return itemPriority > existingPriority
+            return !item.restoredPath.isNullOrBlank() && existing.restoredPath.isNullOrBlank()
+        }
+
         private fun statusPriority(status: String): Int = when (status) {
             com.example.data.db.JobStatus.COMPLETED.name,
             com.example.data.db.JobStatus.RESTORED.name,
@@ -5237,12 +5531,12 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
 
             for (item in visibleDbItems) {
                 val existingUri = dbByUri[item.sourceUri]
-                if (existingUri == null || statusPriority(item.status) > statusPriority(existingUri.status)) {
+                if (existingUri == null || preferredOver(item, existingUri)) {
                     dbByUri[item.sourceUri] = item
                 }
                 val nameSizeKey = "${item.displayName.lowercase()}_${item.sizeBytes}"
                 val existingKey = dbByNameAndSize[nameSizeKey]
-                if (existingKey == null || statusPriority(item.status) > statusPriority(existingKey.status)) {
+                if (existingKey == null || preferredOver(item, existingKey)) {
                     dbByNameAndSize[nameSizeKey] = item
                 }
             }
@@ -5263,7 +5557,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                 if (existingId != null) {
                     val existingItem = mergedById[existingId]
                     if (existingItem != null) {
-                        if (statusPriority(item.status) > statusPriority(existingItem.status)) {
+                        if (preferredOver(item, existingItem)) {
                             mergedById.remove(existingId)
                             mergedById[item.id] = item
                             nameSizeKey?.let { keyToMergedId[it] = item.id }
