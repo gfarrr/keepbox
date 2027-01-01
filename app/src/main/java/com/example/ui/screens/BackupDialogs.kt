@@ -243,6 +243,7 @@ import com.example.data.db.BackupItemEntity
 import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionBackupBadgeState
 import com.example.data.db.collectionBadgeState
+import com.example.ui.DownloadButtonState
 import com.example.ui.DuplicateConfirmDialogState
 import com.example.ui.InAppMediaPreviewState
 import com.example.ui.PairingDialogUiState
@@ -305,6 +306,21 @@ fun formatMmSs(millis: Long): String {
     }
 }
 
+/** Label tombol Unduh Asli dari state bersama; persen hanya saat fase berpersen. */
+internal fun downloadButtonLabel(state: DownloadButtonState, idleLabel: String): String = when (state) {
+    DownloadButtonState.Idle -> idleLabel
+    DownloadButtonState.Queued -> tr("Menyiapkan…", "Preparing…")
+    is DownloadButtonState.Downloading ->
+        state.pct?.let { tr("Mengunduh $it%", "Downloading $it%") } ?: tr("Mengunduh…", "Downloading…")
+    is DownloadButtonState.Assembling ->
+        state.pct?.let { tr("Menyusun $it%", "Assembling $it%") } ?: tr("Menyusun…", "Assembling…")
+    DownloadButtonState.Verifying -> tr("Verifikasi…", "Verifying…")
+    DownloadButtonState.Saving -> tr("Menyimpan…", "Saving…")
+    DownloadButtonState.Saved -> tr("Tersimpan ✓", "Saved ✓")
+    DownloadButtonState.AlreadyOnDevice -> tr("Di Perangkat ✓", "On Device ✓")
+    DownloadButtonState.Failed -> tr("Gagal, Ulangi", "Failed, Retry")
+}
+
 @kotlin.OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun InAppMediaPreviewDialog(
@@ -342,6 +358,7 @@ fun InAppMediaPreviewDialog(
     onMusicQueueRestore: (com.example.media.RemovedQueueItem) -> Unit = {},
     onMusicQueueReorder: (List<String>) -> Unit = {},
     onDownloadToDevice: (BackupItemEntity) -> Unit,
+    downloadButtonState: DownloadButtonState = DownloadButtonState.Idle,
     onBackupItemNow: (BackupItemEntity) -> Unit = {},
     onOpenWithExternalApp: (BackupItemEntity) -> Unit,
     onOpenDetails: (BackupItemEntity) -> Unit,
@@ -1032,9 +1049,14 @@ fun InAppMediaPreviewDialog(
                         when (badgeState) {
                             CollectionBackupBadgeState.SUDAH_BACKUP -> {
                                 LiquidGlassButton(
-                                    text = com.example.ui.tr("Unduh Asli", "Download Original"),
+                                    text = downloadButtonLabel(
+                                        downloadButtonState,
+                                        com.example.ui.tr("Unduh Asli", "Download Original")
+                                    ),
                                     icon = Icons.Default.CloudDownload,
                                     onClick = { onDownloadToDevice(item) },
+                                    enabled = downloadButtonState.enabled,
+                                    isLoading = downloadButtonState.isLoading,
                                     modifier = Modifier.weight(1.18f),
                                     isPrimary = true,
                                     testTag = "btn_preview_download",
@@ -6557,6 +6579,8 @@ fun BackupItemDetailDialog(
     parts: List<BackupPartEntity>,
     isCloudOnly: Boolean = false,
     onRestore: (BackupItemEntity) -> Unit,
+    downloadButtonState: DownloadButtonState = DownloadButtonState.Idle,
+    onRestoreAgain: (BackupItemEntity) -> Unit = onRestore,
     onBackupNow: (BackupItemEntity) -> Unit = {},
     onDeleteItem: (BackupItemEntity) -> Unit = {},
     onDismiss: () -> Unit
@@ -6662,10 +6686,23 @@ fun BackupItemDetailDialog(
                     parts.isNotEmpty() &&
                     (item.totalParts <= 0 || parts.size == item.totalParts)
                 ) {
+                    // Sudah di perangkat: rincian menawarkan Unduh Lagi eksplisit
+                    // (salinan Downloads bisa saja sudah dihapus manual).
+                    val alreadyOnDevice = downloadButtonState == DownloadButtonState.AlreadyOnDevice ||
+                        downloadButtonState == DownloadButtonState.Saved
                     LiquidGlassButton(
-                        text = tr("Unduh & Verifikasi", "Download & Verify"),
+                        text = if (alreadyOnDevice) {
+                            tr("Unduh Lagi", "Download Again")
+                        } else {
+                            downloadButtonLabel(
+                                downloadButtonState,
+                                tr("Unduh & Verifikasi", "Download & Verify")
+                            )
+                        },
                         icon = Icons.Default.CloudDownload,
-                        onClick = { onRestore(item) },
+                        onClick = { if (alreadyOnDevice) onRestoreAgain(item) else onRestore(item) },
+                        enabled = downloadButtonState == DownloadButtonState.AlreadyOnDevice || downloadButtonState.enabled,
+                        isLoading = downloadButtonState.isLoading,
                         modifier = Modifier.weight(1f),
                         isPrimary = true,
                         testTag = "btn_modal_restore"
