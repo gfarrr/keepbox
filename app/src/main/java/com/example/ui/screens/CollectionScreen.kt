@@ -159,6 +159,7 @@ import com.example.ui.RestoreActiveProgress
 import com.example.ui.RestorePhase
 import com.example.ui.RestoreSessionState
 import com.example.ui.deriveDownloadButtonState
+import com.example.ui.isCloudOnlyBadge
 import com.example.ui.restoreDedupeKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -401,9 +402,11 @@ private fun isItemCloudOnly(
     missingLocalItemIds: Set<String>
 ): Boolean {
     if (item.collectionBadgeState != CollectionBackupBadgeState.SUDAH_BACKUP) return false
-    return item.id in missingLocalItemIds ||
-        item.sourceUri.startsWith("deleted_local://") ||
-        item.sourceUri.isBlank()
+    return isCloudOnlyBadge(
+        isMissingLocal = item.id in missingLocalItemIds,
+        sourceUri = item.sourceUri,
+        restoredPath = item.restoredPath
+    )
 }
 
 internal enum class CollectionStatusFilter {
@@ -529,9 +532,11 @@ internal fun buildCollectionSnapshot(
     for (item in items) {
         val badgeState = item.collectionBadgeState
         val cloudOnly = if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) {
-            item.id in missingLocalItemIds ||
-                item.sourceUri.startsWith("deleted_local://") ||
-                item.sourceUri.isBlank()
+            isCloudOnlyBadge(
+                isMissingLocal = item.id in missingLocalItemIds,
+                sourceUri = item.sourceUri,
+                restoredPath = item.restoredPath
+            )
         } else {
             false
         }
@@ -2897,8 +2902,10 @@ private fun CollectionItemDropdownMenu(
                 activeProgress = activeProgress,
                 itemId = item.id,
                 statusRestored = item.status == JobStatus.RESTORED.name,
+                restoredPathExists = !item.restoredPath.isNullOrBlank(),
                 isCloudOnly = isCloudOnly,
-                hasLocalOriginal = false,
+                hasLocalOriginal = item.sourceUri.isNotBlank() &&
+                    !item.sourceUri.startsWith("deleted_local://"),
                 nowMs = System.currentTimeMillis(),
                 savedExpiryMs = 2_500L
             )
@@ -3102,7 +3109,11 @@ private fun CollectionFolderList(
                                     isPhoto = item.category == "PHOTO",
                                     isVideo = item.category == "VIDEO",
                                     isMusic = item.category == "MUSIC",
-                                    isCloudOnly = item.id in missingLocalItemIds,
+                                    isCloudOnly = isCloudOnlyBadge(
+                                        isMissingLocal = item.id in missingLocalItemIds,
+                                        sourceUri = item.sourceUri,
+                                        restoredPath = item.restoredPath
+                                    ),
                                     isCompactCard = true, orchestrator = orchestrator,
                                     lowEndMode = lowEndMode,
                                     isPreviewBandwidthBusy = isPreviewBandwidthBusy
@@ -3197,7 +3208,11 @@ private fun CollectionFolderList(
                             isPhoto = coverItem.category == "PHOTO",
                             isVideo = coverItem.category == "VIDEO",
                             isMusic = coverItem.category == "MUSIC",
-                            isCloudOnly = coverItem.id in missingLocalItemIds,
+                            isCloudOnly = isCloudOnlyBadge(
+                                isMissingLocal = coverItem.id in missingLocalItemIds,
+                                sourceUri = coverItem.sourceUri,
+                                restoredPath = coverItem.restoredPath
+                            ),
                             isCompactCard = false, orchestrator = orchestrator,
                             lowEndMode = lowEndMode,
                             isPreviewBandwidthBusy = isPreviewBandwidthBusy
