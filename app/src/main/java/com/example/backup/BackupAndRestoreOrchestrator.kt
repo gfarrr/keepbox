@@ -5580,6 +5580,21 @@ class BackupAndRestoreOrchestrator(
                     lastError = null
                 )
             )
+            // Alias duplikat ikut mencatat salinan yang sama: badge/tombol
+            // baris alias tidak boleh tetap Hanya Cloud / Idle.
+            runCatching {
+                collectDeleteCandidateItems(listOf(latestRow))
+                    .filter { it.id != effectiveItemId }
+                    .forEach { alias ->
+                        dao.upsertItem(
+                            alias.copy(
+                                status = JobStatus.RESTORED.name,
+                                restoredPath = outcome.path,
+                                lastError = null
+                            )
+                        )
+                    }
+            }
             restoreSucceeded = true
             displayName = restoreDisplayName(latestRow)
             recordStatusTransition(effectiveItemId, TransferCanonicalStatus.COMPLETED.name)
@@ -8302,8 +8317,9 @@ class BackupAndRestoreOrchestrator(
         targets: List<BackupItemEntity>,
         mode: DeleteCollectionMode
     ): List<Uri> = withContext(Dispatchers.IO) {
-        collectDeleteCandidateItems(targets)
-            .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() } }
+        val candidates = collectDeleteCandidateItems(targets)
+        (candidates.mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() } } +
+            candidates.flatMap { restoredCopyUriStrings(it) })
             .distinct()
             .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
             .filter { it.scheme == "content" || it.scheme == "file" }
@@ -8434,6 +8450,89 @@ class BackupAndRestoreOrchestrator(
     }
 
     /**
+     * URI salinan hasil unduhan (restoredPath) yang masih ada di perangkat:
+     * path absolut folder app, atau baris MediaStore Downloads
+     * Download/TelegramAutoBackup dengan nama aktual + ukuran cocok.
+     * Salinan ini target hapus yang sah walau sourceUri asli sudah
+     * deleted_local:// — tanpa ini "hapus file lokal" meninggalkan salinan
+     * Downloads dan Unduh Asli berikutnya menemukannya lagi.
+     */
+    private fun resolveRestoredCopyUris(
+        item: BackupItemEntity,
+        forDeleteConsent: Boolean = false
+    ): List<Uri> {
+        val restoredPath = item.restoredPath?.trim().orEmpty()
+        if (restoredPath.isBlank()) return emptyList()
+        if (restoredPath.startsWith("/")) {
+            val file = File(restoredPath)
+            return if (file.isFile) listOf(Uri.fromFile(file)) else emptyList()
+        }
+        if (item.sizeBytes <= 0L) return emptyList()
+        val restoredName = restoredPath.trimEnd('/').substringAfterLast('/').trim()
+        val names = listOf(restoredName, item.displayName.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (names.isEmpty()) return emptyList()
+        val collections = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOf(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+        } else {
+            allMediaCollectionUris()
+        }
+        val found = LinkedHashSet<Uri>()
+        for (collection in collections) {
+            for (name in names) {
+                val selection: String
+                val args: Array<String>
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                        "${MediaStore.MediaColumns.SIZE} = ? AND " +
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)"
+                    args = arrayOf(
+                        name,
+                        item.sizeBytes.toString(),
+                        "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup/",
+                        "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup"
+                    )
+                } else {
+                    selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                        "${MediaStore.MediaColumns.SIZE} = ?"
+                    args = arrayOf(name, item.sizeBytes.toString())
+                }
+                val ids = runCatching {
+                    context.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        selection, args, null
+                    )?.use { cursor ->
+                        val list = ArrayList<Long>()
+                        while (cursor.moveToNext()) list.add(cursor.getLong(0))
+                        list
+                    } ?: emptyList()
+                }.getOrDefault(emptyList())
+                for (id in ids) {
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    // createDeleteRequest menolak URI tabel Downloads:
+                    // normalisasi ke koleksi kategori, id sama. Dokumen
+                    // non-media tidak punya koleksi kategori: untuk
+                    // persetujuan sistem URI-nya dilewati (salinan buatan
+                    // app sendiri dihapus langsung), agar satu dokumen
+                    // tidak menggagalkan seluruh dialog hapus.
+                    val normalized = normalizeMediaStoreUri(uri, item)
+                    if (normalized != null) {
+                        found.add(normalized)
+                    } else if (!forDeleteConsent) {
+                        found.add(uri)
+                    }
+                }
+            }
+        }
+        return found.filter { isLocalSourcePresent(it.toString()) }
+    }
+
+    private fun restoredCopyUriStrings(item: BackupItemEntity): List<String> =
+        resolveRestoredCopyUris(item).map { it.toString() }
+
+    /**
      * Siapkan daftar URI MediaStore untuk dialog persetujuan hapus sistem.
      * Sumber SAF/file:// diresolusi ke padanan MediaStore-nya; URI
      * file/downloads dinormalisasi. Semua kegagalan dicatat ke log
@@ -8451,6 +8550,15 @@ class BackupAndRestoreOrchestrator(
         var unresolved = 0
         val schemeAuthority = LinkedHashMap<String, Int>()
         for (item in candidates) {
+            // Salinan Downloads (restoredPath) ikut target persetujuan walau
+            // file asli sudah deleted_local://.
+            val restoredUris = resolveRestoredCopyUris(item, forDeleteConsent = true)
+                .filter { it.scheme == "content" }
+            if (restoredUris.isNotEmpty()) {
+                collected++
+                restoredUris.forEach { mediaUris.add(it) }
+                item.restoredPath?.let { sourceToMedia[it] = restoredUris.first().toString() }
+            }
             val source = item.sourceUri
             if (source.isBlank() || source.startsWith("deleted_local://")) continue
             val uri = runCatching { Uri.parse(source) }.getOrNull() ?: continue
@@ -8572,9 +8680,11 @@ class BackupAndRestoreOrchestrator(
                     //    jangan tandai Hanya Cloud.
                     val snapshotById = dao.getAllItemsSnapshot().associateBy { it.id }
                     val aliasItems = collectDeleteCandidateItems(listOf(effectiveItem), snapshotById.values.toList())
-                    val aliasUris = aliasItems
-                        .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") } }
-                        .distinct()
+                    val aliasUris = (
+                        aliasItems.mapNotNull {
+                            it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") }
+                        } + aliasItems.flatMap { restoredCopyUriStrings(it) }
+                        ).distinct()
                     val wasPresent = aliasUris.any { isLocalSourcePresent(it) }
                     val remainingLocal = attemptLocalDeleteAndFindRemaining(aliasUris)
                     if (remainingLocal.isNotEmpty()) {
@@ -8604,6 +8714,13 @@ class BackupAndRestoreOrchestrator(
                             row.copy(
                                 sourceUri = "deleted_local://${row.id}",
                                 restoredPath = null,
+                                // RESTORED -> COMPLETED: bendera status tidak
+                                // boleh mengunci tombol "Di Perangkat".
+                                status = if (row.status == JobStatus.RESTORED.name) {
+                                    JobStatus.COMPLETED.name
+                                } else {
+                                    row.status
+                                },
                                 createdAt = row.createdAt,
                                 updatedAt = row.updatedAt
                             )
@@ -8669,7 +8786,9 @@ class BackupAndRestoreOrchestrator(
                         if (matched.sourceUri.isNotBlank()) {
                             urisToHide.add(matched.sourceUri)
                         }
+                        urisToHide.addAll(restoredCopyUriStrings(matched))
                     }
+                    urisToHide.addAll(restoredCopyUriStrings(effectiveItem))
                     // 3b. Hapus file perangkat DULU (MediaStore via persetujuan sistem
                     //     sudah hilang di tahap ini; SAF/file dicoba langsung).
                     //     Bila masih ada yang tersisa, batalkan seluruhnya agar tidak
@@ -8851,7 +8970,8 @@ class BackupAndRestoreOrchestrator(
                     val handledAliasIds = HashSet<String>()
 
                     for (item in effectiveTargets) {
-                        val hasLocal = !item.sourceUri.startsWith("deleted_local://") && item.sourceUri.isNotBlank()
+                        val hasLocal = (!item.sourceUri.startsWith("deleted_local://") &&
+                            item.sourceUri.isNotBlank()) || !item.restoredPath.isNullOrBlank()
                         if (item.collectionBadgeState != CollectionBackupBadgeState.SUDAH_BACKUP || !hasLocal) {
                             skippedCount++
                             continue
@@ -8861,9 +8981,11 @@ class BackupAndRestoreOrchestrator(
 
                         // Alias duplikat ikut dihapus, sama seperti hapus permanen.
                         val aliasItems = collectDeleteCandidateItems(listOf(item), allDbById.values.toList())
-                        val aliasUris = aliasItems
-                            .mapNotNull { it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") } }
-                            .distinct()
+                        val aliasUris = (
+                            aliasItems.mapNotNull {
+                                it.sourceUri.takeIf { u -> u.isNotBlank() && !u.startsWith("deleted_local://") }
+                            } + aliasItems.flatMap { restoredCopyUriStrings(it) }
+                            ).distinct()
                         val wasPresent = aliasUris.any { isLocalSourcePresent(it) }
                         val remaining = attemptLocalDeleteAndFindRemaining(aliasUris)
                         if (remaining.isNotEmpty()) {
@@ -8887,6 +9009,11 @@ class BackupAndRestoreOrchestrator(
                                         dbRow.copy(
                                             sourceUri = "deleted_local://${dbRow.id}",
                                             restoredPath = null,
+                                            status = if (dbRow.status == JobStatus.RESTORED.name) {
+                                                JobStatus.COMPLETED.name
+                                            } else {
+                                                dbRow.status
+                                            },
                                             createdAt = dbRow.createdAt,
                                             updatedAt = dbRow.updatedAt
                                         )
@@ -8957,6 +9084,7 @@ class BackupAndRestoreOrchestrator(
                         if (item.sourceUri.isNotBlank()) {
                             urisToHide.add(item.sourceUri)
                         }
+                        urisToHide.addAll(restoredCopyUriStrings(item))
                         if (item.sha256.isNotBlank() && item.sizeBytes > 0L) {
                             shaSizeKeys.add("${item.sha256.lowercase()}_${item.sizeBytes}")
                         }
@@ -8979,6 +9107,7 @@ class BackupAndRestoreOrchestrator(
                             if (candidate.sourceUri.isNotBlank()) {
                                 urisToHide.add(candidate.sourceUri)
                             }
+                            urisToHide.addAll(restoredCopyUriStrings(candidate))
                         }
                     }
 
@@ -8987,7 +9116,10 @@ class BackupAndRestoreOrchestrator(
                     // sisanya diproses dan dilaporkan dengan jumlah jujur.
                     val localPresentBefore = urisToHide.count { isLocalSourcePresent(it) || it in consentedLocalUris }
                     val remainingLocal = attemptLocalDeleteAndFindRemaining(urisToHide)
-                    val keptTargets = effectiveTargets.filter { it.sourceUri !in remainingLocal }
+                    val keptTargets = effectiveTargets.filter { target ->
+                        target.sourceUri !in remainingLocal &&
+                            restoredCopyUriStrings(target).none { it in remainingLocal }
+                    }
                     val skippedLocalCount = effectiveTargets.size - keptTargets.size
                     if (keptTargets.isEmpty()) {
                         return@withContext Result.success(
@@ -9009,7 +9141,10 @@ class BackupAndRestoreOrchestrator(
                         )
                     }
                     urisToHide.removeAll(remainingLocal)
-                    matchingDbItems.entries.removeAll { it.value.sourceUri in remainingLocal }
+                    matchingDbItems.entries.removeAll { entry ->
+                        entry.value.sourceUri in remainingLocal ||
+                            restoredCopyUriStrings(entry.value).any { it in remainingLocal }
+                    }
                     val localFilesRemoved = (localPresentBefore - remainingLocal.size).coerceAtLeast(0)
                     if (urisToHide.isNotEmpty()) {
                         preferences.markUrisDeletedFromCollection(urisToHide)
