@@ -1,5 +1,9 @@
 ## Catatan Rilis
 
+### v2.1.2-beta.2 (Build 293)
+- **Status lokal/cloud dan tombol Unduh Asli kini sinkron:** file yang baru disimpan ke Download/TelegramAutoBackup langsung terbaca Lokal + Cloud di Koleksi, penampil foto/video/musik, dan rincian, tanpa menunggu pemindaian galeri berikutnya. Salinan hasil unduhan dihitung sebagai bukti file ada di perangkat, termasuk untuk file yang aslinya sudah dihapus dari galeri.
+- **Hapus file lokal mengembalikan tombol Unduh Asli:** setelah file lokal (termasuk salinan hasil unduhan di Download/TelegramAutoBackup) dihapus lewat Keepbox, status kembali Hanya di Cloud dan tombol kembali bisa ditekan untuk mengunduh lagi, tidak lagi terkunci pada tulisan Di Perangkat. Mengunduh lagi sesudahnya tersimpan normal tanpa salinan (1) yang tidak perlu.
+
 ### v2.1.2-beta.1 (Build 292)
 - **Tombol Unduh Asli kini memberi respons:** di penampil foto/video/musik, menu Koleksi, dan dialog rincian, tombol langsung berubah mengikuti prosesnya — Menyiapkan, Mengunduh beserta persen, Menyusun, Verifikasi, Menyimpan, lalu Tersimpan — dan tidak bisa ditekan berulang selama unduhan berjalan. Pesan proses tidak lagi tertutup di belakang penampil.
 - **Tidak ada lagi unduhan dobel:** menekan tombol berkali-kali tetap satu unduhan, termasuk lewat entri duplikat file yang sama. File yang terbukti sudah ada di Download/TelegramAutoBackup (nama, ukuran, dan SHA-256 cocok) tidak diunduh ulang dan tidak melahirkan salinan (1), (2); menu Koleksi dan rincian menyediakan Unduh Lagi eksplisit bila salinan tambahan memang diinginkan.
