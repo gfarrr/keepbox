@@ -150,7 +150,18 @@ import com.example.data.db.collectionItemKey
 import com.example.data.db.CollectionBackupBadgeState
 import com.example.data.db.collectionBadgeState
 import com.example.data.db.effectiveGalleryTimestamp
+import com.example.backup.ActiveTransferProgress
+import com.example.data.db.JobStatus
+import com.example.data.db.TransferOperationType
 import com.example.ui.CollectionTab
+import com.example.ui.DownloadButtonState
+import com.example.ui.RestoreActiveProgress
+import com.example.ui.RestorePhase
+import com.example.ui.RestoreSessionState
+import com.example.ui.deriveDownloadButtonState
+import com.example.ui.restoreDedupeKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.example.ui.SortOption
 import com.example.ui.tr
 import com.example.ui.components.LiquidGlassButton
@@ -626,6 +637,13 @@ fun CollectionScreen(
     onSortOptionChange: (SortOption) -> Unit,
     onItemClick: (BackupItemEntity) -> Unit,
     onRestoreClick: (BackupItemEntity) -> Unit,
+    onRestoreAgainClick: (BackupItemEntity) -> Unit = onRestoreClick,
+    // Flow diteruskan apa adanya (referensi stabil) dan hanya di-collect di
+    // dalam dropdown yang terbuka, agar grid tidak recompose tiap persen.
+    restoreUiStatesFlow: StateFlow<Map<String, RestoreSessionState>> =
+        MutableStateFlow(emptyMap()),
+    activeTransfersFlow: StateFlow<Map<String, ActiveTransferProgress>> =
+        MutableStateFlow(emptyMap()),
     onBackupNowClick: (BackupItemEntity) -> Unit = {},
     onOpenExternalClick: (BackupItemEntity) -> Unit = {},
     onViewDetailClick: (BackupItemEntity) -> Unit = {},
@@ -1426,6 +1444,9 @@ fun CollectionScreen(
                                                             onEnterMultiSelect = onEnterMultiSelect,
                                                             onClick = onItemClick,
                                                             onRestoreClick = onRestoreClick,
+                                                            onRestoreAgainClick = onRestoreAgainClick,
+                                                            restoreUiStatesFlow = restoreUiStatesFlow,
+                                                            activeTransfersFlow = activeTransfersFlow,
                                                             onBackupNowClick = onBackupNowClick,
                                                             onOpenExternalClick = onOpenExternalClick,
                                                             onViewDetailClick = onViewDetailClick,
@@ -1459,6 +1480,9 @@ fun CollectionScreen(
                                         onEnterMultiSelect = onEnterMultiSelect,
                                         onClick = onItemClick,
                                         onRestoreClick = onRestoreClick,
+                                        onRestoreAgainClick = onRestoreAgainClick,
+                                        restoreUiStatesFlow = restoreUiStatesFlow,
+                                        activeTransfersFlow = activeTransfersFlow,
                                         onBackupNowClick = onBackupNowClick,
                                         onOpenExternalClick = onOpenExternalClick,
                                         onViewDetailClick = onViewDetailClick,
@@ -2204,6 +2228,11 @@ private fun GalleryGridTile(
     onEnterMultiSelect: (BackupItemEntity) -> Unit = {},
     onClick: (BackupItemEntity) -> Unit,
     onRestoreClick: (BackupItemEntity) -> Unit,
+    onRestoreAgainClick: (BackupItemEntity) -> Unit = onRestoreClick,
+    restoreUiStatesFlow: StateFlow<Map<String, RestoreSessionState>> =
+        MutableStateFlow(emptyMap()),
+    activeTransfersFlow: StateFlow<Map<String, ActiveTransferProgress>> =
+        MutableStateFlow(emptyMap()),
     onBackupNowClick: (BackupItemEntity) -> Unit,
     onOpenExternalClick: (BackupItemEntity) -> Unit,
     onViewDetailClick: (BackupItemEntity) -> Unit,
@@ -2332,6 +2361,10 @@ private fun GalleryGridTile(
                         onOpenPrimary = { onClick(item) },
                         onEnterMultiSelectClick = { onEnterMultiSelect(item) },
                         onRestoreClick = { onRestoreClick(item) },
+                        onRestoreAgainClick = { onRestoreAgainClick(item) },
+                        isCloudOnly = isCloudOnly,
+                        restoreUiStatesFlow = restoreUiStatesFlow,
+                        activeTransfersFlow = activeTransfersFlow,
                         onBackupNowClick = { onBackupNowClick(item) },
                         onOpenExternalClick = { onOpenExternalClick(item) },
                         onViewDetailClick = { onViewDetailClick(item) },
@@ -2427,6 +2460,11 @@ private fun CollectionItemCard(
     onEnterMultiSelect: (BackupItemEntity) -> Unit = {},
     onClick: (BackupItemEntity) -> Unit,
     onRestoreClick: (BackupItemEntity) -> Unit,
+    onRestoreAgainClick: (BackupItemEntity) -> Unit = onRestoreClick,
+    restoreUiStatesFlow: StateFlow<Map<String, RestoreSessionState>> =
+        MutableStateFlow(emptyMap()),
+    activeTransfersFlow: StateFlow<Map<String, ActiveTransferProgress>> =
+        MutableStateFlow(emptyMap()),
     onBackupNowClick: (BackupItemEntity) -> Unit,
     onOpenExternalClick: (BackupItemEntity) -> Unit,
     onViewDetailClick: (BackupItemEntity) -> Unit,
@@ -2639,6 +2677,10 @@ private fun CollectionItemCard(
                                 onOpenPrimary = { onClick(item) },
                                 onEnterMultiSelectClick = { onEnterMultiSelect(item) },
                                 onRestoreClick = { onRestoreClick(item) },
+                                onRestoreAgainClick = { onRestoreAgainClick(item) },
+                                isCloudOnly = isCloudOnly,
+                                restoreUiStatesFlow = restoreUiStatesFlow,
+                                activeTransfersFlow = activeTransfersFlow,
                                 onBackupNowClick = { onBackupNowClick(item) },
                                 onOpenExternalClick = { onOpenExternalClick(item) },
                                 onViewDetailClick = { onViewDetailClick(item) },
@@ -2670,6 +2712,12 @@ private fun CollectionItemDropdownMenu(
     onOpenPrimary: () -> Unit,
     onEnterMultiSelectClick: () -> Unit = {},
     onRestoreClick: () -> Unit,
+    onRestoreAgainClick: () -> Unit = onRestoreClick,
+    isCloudOnly: Boolean = false,
+    restoreUiStatesFlow: StateFlow<Map<String, RestoreSessionState>> =
+        MutableStateFlow(emptyMap()),
+    activeTransfersFlow: StateFlow<Map<String, ActiveTransferProgress>> =
+        MutableStateFlow(emptyMap()),
     onBackupNowClick: () -> Unit,
     onOpenExternalClick: () -> Unit,
     onViewDetailClick: () -> Unit,
@@ -2682,6 +2730,9 @@ private fun CollectionItemDropdownMenu(
     onHideItemClick: () -> Unit = {}
 ) {
     val glass = LocalLiquidGlassColors.current
+    // Collect tanpa syarat di puncak: hook tidak boleh di dalam cabang.
+    val restoreUiStates by restoreUiStatesFlow.collectAsStateWithLifecycle()
+    val activeTransfers by activeTransfersFlow.collectAsStateWithLifecycle()
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
@@ -2821,8 +2872,51 @@ private fun CollectionItemDropdownMenu(
         }
 
         if (badgeState == CollectionBackupBadgeState.SUDAH_BACKUP) {
+            val sessionState = restoreUiStates[
+                restoreDedupeKey(item.sha256, item.sizeBytes, item.displayName, item.id)
+            ]
+            val activeProgress = activeTransfers.values.firstOrNull {
+                it.operationType == TransferOperationType.RESTORE &&
+                    (it.itemId == item.id || it.requestedItemId == item.id)
+            }?.let { progress ->
+                RestoreActiveProgress(
+                    phase = when (progress.restorePhase) {
+                        "QUEUED" -> RestorePhase.QUEUED
+                        "ASSEMBLING" -> RestorePhase.ASSEMBLING
+                        "VERIFYING" -> RestorePhase.VERIFYING
+                        "SAVING" -> RestorePhase.SAVING
+                        else -> RestorePhase.DOWNLOADING
+                    },
+                    pct = progress.accurateProgressPercent,
+                    requestedItemId = progress.requestedItemId,
+                    itemId = progress.itemId
+                )
+            }
+            val downloadState = deriveDownloadButtonState(
+                sessionState = sessionState,
+                activeProgress = activeProgress,
+                itemId = item.id,
+                statusRestored = item.status == JobStatus.RESTORED.name,
+                isCloudOnly = isCloudOnly,
+                hasLocalOriginal = false,
+                nowMs = System.currentTimeMillis(),
+                savedExpiryMs = 2_500L
+            )
+            val alreadyOnDevice = downloadState == DownloadButtonState.AlreadyOnDevice ||
+                downloadState == DownloadButtonState.Saved
             DropdownMenuItem(
-                text = { Text(tr("Unduh / Simpan File Asli ke Perangkat", "Download / Save Original File to Device")) },
+                text = {
+                    Text(
+                        if (alreadyOnDevice) {
+                            tr("Unduh Lagi File Asli", "Download Original Again")
+                        } else {
+                            downloadButtonLabel(
+                                downloadState,
+                                tr("Unduh / Simpan File Asli ke Perangkat", "Download / Save Original File to Device")
+                            )
+                        }
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.CloudDownload,
@@ -2830,9 +2924,10 @@ private fun CollectionItemDropdownMenu(
                         tint = BadgeGreenColor
                     )
                 },
+                enabled = downloadState == DownloadButtonState.AlreadyOnDevice || downloadState.enabled,
                 onClick = {
                     onDismiss()
-                    onRestoreClick()
+                    if (alreadyOnDevice) onRestoreAgainClick() else onRestoreClick()
                 },
                 modifier = Modifier.testTag("btn_restore_${item.id}")
             )
