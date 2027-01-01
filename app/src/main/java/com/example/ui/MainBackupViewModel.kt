@@ -20,6 +20,8 @@ import com.example.backup.DeleteCollectionMode
 import com.example.backup.EnqueueOutcome
 import com.example.backup.MediaPermissionState
 import com.example.backup.OldFilesScanPreview
+import com.example.backup.RestoreOutcome
+import com.example.data.db.TransferOperationType
 import com.example.data.db.ActivityLogEntity
 import com.example.data.db.BackupItemEntity
 import java.io.File
@@ -359,6 +361,11 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000L), emptyMap())
+
+    // State sesi Unduh Asli per kunci kanonik: Queued diset sinkron sebelum
+    // launch agar tombol langsung berubah dan tap berulang tertolak.
+    private val _restoreUiStates = MutableStateFlow<Map<String, RestoreSessionState>>(emptyMap())
+    val restoreUiStates: StateFlow<Map<String, RestoreSessionState>> = _restoreUiStates.asStateFlow()
 
     val activityTransferItems: StateFlow<List<BackupItemEntity>> = combine(
         allItems,
@@ -2482,6 +2489,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     .filter { com.example.data.db.collectionItemKey(it) == key }
                     .map { it.id } + item.id
                 matchingIds.distinct().forEach { id ->
+                    // Jangan hapus cache yang sedang dipakai Unduh Asli aktif.
+                    if (locator.orchestrator.isCacheInUse(id)) return@forEach
                     runCatching {
                         File(appContext.cacheDir, "collection_preview/$id")
                             .deleteRecursively()
@@ -3798,25 +3807,85 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun restoreItem(item: BackupItemEntity) {
+    /**
+     * Unduh Asli dengan guard tap sinkron: state Queued terpasang sebelum
+     * coroutine apa pun jalan, tap berulang untuk file yang sama (termasuk
+     * alias) diabaikan tanpa pesan dobel. [forceNewCopy] hanya dari aksi
+     * eksplisit "Unduh Lagi" di menu/rincian.
+     */
+    fun restoreItem(item: BackupItemEntity, forceNewCopy: Boolean = false) {
+        val key = restoreDedupeKey(item.sha256, item.sizeBytes, item.displayName, item.id)
+        synchronized(_restoreUiStates) {
+            val current = _restoreUiStates.value[key]
+            if (current is RestoreSessionState.Queued) {
+                if (forceNewCopy) {
+                    postMessage(tr(
+                        "Unduhan file ini sedang berjalan; salinan baru bisa dibuat setelah selesai.",
+                        "This file is already downloading; a new copy can be made after it finishes."
+                    ))
+                }
+                return
+            }
+            val activeRestore = activeTransfersMap.value.values.any {
+                it.operationType == TransferOperationType.RESTORE &&
+                    (it.itemId == item.id || it.requestedItemId == item.id)
+            }
+            if (activeRestore) return
+            _restoreUiStates.value = _restoreUiStates.value + (key to RestoreSessionState.Queued)
+        }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            postMessage(tr("Mengunduh & memverifikasi file asli '${item.displayName}'...", "Downloading & verifying the original file '${item.displayName}'..."))
             // Job milik scope orchestrator: keluar aplikasi tidak membatalkan
             // unduhan; ViewModel hanya mengamati hasilnya selama masih hidup.
-            val res = locator.orchestrator.startRestoreDownload(item).await()
-            res.onSuccess { path ->
-                postMessage(tr("Unduhan selesai & SHA-256 cocok! Disimpan di: $path", "Download complete & SHA-256 matches! Saved to: $path"))
+            val res = runCatching {
+                locator.orchestrator.startRestoreDownload(item, forceNewCopy).await()
+            }.getOrElse { err -> Result.failure(err) }
+            res.onSuccess { outcome ->
+                synchronized(_restoreUiStates) {
+                    _restoreUiStates.value = _restoreUiStates.value +
+                        (key to RestoreSessionState.Saved(outcome.path, System.currentTimeMillis()))
+                }
+                postMessage(
+                    when (outcome) {
+                        is RestoreOutcome.AlreadyDownloaded -> tr(
+                            "File sudah ada di perangkat: ${outcome.path}",
+                            "File is already on this device: ${outcome.path}"
+                        )
+                        is RestoreOutcome.FromCache -> tr(
+                            "Disimpan dari cache pratinjau (tanpa unduh ulang), SHA-256 cocok: ${outcome.path}",
+                            "Saved from preview cache (no re-download), SHA-256 matches: ${outcome.path}"
+                        )
+                        is RestoreOutcome.FromTelegram -> tr(
+                            "Unduhan selesai & SHA-256 cocok! Disimpan di: ${outcome.path}",
+                            "Download complete & SHA-256 matches! Saved to: ${outcome.path}"
+                        )
+                    }
+                )
                 if (_selectedDetailItem.value?.id == item.id) {
                     val (resolved, parts) = locator.orchestrator.getEffectiveItemAndPartsForDetail(item)
                     _selectedDetailItem.value = resolved
                     _selectedDetailParts.value = parts
                 }
             }.onFailure { err ->
-                postMessage(tr("Gagal mengunduh file: ${err.message}", "Failed to download the file: ${err.message}"))
+                if (err is kotlinx.coroutines.CancellationException) {
+                    synchronized(_restoreUiStates) {
+                        _restoreUiStates.value = _restoreUiStates.value - key
+                    }
+                } else {
+                    synchronized(_restoreUiStates) {
+                        _restoreUiStates.value = _restoreUiStates.value +
+                            (key to RestoreSessionState.Failed(
+                                err.message.orEmpty(), System.currentTimeMillis()
+                            ))
+                    }
+                    postMessage(tr("Gagal mengunduh file: ${err.message}", "Failed to download the file: ${err.message}"))
+                }
             }
             refreshSystemAndBotState()
         }
     }
+
+    /** Aksi eksplisit "Unduh Lagi" (menu Koleksi/rincian): boleh salinan baru. */
+    fun restoreItemAgain(item: BackupItemEntity) = restoreItem(item, forceNewCopy = true)
 
     // Old files scanning with user consent
     fun scanOldFilesForPreview() {
