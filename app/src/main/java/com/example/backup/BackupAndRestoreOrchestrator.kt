@@ -33,6 +33,7 @@ import com.example.data.db.TransferCanonicalStatus
 import com.example.data.db.TransferOperationType
 import com.example.data.db.canonicalTransferStatus
 import com.example.data.db.collectionBadgeState
+import com.example.data.db.collectionItemKey
 import com.example.data.db.transferOperationType
 import com.example.data.prefs.AppPreferencesRepository
 import com.example.data.prefs.UploadSpeedMode
@@ -59,6 +60,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -99,7 +101,11 @@ data class ActiveTransferProgress(
     val measuredSpeedBytesPerSec: Long? = null,
     val startedAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
-    val safeErrorMessage: String? = null
+    val safeErrorMessage: String? = null,
+    /** ID item yang diketuk user; bisa beda dari [itemId] efektif (alias). */
+    val requestedItemId: String = itemId,
+    /** Fase restore untuk tombol: QUEUED/DOWNLOADING/ASSEMBLING/VERIFYING/SAVING. */
+    val restorePhase: String = ""
 ) {
     /**
      * Persentase progres akurat dari byte nyata. Mengembalikan null apabila total ukuran
@@ -329,6 +335,34 @@ data class PacingEvent(
  * penjedaan langsung saat Auto Backup dimatikan, pratinjau langsung, penyimpanan sampul (cover) permanen,
  * pengunduhan pratinjau otomatis sebelum diketuk, serta penghapusan file.
  */
+/** Hasil terstruktur Unduh Asli agar pesan UI/notifikasi/log jujur soal jalurnya. */
+sealed class RestoreOutcome {
+    abstract val path: String
+    /** File terbukti sudah ada di Download/TelegramAutoBackup (nama+ukuran+SHA cocok); tidak ada unduhan. */
+    data class AlreadyDownloaded(override val path: String) : RestoreOutcome()
+    /** Disimpan dari cache pratinjau lengkap terverifikasi SHA, tanpa unduh Telegram. */
+    data class FromCache(override val path: String) : RestoreOutcome()
+    /** Diunduh dari Telegram; [seededBytes] bagian yang dipakai ulang dari cache/staging. */
+    data class FromTelegram(
+        override val path: String,
+        val seededBytes: Long,
+        val downloadedBytes: Long
+    ) : RestoreOutcome()
+}
+
+/**
+ * Kunci dedupe kanonik Unduh Asli: alias file yang sama (SHA+ukuran sama,
+ * atau nama+ukuran sama) berbagi satu unduhan. Harus sama dengan kunci di
+ * RestoreDownloadUiState (sisi UI).
+ */
+fun canonicalRestoreKey(item: BackupItemEntity): String {
+    val sha = item.sha256.trim().lowercase()
+    if (sha.isNotBlank()) return "hash:$sha:${item.sizeBytes}"
+    val name = item.displayName.trim().lowercase()
+    if (name.isNotBlank()) return "name:$name:${item.sizeBytes}"
+    return "id:${item.id}"
+}
+
 class BackupAndRestoreOrchestrator(
     private val context: Context,
     private val dao: BackupDao,
@@ -347,7 +381,16 @@ class BackupAndRestoreOrchestrator(
     private val enqueueMutex = Mutex()
     private val activeItemJobs = ConcurrentHashMap<String, Job>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
-    private val restoreDownloadDeferreds = ConcurrentHashMap<String, Deferred<Result<String>>>()
+    private val restoreDownloadDeferreds = ConcurrentHashMap<String, Deferred<Result<RestoreOutcome>>>()
+    // Klaim join per item efektif: alias yang datang belakangan menunggu hasil yang sama.
+    private val restoreEffectiveClaims = ConcurrentHashMap<String, CompletableDeferred<Result<RestoreOutcome>>>()
+    // Item yang dihapus saat restore berjalan: restore tidak boleh menghidupkan barisnya lagi.
+    private val restoreDeletedItemIds = ConcurrentHashMap.newKeySet<String>()
+    private val restoreDeletedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val restoreTimeoutItemIds = ConcurrentHashMap.newKeySet<String>()
+    // Lease cache pratinjau/staging yang sedang dibaca restore (anti clear/hide di tengah jalan).
+    private val cacheInUseIds = ConcurrentHashMap<String, AtomicInteger>()
+    internal val partCoordinator = PartDownloadCoordinator()
     private val activeDownloadItemIds = ConcurrentHashMap.newKeySet<String>()
     private val liveActiveTransfers = ConcurrentHashMap<String, ActiveTransferProgress>()
     private val lastProgressEmitMillis = ConcurrentHashMap<String, Long>()
@@ -553,6 +596,13 @@ class BackupAndRestoreOrchestrator(
     }
 
     private fun publishActiveTransfer(progress: ActiveTransferProgress, force: Boolean = false) {
+        val existing = liveActiveTransfers[progress.itemId]
+        // Progres pratinjau tidak boleh menimpa progres Unduh Asli item yang sama;
+        // tombol download membaca entri RESTORE ini.
+        if (existing != null &&
+            existing.operationType == TransferOperationType.RESTORE &&
+            progress.operationType != TransferOperationType.RESTORE
+        ) return
         val prev = liveActiveTransfers.put(progress.itemId, progress)
         val now = System.currentTimeMillis()
         val lastEmit = lastProgressEmitMillis[progress.itemId] ?: 0L
@@ -579,7 +629,9 @@ class BackupAndRestoreOrchestrator(
         speedMode: UploadSpeedMode = UploadSpeedMode.SEDANG,
         measuredSpeedBytesPerSec: Long? = null,
         isRestore: Boolean = operationType == TransferOperationType.RESTORE,
-        force: Boolean = false
+        force: Boolean = false,
+        requestedItemId: String = item.id,
+        restorePhase: String = ""
     ) {
         publishActiveTransfer(
             ActiveTransferProgress(
@@ -596,7 +648,9 @@ class BackupAndRestoreOrchestrator(
                 canonicalStatus = canonicalStatus,
                 measuredSpeedBytesPerSec = measuredSpeedBytesPerSec,
                 startedAtMillis = startedAtMillis,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = System.currentTimeMillis(),
+                requestedItemId = requestedItemId,
+                restorePhase = restorePhase
             ),
             force = force
         )
@@ -607,6 +661,27 @@ class BackupAndRestoreOrchestrator(
         lastProgressEmitMillis.remove(itemId)
         syncActiveTransferFlows()
     }
+
+    /** Hanya hapus entri bila operasinya cocok; menutup viewer tidak menghapus progres restore. */
+    fun clearActiveTransfer(itemId: String, operationType: TransferOperationType) {
+        val existing = liveActiveTransfers[itemId] ?: return
+        if (existing.operationType != operationType) return
+        liveActiveTransfers.remove(itemId, existing)
+        lastProgressEmitMillis.remove(itemId)
+        syncActiveTransferFlows()
+    }
+
+    internal fun acquireCacheLease(itemId: String) {
+        cacheInUseIds.computeIfAbsent(itemId) { AtomicInteger(0) }.incrementAndGet()
+    }
+
+    internal fun releaseCacheLease(itemId: String) {
+        val counter = cacheInUseIds[itemId] ?: return
+        if (counter.decrementAndGet() <= 0) cacheInUseIds.remove(itemId, counter)
+    }
+
+    fun isCacheInUse(itemId: String): Boolean =
+        (cacheInUseIds[itemId]?.get() ?: 0) > 0 || partCoordinator.isCacheLeased(itemId)
 
     private fun syncActiveTransferFlows() {
         val snapshot = LinkedHashMap<String, ActiveTransferProgress>()
@@ -707,10 +782,17 @@ class BackupAndRestoreOrchestrator(
         previewSeekRequestSeq.remove(itemId)
         lastProgressiveUiEmitMillis.remove(itemId)
         activeProgressiveSessions.remove(itemId)?.cancel()
-        inFlightPreviewPreparations.remove(itemId)?.cancel(
+        val previewDeferred = inFlightPreviewPreparations.remove(itemId)
+        previewDeferred?.cancel(
             CancellationException("Unduhan pratinjau dihentikan karena pemutaran ditutup pengguna")
         )
-        clearActiveTransfer(itemId)
+        clearActiveTransfer(itemId, TransferOperationType.DOWNLOAD)
+        partCoordinator.abandonAll(PartOwner.PREVIEW, itemId)
+        // Settle hanya bila job benar-benar sudah berhenti; job aktif
+        // men-settle sendiri di finally-nya setelah file part ditutup.
+        if (previewDeferred?.isActive != true) {
+            partCoordinator.settleAllAbandoned(PartOwner.PREVIEW, itemId)
+        }
         val existingStream = _progressiveStreamMap.value[itemId]
         if (existingStream != null) {
             val updated = LinkedHashMap(_progressiveStreamMap.value)
@@ -1744,7 +1826,7 @@ class BackupAndRestoreOrchestrator(
         var lastRecoveredStatus = "IDLE"
 
         for (item in itemsToInspect) {
-            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id) || restoreDownloadDeferreds[item.id]?.isActive == true) {
+            if (activeItemJobs.containsKey(item.id) || activeDownloadJobs.containsKey(item.id) || activeDownloadItemIds.contains(item.id) || restoreDownloadDeferreds[canonicalRestoreKey(item)]?.isActive == true) {
                 continue
             }
             val savedParts = dao.getPartsForItem(item.id)
@@ -2165,6 +2247,9 @@ class BackupAndRestoreOrchestrator(
             activeItemJobs.remove(id)
             clearActiveTransfer(id)
         }
+        // Tandai restore aktif: handler batalnya mempertahankan status
+        // DOWNLOADING agar recovery di bawah mengantrekan ulang.
+        activeRestoreSessions.keys.forEach { restoreTimeoutItemIds.add(it) }
         val activeDlIds = (activeDownloadJobs.keys + restoreDownloadDeferreds.keys).distinct()
         for (id in activeDlIds) {
             activeDownloadJobs[id]?.cancel()
@@ -2175,6 +2260,8 @@ class BackupAndRestoreOrchestrator(
         }
         liveActiveTransfers.clear()
         syncActiveTransferFlows()
+        // Beri handler batal kesempatan menulis status sebelum recovery membaca.
+        delay(300L)
         recoverInterruptedJobsIfNeeded(triggerSource = "FGS_ON_TIMEOUT")
         slotWakeupChannel.trySend(Unit)
     }
@@ -2185,9 +2272,16 @@ class BackupAndRestoreOrchestrator(
     suspend fun pauseSingleJob(itemId: String) = withContext(Dispatchers.IO) {
         activeItemJobs[itemId]?.cancel()
         activeItemJobs.remove(itemId)
+        // Restore item ini juga dijeda (part terverifikasi tetap di staging;
+        // lanjut lewat tap Unduh Asli lagi).
+        val itemForKey = dao.getItemById(itemId)
+        if (itemForKey != null) {
+            restoreDownloadDeferreds[canonicalRestoreKey(itemForKey)]?.cancel()
+        }
+        activeDownloadJobs[itemId]?.cancel()
         clearActiveTransfer(itemId)
         slotWakeupChannel.trySend(Unit)
-        val item = dao.getItemById(itemId) ?: return@withContext
+        val item = itemForKey ?: return@withContext
         if (item.status != JobStatus.COMPLETED.name && item.status != JobStatus.RESTORED.name) {
             dao.updateStatus(
                 id = itemId,
@@ -4389,6 +4483,15 @@ class BackupAndRestoreOrchestrator(
             )
         }
 
+        // Koordinasi part dengan Unduh Asli: alias pratinjau -> item efektif.
+        val coordinatorUsable = registerPartCoordinator(
+            resolvedBackupItem, parts, aliasItemId = item.id
+        )
+        // Lease agar clear cache tidak menghapus staging pratinjau aktif.
+        val previewLeases = listOf(item.id, resolvedBackupItem.id).distinct().map { id ->
+            acquireCacheLease(id)
+            partCoordinator.acquireCacheLease(id)
+        }
         val effectiveItemForVerify = resolvedBackupItem
         val totalExpectedBytes = when {
             effectiveItemForVerify.sizeBytes > 0L -> effectiveItemForVerify.sizeBytes
@@ -4466,10 +4569,55 @@ class BackupAndRestoreOrchestrator(
                 slot?.markCompleted(cachedLen)
                 downloadedPartsByIndex[part.partIndex] = partFile
                 bytesPerPart[part.partIndex] = cachedLen
+                if (coordinatorUsable) {
+                    partCoordinator.seedCompleted(
+                        resolvedBackupItem.id, part.partIndex, partFingerprint(part),
+                        PartOwner.PREVIEW, verified = false
+                    )
+                }
             } else {
-                runCatching { okMarker.delete() }
-                runCatching { partFile.delete() }
-                partsToDownload.add(part)
+                // Reverse seed: part terverifikasi di staging restore dipakai
+                // pratinjau tanpa unduh ulang.
+                val restorePart = File(
+                    context.filesDir,
+                    "restore_staging/${resolvedBackupItem.id}/part_%03d.bin".format(part.partIndex)
+                )
+                val reverseSeeded = restorePart.isFile &&
+                    restorePart.length() == part.partSizeBytes &&
+                    (part.partSha256.isBlank() ||
+                        IntegrityChecker.computeFileSha256(restorePart)
+                            .equals(part.partSha256, ignoreCase = true))
+                if (reverseSeeded) {
+                    runCatching {
+                        restorePart.copyTo(partFile, overwrite = true)
+                        okMarker.writeText(partFile.length().toString())
+                    }
+                    slot?.markCompleted(partFile.length())
+                    downloadedPartsByIndex[part.partIndex] = partFile
+                    bytesPerPart[part.partIndex] = partFile.length()
+                    if (coordinatorUsable) {
+                        partCoordinator.seedCompleted(
+                            resolvedBackupItem.id, part.partIndex, partFingerprint(part),
+                            PartOwner.RESTORE, verified = true
+                        )
+                    }
+                } else {
+                    runCatching { okMarker.delete() }
+                    // Jangan hapus file part yang sedang dimiliki restore di
+                    // staging pratinjau ini (klaim koordinator) — pemiliknya
+                    // yang membersihkan saat settle.
+                    val ownedByRestore = coordinatorUsable &&
+                        partCoordinator.partSnapshot(resolvedBackupItem.id, part.partIndex)
+                            ?.let {
+                                it.owner == PartOwner.RESTORE &&
+                                    (it.state == PartDownloadState.CLAIMED ||
+                                        it.state == PartDownloadState.ABANDONING)
+                            } == true
+                    if (!ownedByRestore) {
+                        runCatching { partFile.delete() }
+                    }
+                    partsToDownload.add(part)
+                }
             }
         }
 
@@ -4592,6 +4740,18 @@ class BackupAndRestoreOrchestrator(
                     )
                 }
 
+                if (coordinatorUsable) {
+                    partCoordinator.seedPartProgress(
+                        resolvedBackupItem.id, partIndex, partBytes,
+                        parts.firstOrNull { it.partIndex == partIndex }
+                            ?.let { partFingerprint(it) }
+                    )
+                    // Persen Unduh Asli ikut bergerak dari progres pratinjau.
+                    publishAggregatedRestoreProgress(
+                        resolvedBackupItem.id, partIndex,
+                        tr("Mengunduh ${item.displayName}...", "Downloading ${item.displayName}...")
+                    )
+                }
                 if (isUserInteractive) {
                     val liveSpeed = dlSpeedTracker.onBytesTransferred(totalDownloadedNow)
                     publishActiveTransfer(
@@ -4629,7 +4789,46 @@ class BackupAndRestoreOrchestrator(
                 else -> minOf(3, remainingParts.size)
             }
 
-            suspend fun downloadOnePart(nextPart: BackupPartEntity) {
+            // Seed-back: part selesai milik restore disalin ke staging pratinjau.
+            suspend fun seedBackFromRestore(nextPart: BackupPartEntity): Boolean {
+                val slot = slotByPartIndex[nextPart.partIndex]
+                val tempPart = slot?.file ?: File(stagingDir, "part_%03d.bin".format(nextPart.partIndex))
+                val okMarker = File(stagingDir, "part_%03d.ok".format(nextPart.partIndex))
+                if (okMarker.exists() && tempPart.isFile &&
+                    tempPart.length() == nextPart.partSizeBytes
+                ) {
+                    slot?.markCompleted(tempPart.length())
+                    downloadedPartsByIndex[nextPart.partIndex] = tempPart
+                    bytesPerPart[nextPart.partIndex] = tempPart.length()
+                    mediaSession?.onPartCompleted(nextPart.partIndex, tempPart.length())
+                    return true
+                }
+                val restorePart = File(
+                    context.filesDir,
+                    "restore_staging/${resolvedBackupItem.id}/part_%03d.bin".format(nextPart.partIndex)
+                )
+                if (!restorePart.isFile || restorePart.length() != nextPart.partSizeBytes) {
+                    return false
+                }
+                if (nextPart.partSha256.isNotBlank() &&
+                    !IntegrityChecker.computeFileSha256(restorePart)
+                        .equals(nextPart.partSha256, ignoreCase = true)
+                ) {
+                    return false
+                }
+                runCatching {
+                    restorePart.copyTo(tempPart, overwrite = true)
+                    okMarker.writeText(tempPart.length().toString())
+                }
+                slot?.markCompleted(tempPart.length())
+                downloadedPartsByIndex[nextPart.partIndex] = tempPart
+                bytesPerPart[nextPart.partIndex] = tempPart.length()
+                mediaSession?.onPartCompleted(nextPart.partIndex, tempPart.length())
+                emitLiveDownloadProgress(nextPart.partIndex, tempPart.length(), forceEmit = true)
+                return true
+            }
+
+            suspend fun downloadOnePartClaimed(nextPart: BackupPartEntity, claim: PartClaim?) {
                 val slot = slotByPartIndex[nextPart.partIndex]
                 val tempPart = slot?.file ?: File(stagingDir, "part_%03d.bin".format(nextPart.partIndex))
                 val okMarker = File(stagingDir, "part_%03d.ok".format(nextPart.partIndex))
@@ -4672,7 +4871,10 @@ class BackupAndRestoreOrchestrator(
                         )
                     }
                     when (dlRes) {
-                        is TelegramApiResult.Error -> throw AbortPreviewDownloadException(dlRes)
+                        is TelegramApiResult.Error -> {
+                            if (claim != null) partCoordinator.release(claim)
+                            throw AbortPreviewDownloadException(dlRes)
+                        }
                         is TelegramApiResult.Success -> {
                             val finalLen = tempPart.length()
                             if (nextPart.partSizeBytes <= 0L || finalLen == nextPart.partSizeBytes) {
@@ -4681,11 +4883,72 @@ class BackupAndRestoreOrchestrator(
                             bytesPerPart[nextPart.partIndex] = finalLen
                             mediaSession?.onPartCompleted(nextPart.partIndex, finalLen)
                             downloadedPartsByIndex[nextPart.partIndex] = tempPart
+                            if (claim != null) {
+                                partCoordinator.markCompleted(claim, verified = false)
+                            }
                             emitLiveDownloadProgress(nextPart.partIndex, finalLen, forceEmit = true)
                         }
                     }
+                } catch (ce: CancellationException) {
+                    if (claim != null) {
+                        partCoordinator.requestAbandon(claim)
+                        partCoordinator.settleAbandon(claim)
+                    }
+                    throw ce
                 } finally {
                     inFlightPartIndices.remove(nextPart.partIndex)
+                }
+            }
+
+            suspend fun downloadOnePart(nextPart: BackupPartEntity): Boolean {
+                if (!coordinatorUsable) {
+                    downloadOnePartClaimed(nextPart, claim = null)
+                    return true
+                }
+                return when (val result = partCoordinator.claimSpecific(
+                    PartOwner.PREVIEW, resolvedBackupItem.id, nextPart.partIndex,
+                    partFingerprint(nextPart)
+                )) {
+                    is ClaimResult.Claimed -> {
+                        downloadOnePartClaimed(nextPart, result.claim)
+                        true
+                    }
+                    is ClaimResult.AlreadyCompleted -> {
+                        if (seedBackFromRestore(nextPart)) {
+                            true
+                        } else {
+                            // Staging restore sudah dibersihkan: unduh langsung
+                            // part ini, jangan antre ulang tanpa akhir.
+                            downloadOnePartClaimed(nextPart, claim = null)
+                            true
+                        }
+                    }
+                    is ClaimResult.Follow -> {
+                        // Part milik restore: tunggu, jangan unduh dobel.
+                        val outcome = result.outcome.await()
+                        if (outcome is PartOutcome.Completed) {
+                            if (seedBackFromRestore(nextPart)) {
+                                true
+                            } else {
+                                downloadOnePartClaimed(nextPart, claim = null)
+                                true
+                            }
+                        } else {
+                            false // Released/Abandoned: antre ulang
+                        }
+                    }
+                    ClaimResult.AllCompleted -> {
+                        if (seedBackFromRestore(nextPart)) {
+                            true
+                        } else {
+                            downloadOnePartClaimed(nextPart, claim = null)
+                            true
+                        }
+                    }
+                    is ClaimResult.Rejected -> {
+                        downloadOnePartClaimed(nextPart, claim = null)
+                        true
+                    }
                 }
             }
 
@@ -4710,7 +4973,14 @@ class BackupAndRestoreOrchestrator(
                                                 }
                                             }
                                         } ?: break
-                                        downloadOnePart(seekPart)
+                                        if (!downloadOnePart(seekPart)) {
+                                            partQueueMutex.withLock {
+                                                if (seekPart.partIndex !in downloadedPartsByIndex) {
+                                                    remainingParts.add(seekPart)
+                                                }
+                                            }
+                                            break
+                                        }
                                     }
                                 }
                             }
@@ -4735,7 +5005,14 @@ class BackupAndRestoreOrchestrator(
                                         }
                                     } ?: break
 
-                                    downloadOnePart(nextPart)
+                                    if (!downloadOnePart(nextPart)) {
+                                        partQueueMutex.withLock {
+                                            if (nextPart.partIndex !in downloadedPartsByIndex) {
+                                                remainingParts.add(nextPart)
+                                            }
+                                        }
+                                        delay(100L)
+                                    }
                                 }
                             }
                         }
@@ -4760,6 +5037,12 @@ class BackupAndRestoreOrchestrator(
                 }
             }
 
+            // Follow-back terakhir: part milik restore yang belum tersalin.
+            for (part in parts) {
+                if (part.partIndex !in downloadedPartsByIndex) {
+                    seedBackFromRestore(part)
+                }
+            }
             val orderedParts = parts.mapNotNull { downloadedPartsByIndex[it.partIndex] }
             val tempFinalFile = File(previewDir, "${safeFileName}.tmp_${System.nanoTime()}")
 
@@ -4782,23 +5065,19 @@ class BackupAndRestoreOrchestrator(
                 if (isUserInteractive) {
                     recordStatusTransition(item.id, TransferCanonicalStatus.ASSEMBLING.name)
                 }
-                FileAssembler.assembleAndVerify(
-                    orderedPartFiles = orderedParts,
-                    destinationFile = tempFinalFile,
-                    expectedTotalSize = effectiveItemForVerify.sizeBytes,
-                    expectedSha256 = effectiveItemForVerify.sha256,
-                    onProgressBytes = { _ -> },
-                    onStageChanged = { stageName ->
-                        if (isUserInteractive) {
-                            val stage = if (stageName == "VERIFYING") {
-                                TransferCanonicalStatus.VERIFYING
-                            } else {
-                                TransferCanonicalStatus.ASSEMBLING
-                            }
-                            recordStatusTransition(item.id, stage.name)
+                // SHA kosong diverifikasi per part, bukan gagal selalu.
+                assembleRestoreParts(
+                    orderedParts, tempFinalFile, effectiveItemForVerify, parts
+                ) { _, stageName ->
+                    if (isUserInteractive) {
+                        val stage = if (stageName == "VERIFYING") {
+                            TransferCanonicalStatus.VERIFYING
+                        } else {
+                            TransferCanonicalStatus.ASSEMBLING
                         }
+                        recordStatusTransition(item.id, stage.name)
                     }
-                )
+                }
             }
 
             if (!isVerified) {
@@ -4871,9 +5150,26 @@ class BackupAndRestoreOrchestrator(
             if (!streamCompletedSuccessfully) {
                 activeProgressiveSessions.remove(item.id)?.cancel()
             } else {
-                // Hapus folder staging sementara hanya setelah file akhir di collection_preview terverifikasi lengkap;
-                // jika pratinjau ditutup/terjeda di tengah jalan, part yang sudah .ok tetap dipertahankan untuk resume instan.
-                stagingDir.deleteRecursively()
+                // Hapus folder staging hanya setelah file akhir terverifikasi
+                // dan tidak ada restore yang masih membutuhkannya (lease).
+                if (resolvedBackupItem.id !in activeRestoreSessions &&
+                    restoreDownloadDeferreds.values.none { it.isActive }
+                ) {
+                    stagingDir.deleteRecursively()
+                }
+            }
+            if (coordinatorUsable) {
+                partCoordinator.abandonAll(PartOwner.PREVIEW, resolvedBackupItem.id)
+                partCoordinator.settleAllAbandoned(PartOwner.PREVIEW, resolvedBackupItem.id)
+            }
+            previewLeases.forEach { it.close() }
+            listOf(item.id, resolvedBackupItem.id).distinct().forEach { releaseCacheLease(it) }
+            if (coordinatorUsable && streamCompletedSuccessfully &&
+                !isCacheInUse(resolvedBackupItem.id) &&
+                resolvedBackupItem.id !in activeRestoreSessions &&
+                restoreDownloadDeferreds.values.none { it.isActive }
+            ) {
+                partCoordinator.forgetItem(resolvedBackupItem.id)
             }
             if (coroutineContext[Job]?.isActive == false) {
                 requestedPreviewSeekFractions.remove(item.id)
@@ -4886,7 +5182,7 @@ class BackupAndRestoreOrchestrator(
                 }
             }
             if (isUserInteractive) {
-                clearActiveTransfer(item.id)
+                clearActiveTransfer(item.id, TransferOperationType.DOWNLOAD)
             }
         }
     }
@@ -5010,310 +5306,770 @@ class BackupAndRestoreOrchestrator(
         targetItem: BackupItemEntity
     ): Pair<BackupItemEntity, List<BackupPartEntity>> = resolveEffectiveBackupAndParts(targetItem)
 
-    /**
-     * Mengunduh semua bagian file dari Telegram menggunakan Backup Bot yang sesuai,
-     * memverifikasi hash setiap bagian, menyusun ulang secara berurutan, memverifikasi SHA-256 akhir,
-     * lalu menyimpannya ke folder Downloads/TelegramAutoBackup di perangkat.
-     */
+    // =========================================================================
+    // UNDUH ASLI (RESTORE) — feedback tombol, anti-dobel, cache pratinjau,
+    // seeding part, follow part in-flight, ketemu-di-tengah dengan pratinjau.
+    // =========================================================================
+
+    private data class ActiveRestoreSession(
+        val effectiveItemId: String,
+        val requestedItemId: String,
+        val item: BackupItemEntity,
+        val totalParts: Int,
+        val startedAtMillis: Long,
+        val speedTracker: TransferSpeedTracker
+    )
+
+    private val activeRestoreSessions = ConcurrentHashMap<String, ActiveRestoreSession>()
+
+    internal fun partFingerprint(part: BackupPartEntity): PartFingerprint =
+        PartFingerprint(part.telegramFileId, part.partSha256, part.partSizeBytes)
+
+    /** Daftarkan item+alias ke koordinator part; false bila metadata part tidak layak koordinasi. */
+    internal fun registerPartCoordinator(
+        effectiveItem: BackupItemEntity,
+        parts: List<BackupPartEntity>,
+        aliasItemId: String? = null
+    ): Boolean {
+        if (parts.isEmpty() || parts.any { it.telegramFileId.isBlank() || it.partSizeBytes <= 0L }) {
+            return false
+        }
+        val total = when {
+            effectiveItem.sizeBytes > 0L -> effectiveItem.sizeBytes
+            else -> parts.sumOf { it.partSizeBytes }
+        }
+        if (total <= 0L) return false
+        if (aliasItemId != null && aliasItemId != effectiveItem.id) {
+            if (!partCoordinator.registerAlias(aliasItemId, effectiveItem.id)) return false
+        }
+        val specs = parts.map {
+            PartSpec(it.partIndex, it.telegramFileId, it.partSha256, it.partSizeBytes)
+        }
+        var result = partCoordinator.registerItem(effectiveItem.id, total, specs)
+        if (result is RegisterResult.Rejected) {
+            // Metadata berubah (re-backup): buang registrasi lama bila tidak
+            // ada klaim/lease aktif, lalu daftar ulang.
+            val snap = partCoordinator.snapshot(effectiveItem.id)
+            val busy = snap?.parts?.any {
+                it.state == PartDownloadState.CLAIMED ||
+                    it.state == PartDownloadState.ABANDONING
+            } == true
+            if (!busy && !partCoordinator.isCacheLeased(effectiveItem.id) &&
+                partCoordinator.forgetItem(effectiveItem.id)
+            ) {
+                result = partCoordinator.registerItem(effectiveItem.id, total, specs)
+            }
+        }
+        return result !is RegisterResult.Rejected
+    }
+
+    private fun safeRestoreFileName(displayName: String, fallbackId: String): String =
+        displayName.substringAfterLast('/').substringAfterLast('\\')
+            .ifBlank { "restored_file_$fallbackId" }
+
+    /** Nama aman untuk notifikasi/log: file tersembunyi tidak bocor namanya. */
+    private suspend fun restoreDisplayName(item: BackupItemEntity): String {
+        val hidden = runCatching { dao.isCollectionHidden(collectionItemKey(item)) }
+            .getOrDefault(false)
+        return if (hidden) tr("File tersembunyi", "Hidden file") else item.displayName
+    }
+
+    private fun isPreviewActiveFor(itemIds: Collection<String>): Boolean =
+        itemIds.any { inFlightPreviewPreparations[it]?.isActive == true }
+
+    /** Batalkan restore item yang dihapus agar baris DB tidak hidup lagi. */
+    internal fun cancelRestoreDownloadsForItems(items: List<BackupItemEntity>) {
+        for (item in items) {
+            restoreDeletedItemIds.add(item.id)
+            restoreDeletedKeys.add(canonicalRestoreKey(item))
+            restoreDownloadDeferreds[canonicalRestoreKey(item)]?.cancel(
+                CancellationException("Item dihapus pengguna")
+            )
+            activeDownloadJobs[item.id]?.cancel()
+            partCoordinator.abandonAll(PartOwner.RESTORE, item.id)
+        }
+    }
+
+    /** Publikasikan progres restore teragregasi koordinator (monoton, seed dihitung). */
+    internal fun publishAggregatedRestoreProgress(
+        effectiveItemId: String,
+        currentPart: Int,
+        statusNote: String,
+        phase: String = "DOWNLOADING",
+        force: Boolean = false
+    ) {
+        val session = activeRestoreSessions[effectiveItemId] ?: return
+        val aggregated = partCoordinator.progress(effectiveItemId)?.downloadedBytes ?: 0L
+        val total = session.item.sizeBytes.coerceAtLeast(1L)
+        val transferred = aggregated.coerceIn(0L, total)
+        val speed = session.speedTracker.onBytesTransferred(transferred)
+        emitTransferProgress(
+            item = session.item,
+            currentPart = currentPart,
+            totalParts = session.totalParts.coerceAtLeast(1),
+            transferredBytes = transferred,
+            statusNote = statusNote,
+            operationType = TransferOperationType.RESTORE,
+            canonicalStatus = when (phase) {
+                "ASSEMBLING" -> TransferCanonicalStatus.ASSEMBLING
+                "VERIFYING" -> TransferCanonicalStatus.VERIFYING
+                else -> TransferCanonicalStatus.DOWNLOADING
+            },
+            startedAtMillis = session.startedAtMillis,
+            measuredSpeedBytesPerSec = speed,
+            force = force,
+            requestedItemId = session.requestedItemId,
+            restorePhase = phase
+        )
+    }
+
     /**
      * Memulai (atau mengembalikan yang sedang berjalan) download restore milik
      * scope orchestrator. Keluar aplikasi / ViewModel di-clear TIDAK membatalkan
      * download; hanya aksi Batal/Jeda notifikasi atau proses mati yang
-     * menghentikannya, dan proses mati dilanjutkan recovery. Dedupe per item.
+     * menghentikannya, dan proses mati dilanjutkan recovery. Dedupe per kunci
+     * kanonik file (alias berbagi satu unduhan).
      */
-    fun startRestoreDownload(targetItem: BackupItemEntity): Deferred<Result<String>> =
-        synchronized(restoreDownloadDeferreds) {
-            restoreDownloadDeferreds[targetItem.id]?.let { if (it.isActive) return@synchronized it }
-            val deferred = scope.async {
+    fun startRestoreDownload(
+        targetItem: BackupItemEntity,
+        forceNewCopy: Boolean = false
+    ): Deferred<Result<RestoreOutcome>> {
+        val key = canonicalRestoreKey(targetItem)
+        return synchronized(restoreDownloadDeferreds) {
+            restoreDownloadDeferreds[key]?.let { if (it.isActive) return@synchronized it }
+            restoreDeletedItemIds.remove(targetItem.id)
+            restoreDeletedKeys.remove(key)
+            val deferred = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
-                    restoreBackedUpFileInternal(targetItem)
+                    restoreBackedUpFileInternal(targetItem, forceNewCopy)
                 } finally {
-                    restoreDownloadDeferreds.remove(targetItem.id)
+                    restoreDownloadDeferreds.remove(key, coroutineContext[Job] as? Deferred<Result<RestoreOutcome>>)
                 }
             }
-            restoreDownloadDeferreds[targetItem.id] = deferred
+            restoreDownloadDeferreds[key] = deferred
+            deferred.start()
             deferred
         }
+    }
 
-    suspend fun restoreBackedUpFile(itemId: String): Result<String> {
+    suspend fun restoreBackedUpFile(itemId: String): Result<RestoreOutcome> {
         val initialItem = withContext(Dispatchers.IO) { dao.getItemById(itemId) }
             ?: return Result.failure(IllegalArgumentException(tr("Data item backup tidak ditemukan.", "Backup item data not found.")))
         return startRestoreDownload(initialItem).await()
     }
 
-    suspend fun restoreBackedUpFile(targetItem: BackupItemEntity): Result<String> =
+    suspend fun restoreBackedUpFile(targetItem: BackupItemEntity): Result<RestoreOutcome> =
         startRestoreDownload(targetItem).await()
 
-    private suspend fun restoreBackedUpFileInternal(targetItem: BackupItemEntity): Result<String> = withContext(Dispatchers.IO) {
+    private suspend fun restoreBackedUpFileInternal(
+        targetItem: BackupItemEntity,
+        forceNewCopy: Boolean
+    ): Result<RestoreOutcome> = withContext(Dispatchers.IO) {
         val (item, parts) = resolveEffectiveBackupAndParts(targetItem)
         val effectiveItemId = item.id
+        if (canonicalRestoreKey(targetItem) !in restoreDeletedKeys) {
+            restoreDeletedItemIds.remove(effectiveItemId)
+        }
+        val coordinatorUsable = registerPartCoordinator(item, parts, aliasItemId = targetItem.id)
+
+        // Klaim join per item efektif: alias beda kunci kanonik tetap satu unduhan.
+        val myClaim = CompletableDeferred<Result<RestoreOutcome>>()
+        val existingClaim = restoreEffectiveClaims.putIfAbsent(effectiveItemId, myClaim)
+        if (existingClaim != null) {
+            return@withContext existingClaim.await()
+        }
+        try {
+            val outcome = doRestoreDownload(targetItem, item, parts, forceNewCopy, coordinatorUsable)
+            myClaim.complete(Result.success(outcome))
+            Result.success(outcome)
+        } catch (ce: CancellationException) {
+            myClaim.complete(
+                Result.failure(IllegalStateException(tr("Unduhan dihentikan.", "Download stopped.")))
+            )
+            throw ce
+        } catch (t: Throwable) {
+            myClaim.complete(Result.failure(t))
+            Result.failure(t)
+        } finally {
+            restoreEffectiveClaims.remove(effectiveItemId, myClaim)
+        }
+    }
+
+    private class AbortRestorePartException(val userMessage: String) : RuntimeException(userMessage)
+
+    private suspend fun doRestoreDownload(
+        targetItem: BackupItemEntity,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>,
+        forceNewCopy: Boolean,
+        coordinatorUsable: Boolean = true
+    ): RestoreOutcome {
+        val effectiveItemId = item.id
         val effectiveTotalParts = if (item.totalParts > 0) item.totalParts else parts.size
-
-        val botConfig = tokenStore.getBackupBotConfig()
-            ?: return@withContext Result.failure(IllegalStateException(tr("Backup Bot belum dikonfigurasi.", "The Backup Bot is not configured yet.")))
-
-        if (item.botId != 0L && item.botId != botConfig.effectiveBotId) {
-            return@withContext Result.failure(
-                IllegalStateException(
-                    tr("File ini dicadangkan menggunakan Bot ID ${item.botId}, sedangkan Backup Bot aktif saat ini adalah ID ${botConfig.effectiveBotId}. Telegram mengikat file_id pada bot pengunggah asli.", "This file was backed up using Bot ID ${item.botId}, while the currently active Backup Bot is ID ${botConfig.effectiveBotId}. Telegram binds file_id to the original uploading bot.")
-                )
-            )
+        var displayName = restoreDisplayName(item)
+        val restoreStartedAt = System.currentTimeMillis()
+        val speedTracker = TransferSpeedTracker().apply { onStart(0L) }
+        val session = ActiveRestoreSession(
+            effectiveItemId = effectiveItemId,
+            requestedItemId = targetItem.id,
+            item = item,
+            totalParts = effectiveTotalParts,
+            startedAtMillis = restoreStartedAt,
+            speedTracker = speedTracker
+        )
+        activeRestoreSessions[effectiveItemId] = session
+        val leases = mutableListOf<CacheLease>()
+        val leasedIds = listOf(targetItem.id, effectiveItemId).distinct()
+        leasedIds.forEach { id ->
+            acquireCacheLease(id)
+            leases += partCoordinator.acquireCacheLease(id)
         }
-
-        val partsSizeSum = parts.sumOf { it.partSizeBytes }
-        val isPartsComplete = parts.isNotEmpty() && (
-            parts.size == effectiveTotalParts ||
-                (item.sizeBytes > 0L && partsSizeSum == item.sizeBytes)
-            )
-        if (!isPartsComplete) {
-            return@withContext Result.failure(
-                IllegalStateException(tr("Metadata bagian file tidak lengkap (${parts.size}/$effectiveTotalParts bagian).", "File part metadata is incomplete (${parts.size}/$effectiveTotalParts parts)."))
-            )
-        }
-
-        // Staging di filesDir (bukan cache) dan tidak dihapus saat mulai/batal:
-        // part yang ukuran+SHA-256-nya cocok dipakai ulang (resume per part).
-        val restoreTempDir = File(context.filesDir, "restore_staging/$effectiveItemId").apply {
-            mkdirs()
-        }
+        activeDownloadItemIds.add(effectiveItemId)
+        coroutineContext[Job]?.let { activeDownloadJobs[effectiveItemId] = it }
         var restoreSucceeded = false
-
-        if (!IntegrityChecker.hasEnoughFreeDiskSpace(restoreTempDir, item.sizeBytes * 2)) {
-            return@withContext Result.failure(
-                IllegalStateException(tr("Ruang penyimpanan perangkat tidak cukup untuk mengunduh dan menyusun ulang file (${formatBytes(item.sizeBytes)}).", "Not enough device storage to download and reassemble the file (${formatBytes(item.sizeBytes)})."))
-            )
-        }
-
+        var statusTouched = false
         val previousStatus = if (item.status in setOf(
                 JobStatus.DOWNLOADING.name, JobStatus.ASSEMBLING.name, JobStatus.RESTORING.name
             )
         ) JobStatus.COMPLETED.name else item.status
-        val restoreStartedAt = System.currentTimeMillis()
-        val restoreSpeedTracker = TransferSpeedTracker().apply { onStart(0L) }
-        activeDownloadItemIds.add(effectiveItemId)
-        coroutineContext[Job]?.let { activeDownloadJobs[effectiveItemId] = it }
-        dao.updateStatus(effectiveItemId, JobStatus.DOWNLOADING.name, lastError = null)
-        recordStatusTransition(effectiveItemId, TransferCanonicalStatus.DOWNLOADING.name)
-        emitTransferProgress(
-            item = item,
-            currentPart = 1,
-            totalParts = effectiveTotalParts.coerceAtLeast(1),
-            transferredBytes = 0L,
-            statusNote = tr("Menyiapkan unduhan ${item.displayName}...", "Preparing download ${item.displayName}..."),
-            operationType = TransferOperationType.RESTORE,
-            canonicalStatus = TransferCanonicalStatus.DOWNLOADING,
-            startedAtMillis = restoreStartedAt,
-            measuredSpeedBytesPerSec = 0L,
-            force = true
-        )
-        runCatching {
-            BackupForegroundService.startQueueTransferService(
-                context = context,
-                isManualTrigger = true,
-                triggerReason = "DOWNLOAD_RESTORE:$effectiveItemId"
+        val restoreTempDir = File(context.filesDir, "restore_staging/$effectiveItemId")
+
+        fun emitPhase(
+            phase: String,
+            transferredBytes: Long,
+            statusNote: String,
+            currentPart: Int = 1
+        ) {
+            emitTransferProgress(
+                item = item,
+                currentPart = currentPart,
+                totalParts = effectiveTotalParts.coerceAtLeast(1),
+                transferredBytes = transferredBytes.coerceIn(0L, item.sizeBytes.coerceAtLeast(1L)),
+                statusNote = statusNote,
+                operationType = TransferOperationType.RESTORE,
+                canonicalStatus = when (phase) {
+                    "ASSEMBLING" -> TransferCanonicalStatus.ASSEMBLING
+                    "VERIFYING" -> TransferCanonicalStatus.VERIFYING
+                    else -> TransferCanonicalStatus.DOWNLOADING
+                },
+                startedAtMillis = restoreStartedAt,
+                measuredSpeedBytesPerSec = speedTracker.currentSpeed(),
+                force = true,
+                requestedItemId = targetItem.id,
+                restorePhase = phase
             )
         }
-        refreshAndroidTransferProgressNotification(forceUpdate = true)
-        logger.log(
-            level = "INFO",
-            category = "DOWNLOAD",
-            title = "Proses Download Dimulai: ${item.displayName}",
-            message = "Mengunduh ${parts.size} bagian (${formatBytes(item.sizeBytes)}) dari Telegram."
-        )
 
-        try {
-            class AbortRestorePartException(val userMessage: String) : RuntimeException(userMessage)
-            val maxDownloadConcurrency = if (parts.size > 1) minOf(3, parts.size) else 1
-            val downloadSemaphore = Semaphore(maxDownloadConcurrency)
-            val partProgressMap = ConcurrentHashMap<Int, Long>()
-            val downloadedPartsByIndex = ConcurrentHashMap<Int, File>()
-
-            try {
-                coroutineScope {
-                    parts.map { part ->
-                        async {
-                            downloadSemaphore.withPermit {
-                                coroutineContext.ensureActive()
-                                val tempPartFile = File(restoreTempDir, "part_%03d.bin".format(part.partIndex))
-                                if (tempPartFile.isFile && tempPartFile.length() == part.partSizeBytes &&
-                                    IntegrityChecker.computeFileSha256(tempPartFile)
-                                        .equals(part.partSha256, ignoreCase = true)
-                                ) {
-                                    partProgressMap[part.partIndex] = part.partSizeBytes
-                                    downloadedPartsByIndex[part.partIndex] = tempPartFile
-                                    return@withPermit
-                                }
-                                tempPartFile.delete()
-                                val dlRes = backupClient.downloadFileById(
-                                    token = botConfig.token,
-                                    fileId = part.telegramFileId,
-                                    destinationFile = tempPartFile,
-                                    onProgressBytes = { partBytes ->
-                                        partProgressMap[part.partIndex] = partBytes
-                                        val liveTransferred = partProgressMap.values.sum().let { sum ->
-                                            if (item.sizeBytes > 0L) sum.coerceAtMost(item.sizeBytes) else sum.coerceAtLeast(0L)
-                                        }
-                                        val liveSpeed = restoreSpeedTracker.onBytesTransferred(liveTransferred)
-                                        emitTransferProgress(
-                                            item = item,
-                                            currentPart = part.partIndex,
-                                            totalParts = effectiveTotalParts,
-                                            transferredBytes = liveTransferred,
-                                            statusNote = tr("Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram", "Downloading part ${part.partIndex}/$effectiveTotalParts from Telegram"),
-                                            operationType = TransferOperationType.RESTORE,
-                                            canonicalStatus = TransferCanonicalStatus.DOWNLOADING,
-                                            startedAtMillis = restoreStartedAt,
-                                            measuredSpeedBytesPerSec = liveSpeed
-                                        )
-                                    }
-                                )
-
-                                when (dlRes) {
-                                    is TelegramApiResult.Error -> {
-                                        logger.log("ERROR", "RESTORE", "Gagal Mengunduh Bagian Restore: ${item.displayName}", dlRes.description)
-                                        throw AbortRestorePartException(dlRes.description)
-                                    }
-                                    is TelegramApiResult.Success -> {
-                                        val actualPartHash = IntegrityChecker.computeFileSha256(tempPartFile)
-                                        if (tempPartFile.length() != part.partSizeBytes ||
-                                            !actualPartHash.equals(part.partSha256, ignoreCase = true)
-                                        ) {
-                                            val err = "Integritas bagian ${part.partIndex}/$effectiveTotalParts tidak cocok (hash mismatch)."
-                                            logger.log("ERROR", "RESTORE", "Kerusakan Bagian File: ${item.displayName}", err)
-                                            throw AbortRestorePartException(err)
-                                        }
-                                        partProgressMap[part.partIndex] = part.partSizeBytes
-                                        val liveTransferred = partProgressMap.values.sum().let { sum ->
-                                            if (item.sizeBytes > 0L) sum.coerceAtMost(item.sizeBytes) else sum.coerceAtLeast(0L)
-                                        }
-                                        restoreSpeedTracker.onBytesTransferred(liveTransferred)
-                                        downloadedPartsByIndex[part.partIndex] = tempPartFile
-                                    }
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-            } catch (abort: AbortRestorePartException) {
-                runCatching {
-                    BackupForegroundService.postCompletionNotification(
-                        context = context,
-                        title = tr("Unduhan gagal", "Download failed"),
-                        content = tr("${item.displayName}: ${abort.userMessage}", "${item.displayName}: ${abort.userMessage}"),
-                        completedFilesCount = 0,
-                        failedFilesCount = 1
-                    )
-                }
-                dao.updateStatus(effectiveItemId, previousStatus, lastError = "Restore gagal: ${abort.userMessage}")
-                recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
-                return@withContext Result.failure(IllegalStateException(abort.userMessage))
+        suspend fun finishSuccess(outcome: RestoreOutcome, logMessage: String): RestoreOutcome {
+            val latestRow = dao.getItemById(effectiveItemId)
+            if (effectiveItemId in restoreDeletedItemIds || latestRow == null) {
+                // File terlanjur terpublikasi sebelum guard: hapus lagi.
+                deleteExportedDownload(outcome.path, item)
+                throw AbortRestorePartException(
+                    tr("Item sudah dihapus, unduhan dibatalkan.", "Item was deleted, download cancelled.")
+                )
             }
-            val downloadedPartFiles = parts.map { downloadedPartsByIndex.getValue(it.partIndex) }
-
-            // Susun ulang semua bagian (ASSEMBLING) dan verifikasi SHA-256 akhir (VERIFYING) terhadap file asli
-            dao.updateStatus(effectiveItemId, JobStatus.ASSEMBLING.name, lastError = null)
-            var currentRestoreStage = TransferCanonicalStatus.ASSEMBLING
-            val assembledFile = File(restoreTempDir, item.displayName)
-            val isVerified = FileAssembler.assembleAndVerify(
-                orderedPartFiles = downloadedPartFiles,
-                destinationFile = assembledFile,
-                expectedTotalSize = item.sizeBytes,
-                expectedSha256 = item.sha256,
-                onProgressBytes = { written ->
-                    emitTransferProgress(
-                        item = item,
-                        currentPart = effectiveTotalParts,
-                        totalParts = effectiveTotalParts,
-                        transferredBytes = written,
-                        statusNote = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) {
-                            tr("Memverifikasi SHA-256 akhir...", "Verifying the final SHA-256...")
-                        } else {
-                            tr("Menyusun bagian file (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})...", "Assembling file parts (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})...")
-                        },
-                        operationType = TransferOperationType.RESTORE,
-                        canonicalStatus = currentRestoreStage,
-                        startedAtMillis = restoreStartedAt,
-                        measuredSpeedBytesPerSec = restoreSpeedTracker.currentSpeed()
-                    )
-                },
-                onStageChanged = { stageName ->
-                    if (stageName == "VERIFYING") {
-                        currentRestoreStage = TransferCanonicalStatus.VERIFYING
-                        recordStatusTransition(effectiveItemId, TransferCanonicalStatus.VERIFYING.name)
-                    } else {
-                        currentRestoreStage = TransferCanonicalStatus.ASSEMBLING
-                        recordStatusTransition(effectiveItemId, TransferCanonicalStatus.ASSEMBLING.name)
-                    }
-                    emitTransferProgress(
-                        item = item,
-                        currentPart = effectiveTotalParts,
-                        totalParts = effectiveTotalParts,
-                        transferredBytes = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) item.sizeBytes else 0L,
-                        statusNote = if (currentRestoreStage == TransferCanonicalStatus.VERIFYING) {
-                            tr("Memverifikasi SHA-256 akhir terhadap hash asli...", "Verifying the final SHA-256 against the original hash...")
-                        } else {
-                            tr("Menyusun bagian file secara berurutan...", "Assembling file parts in order...")
-                        },
-                        operationType = TransferOperationType.RESTORE,
-                        canonicalStatus = currentRestoreStage,
-                        startedAtMillis = restoreStartedAt,
-                        measuredSpeedBytesPerSec = restoreSpeedTracker.currentSpeed()
-                    )
-                }
-            )
-
-            if (!isVerified) {
-                val err = "Verifikasi SHA-256 akhir gagal! File hasil penyusunan tidak identik dengan file asli."
-                dao.updateStatus(effectiveItemId, previousStatus, lastError = err)
-                recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
-                logger.log("ERROR", "RESTORE", "Verifikasi SHA-256 Gagal: ${item.displayName}", err)
-                return@withContext Result.failure(IllegalStateException(err))
-            }
-
-            // Simpan ke MediaStore Downloads (Android 10+) atau app external Downloads
-            val savedPathLabel = exportRestoredFileToPublicDownloads(assembledFile, item.displayName, item.mimeType)
-
+            // Update dari baris DB terbaru: sourceUri/status lain yang berubah
+            // selama unduhan (mis. hapus-lokal) tidak dihidupkan lagi.
             dao.upsertItem(
-                item.copy(
+                latestRow.copy(
                     status = JobStatus.RESTORED.name,
-                    restoredPath = savedPathLabel,
+                    restoredPath = outcome.path,
                     updatedAt = System.currentTimeMillis(),
                     lastError = null
                 )
             )
             restoreSucceeded = true
+            displayName = restoreDisplayName(latestRow)
             recordStatusTransition(effectiveItemId, TransferCanonicalStatus.COMPLETED.name)
             runCatching {
                 BackupForegroundService.postCompletionNotification(
                     context = context,
                     title = tr("Unduhan selesai", "Download complete"),
-                    content = tr("${item.displayName} tersimpan di $savedPathLabel", "${item.displayName} saved to $savedPathLabel"),
+                    content = tr("$displayName tersimpan di ${outcome.path}", "$displayName saved to ${outcome.path}"),
                     completedFilesCount = 1
                 )
             }
             logger.log(
                 level = "SUCCESS",
                 category = "RESTORE",
-                title = "Unduh / Restore Berhasil: ${item.displayName}",
-                message = "Disimpan di $savedPathLabel (SHA-256 cocok 100%)."
+                title = "Unduh / Restore Berhasil: $displayName",
+                message = logMessage
             )
-            Result.success(savedPathLabel)
-        } catch (ce: CancellationException) {
-            runCatching {
-                dao.updateStatus(
-                    id = effectiveItemId,
-                    status = previousStatus,
-                    lastError = "Unduhan dihentikan sementara/dibatalkan."
+            return outcome
+        }
+
+        try {
+            emitPhase(
+                "QUEUED", 0L,
+                tr("Menyiapkan unduhan $displayName...", "Preparing download $displayName...")
+            )
+
+            // 1) Sudah terbukti ada di perangkat: jangan unduh, jangan salinan (1).
+            if (!forceNewCopy) {
+                findAlreadyDownloadedPath(item, parts)?.let { existingPath ->
+                    return finishSuccess(
+                        RestoreOutcome.AlreadyDownloaded(existingPath),
+                        "File sudah ada di $existingPath (nama+ukuran+SHA-256 cocok), unduhan dilewati."
+                    )
+                }
+            }
+
+            // 2) Cache pratinjau lengkap: ekspor sambil verifikasi hash, tanpa jaringan.
+            val cacheHashVerifiable = item.sha256.isNotBlank() ||
+                (parts.isNotEmpty() && parts.all { it.partSha256.isNotBlank() })
+            val cacheCandidate = if (cacheHashVerifiable) {
+                findCompletePreviewCacheCandidate(targetItem, item)
+            } else {
+                null
+            }
+            if (cacheCandidate != null) {
+                if (effectiveItemId in restoreDeletedItemIds) {
+                    throw AbortRestorePartException(
+                        tr("Item sudah dihapus, unduhan dibatalkan.", "Item was deleted, download cancelled.")
+                    )
+                }
+                emitPhase(
+                    "SAVING", item.sizeBytes,
+                    tr("Menyimpan dari cache pratinjau...", "Saving from preview cache...")
+                )
+                when (val exported = exportVerifiedToDownloads(
+                    sourceFile = cacheCandidate,
+                    item = item,
+                    parts = parts,
+                    forceNewCopy = forceNewCopy
+                )) {
+                    is ExportResult.Success -> {
+                        return finishSuccess(
+                            RestoreOutcome.FromCache(exported.path),
+                            "Disimpan dari cache pratinjau ke ${exported.path} (SHA-256 cocok, tanpa unduh Telegram)."
+                        )
+                    }
+                    ExportResult.HashMismatch -> {
+                        // Hash tidak cocok: cache tidak bisa dipercaya.
+                        if (!isPreviewActiveFor(leasedIds)) {
+                            runCatching { cacheCandidate.delete() }
+                        }
+                        logger.log(
+                            level = "WARN",
+                            category = "RESTORE",
+                            title = "Cache Pratinjau Tidak Cocok: $displayName",
+                            message = "Hash cache pratinjau tidak cocok dengan file asli; lanjut unduh dari Telegram."
+                        )
+                    }
+                    is ExportResult.IoError -> {
+                        // Kegagalan IO bukan bukti cache rusak: jangan hapus
+                        // cache, jangan unduh ulang diam-diam.
+                        throw AbortRestorePartException(exported.message)
+                    }
+                }
+            }
+
+            // 3) Jalur Telegram: bot + metadata part lengkap baru dicek di sini,
+            //    agar cache terverifikasi tetap bisa diekspor walau bot berganti.
+            val botConfig = tokenStore.getBackupBotConfig()
+                ?: throw AbortRestorePartException(
+                    tr("Backup Bot belum dikonfigurasi.", "The Backup Bot is not configured yet.")
+                )
+            if (item.botId != 0L && item.botId != botConfig.effectiveBotId) {
+                throw AbortRestorePartException(
+                    tr(
+                        "File ini dicadangkan menggunakan Bot ID ${item.botId}, sedangkan Backup Bot aktif saat ini adalah ID ${botConfig.effectiveBotId}. Telegram mengikat file_id pada bot pengunggah asli.",
+                        "This file was backed up using Bot ID ${item.botId}, while the currently active Backup Bot is ID ${botConfig.effectiveBotId}. Telegram binds file_id to the original uploading bot."
+                    )
                 )
             }
+            val partsSizeSum = parts.sumOf { it.partSizeBytes }
+            val isPartsComplete = parts.isNotEmpty() && (
+                parts.size == effectiveTotalParts ||
+                    (item.sizeBytes > 0L && partsSizeSum == item.sizeBytes)
+                )
+            if (!isPartsComplete) {
+                throw AbortRestorePartException(
+                    tr(
+                        "Metadata bagian file tidak lengkap (${parts.size}/$effectiveTotalParts bagian).",
+                        "File part metadata is incomplete (${parts.size}/$effectiveTotalParts parts)."
+                    )
+                )
+            }
+
+            restoreTempDir.mkdirs()
+            // Bersihkan seedtmp yatim dari proses yang mati di tengah seeding.
+            restoreTempDir.listFiles()?.forEach { f ->
+                if (f.name.contains(".seedtmp-")) runCatching { f.delete() }
+            }
+
+            // Inventaris seed: staging restore terverifikasi + part .ok pratinjau.
+            val downloadedPartsByIndex = ConcurrentHashMap<Int, File>()
+            val seededBytes = AtomicLong(0L)
+            for (part in parts) {
+                val seeded = seedRestorePartFromDisk(targetItem, item, part, restoreTempDir)
+                if (seeded != null) {
+                    downloadedPartsByIndex[part.partIndex] = seeded
+                    seededBytes.addAndGet(part.partSizeBytes)
+                }
+            }
+            val totalBytes = item.sizeBytes.coerceAtLeast(partsSizeSum).coerceAtLeast(1L)
+            speedTracker.onStart(seededBytes.get())
+            val diskNeeded = maxOf(totalBytes, totalBytes * 2 - seededBytes.get())
+            if (!IntegrityChecker.hasEnoughFreeDiskSpace(restoreTempDir, diskNeeded)) {
+                throw AbortRestorePartException(
+                    tr(
+                        "Ruang penyimpanan perangkat tidak cukup untuk mengunduh dan menyusun ulang file (${formatBytes(item.sizeBytes)}).",
+                        "Not enough device storage to download and reassemble the file (${formatBytes(item.sizeBytes)})."
+                    )
+                )
+            }
+
+            dao.updateStatus(effectiveItemId, JobStatus.DOWNLOADING.name, lastError = null)
+            statusTouched = true
+            recordStatusTransition(effectiveItemId, TransferCanonicalStatus.DOWNLOADING.name)
+            publishAggregatedRestoreProgress(
+                effectiveItemId, 1,
+                tr("Mengunduh $displayName...", "Downloading $displayName..."),
+                force = true
+            )
+            runCatching {
+                BackupForegroundService.startQueueTransferService(
+                    context = context,
+                    isManualTrigger = true,
+                    triggerReason = "DOWNLOAD_RESTORE:$effectiveItemId"
+                )
+            }
+            refreshAndroidTransferProgressNotification(forceUpdate = true)
+            logger.log(
+                level = "INFO",
+                category = "DOWNLOAD",
+                title = "Proses Download Dimulai: $displayName",
+                message = "Mengunduh ${parts.size} bagian (${formatBytes(item.sizeBytes)}) dari Telegram" +
+                    if (seededBytes.get() > 0L) ", ${formatBytes(seededBytes.get())} dipakai ulang dari cache." else "."
+            )
+
+            val downloadedBytes = AtomicLong(0L)
+            val directDownloadClaims = ConcurrentHashMap.newKeySet<Int>()
+            val isProgressive = item.category == BackupCategory.VIDEO.name ||
+                item.category == BackupCategory.MUSIC.name
+
+            suspend fun downloadPartDirect(part: BackupPartEntity, claim: PartClaim?) {
+                if (claim == null && !directDownloadClaims.add(part.partIndex)) {
+                    // Worker lain sudah mengunduh langsung part ini.
+                    while (part.partIndex !in downloadedPartsByIndex) {
+                        coroutineContext.ensureActive()
+                        delay(100L)
+                    }
+                    return
+                }
+                val tempPartFile = File(restoreTempDir, "part_%03d.bin".format(part.partIndex))
+                tempPartFile.delete()
+                val dlRes = backupClient.downloadFileById(
+                    token = botConfig.token,
+                    fileId = part.telegramFileId,
+                    destinationFile = tempPartFile,
+                    onProgressBytes = { partBytes ->
+                        if (claim != null) {
+                            partCoordinator.reportProgress(claim, partBytes)
+                        } else {
+                            partCoordinator.seedPartProgress(
+                                effectiveItemId, part.partIndex, partBytes, partFingerprint(part)
+                            )
+                        }
+                        if (coordinatorUsable) {
+                            publishAggregatedRestoreProgress(
+                                effectiveItemId, part.partIndex,
+                                tr(
+                                    "Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram",
+                                    "Downloading part ${part.partIndex}/$effectiveTotalParts from Telegram"
+                                )
+                            )
+                        } else {
+                            val doneBytes = downloadedPartsByIndex.keys.sumOf { idx ->
+                                parts.firstOrNull { it.partIndex == idx }?.partSizeBytes ?: 0L
+                            }
+                            emitPhase(
+                                "DOWNLOADING", doneBytes + partBytes,
+                                tr(
+                                    "Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram",
+                                    "Downloading part ${part.partIndex}/$effectiveTotalParts from Telegram"
+                                ),
+                                currentPart = part.partIndex
+                            )
+                        }
+                    }
+                )
+                when (dlRes) {
+                    is TelegramApiResult.Error -> {
+                        if (claim != null) partCoordinator.release(claim)
+                        logger.log("ERROR", "RESTORE", "Gagal Mengunduh Bagian Restore: $displayName", dlRes.description)
+                        throw AbortRestorePartException(dlRes.description)
+                    }
+                    is TelegramApiResult.Success -> {
+                        val actualPartHash = IntegrityChecker.computeFileSha256(tempPartFile)
+                        if (tempPartFile.length() != part.partSizeBytes ||
+                            (part.partSha256.isNotBlank() &&
+                                !actualPartHash.equals(part.partSha256, ignoreCase = true))
+                        ) {
+                            if (claim != null) partCoordinator.release(claim)
+                            val err = "Integritas bagian ${part.partIndex}/$effectiveTotalParts tidak cocok (hash mismatch)."
+                            logger.log("ERROR", "RESTORE", "Kerusakan Bagian File: $displayName", err)
+                            throw AbortRestorePartException(err)
+                        }
+                        downloadedPartsByIndex[part.partIndex] = tempPartFile
+                        downloadedBytes.addAndGet(part.partSizeBytes)
+                        if (claim != null) {
+                            partCoordinator.markCompleted(claim, verified = part.partSha256.isNotBlank())
+                        } else {
+                            partCoordinator.seedCompleted(
+                                effectiveItemId, part.partIndex, partFingerprint(part),
+                                PartOwner.RESTORE, verified = part.partSha256.isNotBlank()
+                            )
+                        }
+                        publishAggregatedRestoreProgress(
+                            effectiveItemId, part.partIndex,
+                            tr(
+                                "Mengunduh bagian ${part.partIndex}/$effectiveTotalParts dari Telegram",
+                                "Downloading part ${part.partIndex}/$effectiveTotalParts from Telegram"
+                            ),
+                            force = true
+                        )
+                    }
+                }
+            }
+
+            // Worker klaim: pratinjau progresif aktif -> 1 worker restore dari
+            // belakang (ketemu di tengah); pratinjau foto aktif -> seed+follow
+            // saja; tanpa pratinjau -> sampai 3 worker dari depan.
+            val workerCount = if (parts.size > 1) minOf(3, parts.size) else 1
+            val photoGateStartedAt = System.currentTimeMillis()
+            coroutineScope {
+                val workers = (0 until workerCount).map { workerIndex ->
+                    async {
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            if (downloadedPartsByIndex.size >= parts.size) break
+                            val previewActive = isPreviewActiveFor(leasedIds)
+                            if (previewActive && !isProgressive &&
+                                System.currentTimeMillis() - photoGateStartedAt < 20_000L
+                            ) {
+                                // Foto/file: jangan rebut bandwidth pratinjau.
+                                for (part in parts) {
+                                    if (part.partIndex !in downloadedPartsByIndex) {
+                                        seedRestorePartFromDisk(targetItem, item, part, restoreTempDir)
+                                            ?.let { downloadedPartsByIndex[part.partIndex] = it }
+                                    }
+                                }
+                                if (downloadedPartsByIndex.size >= parts.size) break
+                                delay(250L)
+                                continue
+                            }
+                            if (previewActive && workerIndex > 0) {
+                                delay(250L)
+                                continue
+                            }
+                            when (val result = partCoordinator.claimNext(PartOwner.RESTORE, effectiveItemId)) {
+                                is ClaimResult.Claimed -> {
+                                    val part = parts.first { it.partIndex == result.claim.partIndex }
+                                    if (part.partIndex in downloadedPartsByIndex) {
+                                        partCoordinator.markCompleted(result.claim, verified = true)
+                                    } else {
+                                        downloadPartDirect(part, result.claim)
+                                    }
+                                }
+                                is ClaimResult.Follow -> {
+                                    val part = parts.first { it.partIndex == result.partIndex }
+                                    val outcome = result.outcome.await()
+                                    if (outcome is PartOutcome.Completed &&
+                                        part.partIndex !in downloadedPartsByIndex
+                                    ) {
+                                        val seeded = seedRestorePartFromDisk(
+                                            targetItem, item, part, restoreTempDir
+                                        )
+                                        if (seeded != null) {
+                                            downloadedPartsByIndex[part.partIndex] = seeded
+                                            seededBytes.addAndGet(part.partSizeBytes)
+                                            publishAggregatedRestoreProgress(
+                                                effectiveItemId, part.partIndex,
+                                                tr("Mengunduh $displayName...", "Downloading $displayName..."),
+                                                force = true
+                                            )
+                                        } else {
+                                            // Part selesai di pratinjau tapi staging-nya
+                                            // sudah dibersihkan: unduh langsung part ini.
+                                            downloadPartDirect(part, claim = null)
+                                        }
+                                    }
+                                    // Released/Abandoned: putar lagi, klaim ulang.
+                                }
+                                ClaimResult.AllCompleted -> {
+                                    // Semua part selesai menurut koordinator; pastikan
+                                    // file-nya benar-benar ada di staging restore.
+                                    var missing = false
+                                    for (part in parts) {
+                                        if (part.partIndex !in downloadedPartsByIndex) {
+                                            val seeded = seedRestorePartFromDisk(
+                                                targetItem, item, part, restoreTempDir
+                                            )
+                                            if (seeded != null) {
+                                                downloadedPartsByIndex[part.partIndex] = seeded
+                                            } else {
+                                                missing = true
+                                                downloadPartDirect(part, claim = null)
+                                            }
+                                        }
+                                    }
+                                    if (!missing || downloadedPartsByIndex.size >= parts.size) break
+                                }
+                                is ClaimResult.AlreadyCompleted -> {
+                                    val part = parts.first { it.partIndex == result.partIndex }
+                                    if (part.partIndex !in downloadedPartsByIndex) {
+                                        seedRestorePartFromDisk(targetItem, item, part, restoreTempDir)
+                                            ?.let { downloadedPartsByIndex[part.partIndex] = it }
+                                            ?: downloadPartDirect(part, claim = null)
+                                    }
+                                }
+                                is ClaimResult.Rejected -> {
+                                    // Koordinator tidak bisa dipakai (metadata berubah):
+                                    // jalur lama per part yang belum ada.
+                                    val next = parts.firstOrNull {
+                                        it.partIndex !in downloadedPartsByIndex
+                                    } ?: break
+                                    downloadPartDirect(next, claim = null)
+                                }
+                            }
+                        }
+                    }
+                }
+                workers.awaitAll()
+            }
+
+            val downloadedPartFiles = parts.map { downloadedPartsByIndex.getValue(it.partIndex) }
+            dao.updateStatus(effectiveItemId, JobStatus.ASSEMBLING.name, lastError = null)
+            val assembledFile = File(restoreTempDir, safeRestoreFileName(item.displayName, effectiveItemId))
+            val isVerified = assembleRestoreParts(
+                downloadedPartFiles, assembledFile, item, parts
+            ) { written, stage ->
+                emitPhase(
+                    stage, written,
+                    if (stage == "VERIFYING") {
+                        tr("Memverifikasi SHA-256 akhir...", "Verifying the final SHA-256...")
+                    } else {
+                        tr(
+                            "Menyusun bagian file (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})...",
+                            "Assembling file parts (${formatBytes(written)} / ${formatBytes(item.sizeBytes)})..."
+                        )
+                    },
+                    currentPart = effectiveTotalParts
+                )
+            }
+            if (!isVerified) {
+                val err = "Verifikasi SHA-256 akhir gagal! File hasil penyusunan tidak identik dengan file asli."
+                logger.log("ERROR", "RESTORE", "Verifikasi SHA-256 Gagal: $displayName", err)
+                throw AbortRestorePartException(err)
+            }
+            if (effectiveItemId in restoreDeletedItemIds) {
+                throw AbortRestorePartException(
+                    tr("Item sudah dihapus, unduhan dibatalkan.", "Item was deleted, download cancelled.")
+                )
+            }
+            emitPhase(
+                "SAVING", item.sizeBytes,
+                tr("Menyimpan ke Download/TelegramAutoBackup...", "Saving to Download/TelegramAutoBackup..."),
+                currentPart = effectiveTotalParts
+            )
+            val savedPathLabel = when (val exported = exportVerifiedToDownloads(
+                sourceFile = assembledFile,
+                item = item,
+                parts = parts,
+                forceNewCopy = forceNewCopy
+            )) {
+                is ExportResult.Success -> exported.path
+                ExportResult.HashMismatch -> throw AbortRestorePartException(
+                    tr("Verifikasi file hasil unduhan gagal saat menyimpan.", "Downloaded file verification failed while saving.")
+                )
+                is ExportResult.IoError -> throw AbortRestorePartException(exported.message)
+            }
+            val outcome = finishSuccess(
+                RestoreOutcome.FromTelegram(savedPathLabel, seededBytes.get(), downloadedBytes.get()),
+                "Disimpan di $savedPathLabel (SHA-256 cocok 100%" +
+                    if (seededBytes.get() > 0L) ", ${formatBytes(seededBytes.get())} dari cache" else "" +
+                    ")."
+            )
+            restoreTempDir.deleteRecursively()
+            return outcome
+        } catch (abort: AbortRestorePartException) {
+            runCatching {
+                BackupForegroundService.postCompletionNotification(
+                    context = context,
+                    title = tr("Unduhan gagal", "Download failed"),
+                    content = tr("$displayName: ${abort.userMessage}", "$displayName: ${abort.userMessage}"),
+                    completedFilesCount = 0,
+                    failedFilesCount = 1
+                )
+            }
+            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+                runCatching {
+                    val current = dao.getItemById(effectiveItemId)?.status
+                    if (current != JobStatus.CANCELED.name &&
+                        current != JobStatus.PAUSED.name
+                    ) {
+                        dao.updateStatus(
+                            effectiveItemId, previousStatus,
+                            lastError = "Restore gagal: ${abort.userMessage}"
+                        )
+                    }
+                }
+            }
+            recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
+            throw abort
+        } catch (ce: CancellationException) {
+            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+                runCatching {
+                    when {
+                        effectiveItemId in restoreTimeoutItemIds -> {
+                            // Timeout FGS: status tetap DOWNLOADING agar
+                            // recovery mengantrekan ulang unduhannya.
+                            restoreTimeoutItemIds.remove(effectiveItemId)
+                            dao.updateStatus(
+                                id = effectiveItemId,
+                                status = JobStatus.DOWNLOADING.name,
+                                lastError = "Unduhan dijeda batas waktu layanan, dilanjutkan otomatis."
+                            )
+                        }
+                        dao.getItemById(effectiveItemId)?.status in setOf(
+                            JobStatus.CANCELED.name, JobStatus.PAUSED.name
+                        ) -> Unit // status terminal pengguna tidak ditimpa
+                        else -> dao.updateStatus(
+                            id = effectiveItemId,
+                            status = previousStatus,
+                            lastError = "Unduhan dihentikan sementara/dibatalkan."
+                        )
+                    }
+                }
+            }
             throw ce
+        } catch (t: Throwable) {
+            // Kegagalan tak terduga tidak boleh meninggalkan status ASSEMBLING macet.
+            if (statusTouched && effectiveItemId !in restoreDeletedItemIds) {
+                runCatching {
+                    dao.updateStatus(
+                        effectiveItemId, previousStatus,
+                        lastError = "Restore gagal: ${t.message}"
+                    )
+                }
+            }
+            recordStatusTransition(effectiveItemId, TransferCanonicalStatus.FAILED.name)
+            throw t
         } finally {
+            partCoordinator.abandonAll(PartOwner.RESTORE, effectiveItemId)
+            partCoordinator.settleAllAbandoned(PartOwner.RESTORE, effectiveItemId)
+            activeRestoreSessions.remove(effectiveItemId, session)
             activeDownloadItemIds.remove(effectiveItemId)
             activeDownloadJobs.remove(effectiveItemId)
-            // Sukses: staging dibersihkan. Batal/gagal: part terverifikasi
-            // dipertahankan agar percobaan berikutnya melanjutkan, bukan dari nol.
-            if (restoreSucceeded) restoreTempDir.deleteRecursively()
-            clearActiveTransfer(effectiveItemId)
+            leases.forEach { it.close() }
+            leasedIds.forEach { releaseCacheLease(it) }
+            if (restoreSucceeded && !isPreviewActiveFor(leasedIds)) {
+                partCoordinator.forgetItem(effectiveItemId)
+            }
+            clearActiveTransfer(effectiveItemId, TransferOperationType.RESTORE)
             if (!hasActiveTransfersOrDownloads()) {
                 runCatching {
                     BackupForegroundService.notifyTransferQueueDrained(
@@ -5326,23 +6082,309 @@ class BackupAndRestoreOrchestrator(
         }
     }
 
-    private fun exportRestoredFileToPublicDownloads(
-        assembledFile: File,
-        displayName: String,
-        mimeType: String
-    ): String {
-        val safeFileName = displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank {
-            "restored_file_${System.currentTimeMillis()}"
+    /** Susun part + verifikasi; SHA kosong diverifikasi per part (sudah dicek saat unduh/seed). */
+    private suspend fun assembleRestoreParts(
+        partFiles: List<File>,
+        destinationFile: File,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>,
+        onProgress: (written: Long, stage: String) -> Unit
+    ): Boolean {
+        val expectedSize = when {
+            item.sizeBytes > 0L -> item.sizeBytes
+            else -> parts.sumOf { it.partSizeBytes }
         }
+        if (item.sha256.isNotBlank()) {
+            var stage = "ASSEMBLING"
+            return FileAssembler.assembleAndVerify(
+                orderedPartFiles = partFiles,
+                destinationFile = destinationFile,
+                expectedTotalSize = expectedSize,
+                expectedSha256 = item.sha256,
+                onProgressBytes = { written -> onProgress(written, stage) },
+                onStageChanged = { stageName ->
+                    stage = stageName
+                    onProgress(if (stageName == "VERIFYING") expectedSize else 0L, stageName)
+                }
+            )
+        }
+        // SHA utuh kosong: tiap part sudah diverifikasi hash-nya sendiri.
+        var written = 0L
+        onProgress(0L, "ASSEMBLING")
+        FileOutputStream(destinationFile).use { out ->
+            val buffer = ByteArray(128 * 1024)
+            for (partFile in partFiles) {
+                FileInputStream(partFile).use { input ->
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        coroutineContext.ensureActive()
+                        out.write(buffer, 0, read)
+                        written += read
+                        onProgress(written, "ASSEMBLING")
+                    }
+                }
+            }
+            out.flush()
+        }
+        onProgress(expectedSize, "VERIFYING")
+        val ok = written == expectedSize
+        if (!ok) destinationFile.delete()
+        return ok
+    }
+
+    /**
+     * Seed satu part restore dari disk: staging restore terverifikasi, atau
+     * part .ok pratinjau (target/efektif) disalin sambil hash. Null bila tidak ada.
+     */
+    private suspend fun seedRestorePartFromDisk(
+        targetItem: BackupItemEntity,
+        item: BackupItemEntity,
+        part: BackupPartEntity,
+        restoreTempDir: File
+    ): File? {
+        val dest = File(restoreTempDir, "part_%03d.bin".format(part.partIndex))
+        suspend fun verify(file: File): Boolean =
+            file.isFile && file.length() == part.partSizeBytes &&
+                (part.partSha256.isBlank() ||
+                    IntegrityChecker.computeFileSha256(file)
+                        .equals(part.partSha256, ignoreCase = true))
+
+        if (verify(dest)) {
+            partCoordinator.seedCompleted(
+                item.id, part.partIndex, partFingerprint(part), PartOwner.RESTORE, verified = true
+            )
+            return dest
+        }
+        val previewDirs = listOf(targetItem.id, item.id).distinct().map {
+            File(context.cacheDir, "preview_staging/$it")
+        }
+        for (dir in previewDirs) {
+            val source = File(dir, "part_%03d.bin".format(part.partIndex))
+            val okMarker = File(dir, "part_%03d.ok".format(part.partIndex))
+            if (!okMarker.exists() || !source.isFile || source.length() != part.partSizeBytes) {
+                continue
+            }
+            val tmp = File(
+                restoreTempDir,
+                "part_%03d.bin.seedtmp-${System.nanoTime()}".format(part.partIndex)
+            )
+            val copiedOk = runCatching {
+                source.inputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 128 * 1024) }
+                }
+                verify(tmp)
+            }.getOrDefault(false)
+            if (copiedOk) {
+                dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                partCoordinator.seedCompleted(
+                    item.id, part.partIndex, partFingerprint(part), PartOwner.PREVIEW, verified = true
+                )
+                return dest
+            }
+            tmp.delete()
+        }
+        return null
+    }
+
+    /** Kandidat cache pratinjau lengkap (ukuran cocok) untuk target/efektif. */
+    private fun findCompletePreviewCacheCandidate(
+        targetItem: BackupItemEntity,
+        item: BackupItemEntity
+    ): File? {
+        if (item.sizeBytes <= 0L) return null
+        val names = listOf(
+            safeRestoreFileName(targetItem.displayName, targetItem.id),
+            safeRestoreFileName(item.displayName, item.id)
+        ).distinct()
+        for (id in listOf(targetItem.id, item.id).distinct()) {
+            for (name in names) {
+                val candidate = File(context.cacheDir, "collection_preview/$id/$name")
+                if (candidate.isFile && candidate.length() == item.sizeBytes) {
+                    return candidate
+                }
+            }
+        }
+        return null
+    }
+
+    /** Hapus file Downloads yang terlanjur terpublikasi sebelum guard delete. */
+    private fun deleteExportedDownload(path: String, item: BackupItemEntity) {
+        runCatching {
+            if (path.startsWith("/")) {
+                File(path).delete()
+                return
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+            val name = path.substringAfterLast('/')
+            val resolver = context.contentResolver
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            resolver.query(
+                collection,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
+                    "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
+                arrayOf(
+                    name,
+                    "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup/",
+                    "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup"
+                ),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                while (cursor.moveToNext()) {
+                    resolver.delete(
+                        ContentUris.withAppendedId(collection, cursor.getLong(idIdx)),
+                        null, null
+                    )
+                }
+            }
+        }
+    }
+
+    /** Bukti file sudah di Download/TelegramAutoBackup: nama+ukuran+SHA cocok. */
+    private suspend fun findAlreadyDownloadedPath(
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>
+    ): String? {
+        val safeFileName = safeRestoreFileName(item.displayName, item.id)
+        // restoredPath absolut (fallback folder app) yang masih ada + hash cocok.
+        item.restoredPath?.takeIf { it.startsWith("/") }?.let { path ->
+            val file = File(path)
+            if (file.isFile && file.length() == item.sizeBytes &&
+                verifyFileAgainstItem(file, item, parts)
+            ) {
+                return path
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val projection = arrayOf(
+            MediaStore.Downloads._ID,
+            MediaStore.Downloads.DISPLAY_NAME,
+            MediaStore.Downloads.SIZE,
+            MediaStore.Downloads.IS_PENDING
+        )
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
+            "${MediaStore.Downloads.SIZE} = ? AND " +
+            "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)"
+        val args = arrayOf(
+            safeFileName,
+            item.sizeBytes.toString(),
+            "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup/",
+            "${Environment.DIRECTORY_DOWNLOADS}/TelegramAutoBackup"
+        )
+        val candidates = runCatching {
+            resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                val pendingIdx = cursor.getColumnIndexOrThrow(MediaStore.Downloads.IS_PENDING)
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(
+                            Triple(
+                                cursor.getLong(idIdx),
+                                cursor.getString(nameIdx),
+                                cursor.getInt(pendingIdx)
+                            )
+                        )
+                    }
+                }.sortedBy { it.third }
+            } ?: emptyList()
+        }.getOrDefault(emptyList())
+        for ((id, name, _) in candidates) {
+            val uri = ContentUris.withAppendedId(collection, id)
+            val hashOk = runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    verifyStreamAgainstItem(input, item, parts)
+                } ?: false
+            }.getOrDefault(false)
+            if (hashOk) {
+                return "Download/TelegramAutoBackup/${name ?: safeFileName}"
+            }
+        }
+        return null
+    }
+
+    private suspend fun verifyFileAgainstItem(
+        file: File,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>
+    ): Boolean = runCatching {
+        FileInputStream(file).use { verifyStreamAgainstItem(it, item, parts) }
+    }.getOrDefault(false)
+
+    /**
+     * Verifikasi stream terhadap SHA utuh; bila SHA kosong, terhadap hash
+     * tiap part pada offset kumulatifnya (kekuatan setara).
+     */
+    private fun verifyStreamAgainstItem(
+        input: java.io.InputStream,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>
+    ): Boolean {
+        val buffer = ByteArray(128 * 1024)
+        if (item.sha256.isNotBlank()) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+                total += read
+            }
+            val sizeOk = item.sizeBytes <= 0L || total == item.sizeBytes
+            return sizeOk && IntegrityChecker.bytesToHex(digest.digest())
+                .equals(item.sha256, ignoreCase = true)
+        }
+        if (parts.isEmpty() || parts.any { it.partSha256.isBlank() }) return false
+        for (part in parts.sortedBy { it.partIndex }) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var remaining = part.partSizeBytes
+            while (remaining > 0L) {
+                val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = input.read(buffer, 0, toRead)
+                if (read <= 0) return false
+                digest.update(buffer, 0, read)
+                remaining -= read
+            }
+            if (!IntegrityChecker.bytesToHex(digest.digest())
+                    .equals(part.partSha256, ignoreCase = true)
+            ) {
+                return false
+            }
+        }
+        return input.read() == -1
+    }
+
+    private sealed class ExportResult {
+        data class Success(val path: String) : ExportResult()
+        data object HashMismatch : ExportResult()
+        data class IoError(val message: String) : ExportResult()
+    }
+
+    /**
+     * Ekspor ke Download/TelegramAutoBackup sambil hash satu pass. Hash tidak
+     * cocok dibedakan dari kegagalan IO; file pending selalu dibersihkan,
+     * tidak ada salinan setengah terpublikasi.
+     */
+    private suspend fun exportVerifiedToDownloads(
+        sourceFile: File,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>,
+        forceNewCopy: Boolean
+    ): ExportResult {
+        val safeFileName = safeRestoreFileName(item.displayName, item.id)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
-            // Gunakan application/octet-stream bila file tidak memiliki ekstensi atau berekstensi kustom
-            // agar MediaStore Android tidak menambahkan ekstensi tambahan (.bin/.txt) pada DISPLAY_NAME asli.
             val ext = UniversalFileFormatResolver.extractExtension(safeFileName)
-            val mediaStoreMime = if (ext.isEmpty() || mimeType.isBlank()) {
+            val mediaStoreMime = if (ext.isEmpty() || item.mimeType.isBlank()) {
                 "application/octet-stream"
             } else {
-                mimeType
+                item.mimeType
             }
             val contentValues = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeFileName)
@@ -5353,46 +6395,159 @@ class BackupAndRestoreOrchestrator(
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val targetUri = runCatching { resolver.insert(collection, contentValues) }.getOrNull()
             if (targetUri != null) {
-                val writtenOk = runCatching {
-                    val outStream = resolver.openOutputStream(targetUri) ?: return@runCatching false
+                var hashMismatch = false
+                val writtenOk = try {
+                    val outStream = resolver.openOutputStream(targetUri)
+                        ?: throw IllegalStateException("Tidak bisa membuka output Downloads")
                     outStream.use { out ->
-                        FileInputStream(assembledFile).use { input ->
-                            val copied = input.copyTo(out, 64 * 1024)
-                            out.flush()
-                            copied == assembledFile.length()
+                        FileInputStream(sourceFile).use { input ->
+                            val ok = copyAndVerifyStream(input, out, item, parts)
+                            if (!ok) hashMismatch = true
+                            ok
                         }
                     }
-                }.getOrDefault(false)
-                if (writtenOk) {
-                    contentValues.clear()
-                    contentValues.put(MediaStore.Downloads.IS_PENDING, 0)
-                    contentValues.put(MediaStore.Downloads.SIZE, assembledFile.length())
-                    resolver.update(targetUri, contentValues, null, null)
-                    return "Download/TelegramAutoBackup/$safeFileName"
-                } else {
+                } catch (ce: CancellationException) {
                     runCatching { resolver.delete(targetUri, null, null) }
+                    throw ce
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(targetUri, null, null) }
+                    return ExportResult.IoError(t.message ?: "Gagal menulis ke Downloads")
                 }
+                if (!writtenOk) {
+                    runCatching { resolver.delete(targetUri, null, null) }
+                    return if (hashMismatch) ExportResult.HashMismatch
+                    else ExportResult.IoError("Gagal menulis ke Downloads")
+                }
+                contentValues.clear()
+                contentValues.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentValues.put(MediaStore.Downloads.SIZE, sourceFile.length())
+                val updated = runCatching {
+                    resolver.update(targetUri, contentValues, null, null)
+                }.getOrDefault(0)
+                if (updated <= 0) {
+                    runCatching { resolver.delete(targetUri, null, null) }
+                    return ExportResult.IoError("MediaStore menolak publikasi file")
+                }
+                val actualName = runCatching {
+                    resolver.query(
+                        targetUri,
+                        arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                        null, null, null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull() ?: safeFileName
+                return ExportResult.Success("Download/TelegramAutoBackup/$actualName")
             }
         }
 
-        // Fallback ke direktori unduhan aplikasi dengan nama file & ekstensi asli yang dipertahankan 100%
+        // Fallback folder unduhan aplikasi: temp + rename, tanpa overwrite in-place.
         val appDownloads = File(
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
             "TelegramAutoBackup"
         ).apply { mkdirs() }
         var finalDest = File(appDownloads, safeFileName)
-        if (finalDest.exists() && finalDest.length() != assembledFile.length()) {
+        if (finalDest.exists() && !forceNewCopy &&
+            finalDest.length() == sourceFile.length()
+        ) {
+            val sameHash = runCatching {
+                FileInputStream(finalDest).use { verifyStreamAgainstItem(it, item, parts) }
+            }.getOrDefault(false)
+            if (sameHash) return ExportResult.Success(finalDest.absolutePath)
+        }
+        if (finalDest.exists()) {
             val dotIdx = safeFileName.lastIndexOf('.')
             val baseName = if (dotIdx > 0) safeFileName.substring(0, dotIdx) else safeFileName
             val extSuffix = if (dotIdx > 0) safeFileName.substring(dotIdx) else ""
             var suffixCounter = 1
-            while (finalDest.exists() && finalDest.length() != assembledFile.length() && suffixCounter <= 100) {
+            while (finalDest.exists() && suffixCounter <= 100) {
                 finalDest = File(appDownloads, "$baseName ($suffixCounter)$extSuffix")
                 suffixCounter++
             }
         }
-        assembledFile.copyTo(finalDest, overwrite = true)
-        return finalDest.absolutePath
+        val tempDest = File(appDownloads, ".${finalDest.name}.tmp-${System.nanoTime()}")
+        var hashMismatch = false
+        val writtenOk = try {
+            FileOutputStream(tempDest).use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    val ok = copyAndVerifyStream(input, out, item, parts)
+                    if (!ok) hashMismatch = true
+                    ok
+                }
+            }
+        } catch (ce: CancellationException) {
+            tempDest.delete()
+            throw ce
+        } catch (t: Throwable) {
+            tempDest.delete()
+            return ExportResult.IoError(t.message ?: "Gagal menulis file unduhan")
+        }
+        if (!writtenOk) {
+            tempDest.delete()
+            return if (hashMismatch) ExportResult.HashMismatch
+            else ExportResult.IoError("Gagal menulis file unduhan")
+        }
+        val renamed = runCatching {
+            if (!tempDest.renameTo(finalDest)) {
+                tempDest.copyTo(finalDest, overwrite = false)
+                tempDest.delete()
+            }
+            true
+        }.getOrDefault(false)
+        if (!renamed) {
+            tempDest.delete()
+            return ExportResult.IoError("Gagal memindahkan file unduhan ke tujuan")
+        }
+        return ExportResult.Success(finalDest.absolutePath)
+    }
+
+    /** Salin sambil verifikasi SHA utuh / hash per part; false bila tidak cocok. */
+    private suspend fun copyAndVerifyStream(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        item: BackupItemEntity,
+        parts: List<BackupPartEntity>
+    ): Boolean {
+        val buffer = ByteArray(128 * 1024)
+        if (item.sha256.isNotBlank()) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                coroutineContext.ensureActive()
+                output.write(buffer, 0, read)
+                digest.update(buffer, 0, read)
+                total += read
+            }
+            output.flush()
+            val sizeOk = item.sizeBytes <= 0L || total == item.sizeBytes
+            return sizeOk && IntegrityChecker.bytesToHex(digest.digest())
+                .equals(item.sha256, ignoreCase = true)
+        }
+        if (parts.isEmpty() || parts.any { it.partSha256.isBlank() }) {
+            // Tanpa hash apa pun isi tidak bisa dibuktikan: jangan klaim
+            // terverifikasi, perlakukan sebagai tidak cocok.
+            return false
+        }
+        for (part in parts.sortedBy { it.partIndex }) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var remaining = part.partSizeBytes
+            while (remaining > 0L) {
+                val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = input.read(buffer, 0, toRead)
+                if (read <= 0) return false
+                output.write(buffer, 0, read)
+                digest.update(buffer, 0, read)
+                remaining -= read
+            }
+            if (!IntegrityChecker.bytesToHex(digest.digest())
+                    .equals(part.partSha256, ignoreCase = true)
+            ) {
+                return false
+            }
+        }
+        output.flush()
+        return input.read() == -1
     }
 
     // =========================================================================
@@ -6919,9 +8074,32 @@ class BackupAndRestoreOrchestrator(
             File(context.cacheDir, "backup_staging")
         )
 
+        // Folder per-item yang sedang dipakai restore/pratinjau (lease)
+        // dilewati: clear tidak boleh menyabotase unduhan aktif.
         for (folder in cacheFolders) {
             runCatching {
-                if (folder.exists()) {
+                if (!folder.exists()) return@runCatching
+                if (folder.name == "backup_staging" && hasActiveTransfersOrDownloads()) {
+                    return@runCatching
+                }
+                val perItem = folder.name == "collection_preview" ||
+                    folder.name == "preview_staging"
+                if (perItem) {
+                    // Cek lease per direktori tepat sebelum hapus, bukan
+                    // snapshot: restore yang baru mulai tetap terlindungi.
+                    val leasedIds = partCoordinator.leasedItemIds() + cacheInUseIds.keys +
+                        activeRestoreSessions.keys
+                    folder.listFiles()?.forEach { itemDir ->
+                        if (itemDir.name in leasedIds || isCacheInUse(itemDir.name)) {
+                            return@forEach
+                        }
+                        itemDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                            freedBytes += file.length()
+                            deletedCount++
+                        }
+                        itemDir.deleteRecursively()
+                    }
+                } else {
                     folder.walkTopDown().filter { it.isFile }.forEach { file ->
                         freedBytes += file.length()
                         deletedCount++
@@ -6966,7 +8144,9 @@ class BackupAndRestoreOrchestrator(
             CollectionCoverMemoryCache.clear()
         }
 
-        _progressiveStreamMap.value = emptyMap()
+        if (activeRestoreSessions.isEmpty() && cacheInUseIds.isEmpty()) {
+            _progressiveStreamMap.value = emptyMap()
+        }
         preferences.recordCacheClearedTime(System.currentTimeMillis())
 
         if (deletedCount > 0 || !isAutoTriggered) {
@@ -7054,6 +8234,7 @@ class BackupAndRestoreOrchestrator(
         }
 
         previewDir.listFiles()?.forEach { itemDir ->
+            if (isCacheInUse(itemDir.name)) return@forEach
             val files = itemDir.walkTopDown().filter { it.isFile }.toList()
             val newestModified = files.maxOfOrNull { it.lastModified() } ?: itemDir.lastModified()
             if (newestModified > 0L && (nowMillis - newestModified) >= intervalMs) {
@@ -7064,6 +8245,7 @@ class BackupAndRestoreOrchestrator(
         val stagingRoot = File(context.cacheDir, "preview_staging")
         if (stagingRoot.exists()) {
             stagingRoot.listFiles()?.forEach { itemStagingDir ->
+                if (isCacheInUse(itemStagingDir.name)) return@forEach
                 val files = itemStagingDir.walkTopDown().filter { it.isFile }.toList()
                 val newestModified = files.maxOfOrNull { it.lastModified() } ?: itemStagingDir.lastModified()
                 if (newestModified > 0L && (nowMillis - newestModified) >= intervalMs) {
@@ -7371,6 +8553,12 @@ class BackupAndRestoreOrchestrator(
         try {
             val dbItem = dao.getItemById(targetItem.id)
             val effectiveItem = dbItem ?: targetItem
+            if (mode != DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER) {
+                // Restore aktif dibatalkan: tidak boleh menghidupkan baris terhapus.
+                cancelRestoreDownloadsForItems(
+                    collectDeleteCandidateItems(listOf(effectiveItem))
+                )
+            }
 
             when (mode) {
                 DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER -> {
@@ -7644,6 +8832,11 @@ class BackupAndRestoreOrchestrator(
 
             val allDbById = dao.getAllItemsSnapshot().associateBy { it.id }
             val effectiveTargets = uniqueTargets.map { target -> allDbById[target.id] ?: target }
+            if (mode != DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER) {
+                cancelRestoreDownloadsForItems(
+                    collectDeleteCandidateItems(effectiveTargets, allDbById.values.toList())
+                )
+            }
 
             when (mode) {
                 DeleteCollectionMode.DELETE_LOCAL_ONLY_KEEP_COVER -> {
