@@ -244,6 +244,7 @@ import com.example.data.db.BackupPartEntity
 import com.example.data.db.CollectionBackupBadgeState
 import com.example.data.db.collectionBadgeState
 import com.example.ui.DownloadButtonState
+import com.example.ui.isCloudOnlyBadge
 import com.example.ui.DuplicateConfirmDialogState
 import com.example.ui.InAppMediaPreviewState
 import com.example.ui.PairingDialogUiState
@@ -6590,7 +6591,11 @@ fun BackupItemDetailDialog(
     val dateFormat = SimpleDateFormat("dd MMM yyyy HH:mm:ss", Locale.forLanguageTag(tr("id-ID", "en-US")))
     val badgeState = item.collectionBadgeState
     val effectiveCloudOnly = badgeState == CollectionBackupBadgeState.SUDAH_BACKUP &&
-        (isCloudOnly || item.sourceUri.startsWith("deleted_local://") || item.sourceUri.isBlank())
+        isCloudOnlyBadge(
+            isMissingLocal = isCloudOnly,
+            sourceUri = item.sourceUri,
+            restoredPath = item.restoredPath
+        )
 
     Dialog(onDismissRequest = onDismiss) {
         LiquidGlassCard(
@@ -6747,7 +6752,11 @@ fun DeleteCollectionItemDialog(
     val glass = LocalLiquidGlassColors.current
     val badgeState = item.collectionBadgeState
     val isBackedUp = badgeState == CollectionBackupBadgeState.SUDAH_BACKUP
-    val hasLocalSource = !isCloudOnly && !item.sourceUri.startsWith("deleted_local://") && item.sourceUri.isNotBlank()
+    // Salinan Downloads juga file lokal yang bisa dihapus di HP saja.
+    val hasLocalSource = !isCloudOnly && (
+        (!item.sourceUri.startsWith("deleted_local://") && item.sourceUri.isNotBlank()) ||
+            !item.restoredPath.isNullOrBlank()
+        )
 
     Dialog(onDismissRequest = onDismiss) {
         LiquidGlassCard(
@@ -6847,9 +6856,11 @@ fun BatchDeleteCollectionItemsDialog(
     val localBackedUpCount = remember(items, missingLocalItemIds) {
         items.count {
             it.collectionBadgeState == CollectionBackupBadgeState.SUDAH_BACKUP &&
-                it.id !in missingLocalItemIds &&
-                !it.sourceUri.startsWith("deleted_local://") &&
-                it.sourceUri.isNotBlank()
+                !isCloudOnlyBadge(
+                    isMissingLocal = it.id in missingLocalItemIds,
+                    sourceUri = it.sourceUri,
+                    restoredPath = it.restoredPath
+                )
         }
     }
 
