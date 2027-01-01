@@ -12,11 +12,18 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.1.1** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.1.2** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.1.2
+
+- **unduh asli nggak ngulang dari nol lagi** — foto/video/lagu cloud yang sudah kamu buka sampai utuh langsung disimpan dari cache pratinjau, sudah diverifikasi hash-nya, tanpa unduh ulang dari telegram. baru nonton sebagian? bagian yang sudah keunduh jadi modal, persennya mulai dari situ, sisanya dibagi pratinjau dari depan dan unduhan dari belakang sampai ketemu di tengah.
+- **tombol unduh asli ada responnya** — ditekan langsung berubah jadi persen unduhan dan nggak bisa ditekan berulang selama jalan. file yang sudah ada di perangkat nggak diunduh ulang dan nggak melahirkan salinan (1), (2) lagi.
+- **status lokal/cloud nggak lelet lagi** — habis download, labelnya langsung Lokal + Cloud. file lokal dihapus lewat keepbox, labelnya balik Hanya di Cloud, tombolnya balik Unduh Asli, dan salinan di folder Download ikut terhapus beneran.
+- widget responsif, apk 41,3 MB, dan kawan-kawannya dari v2.1.1 di bawah ini tetap ada.
 
 ## yang baru di v2.1.1
 
