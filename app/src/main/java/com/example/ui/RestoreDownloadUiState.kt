@@ -146,7 +146,9 @@ fun restoreDedupeKey(
  *    lands on [DownloadButtonState.AlreadyOnDevice] when the item is also
  *    restored/on-device, or back to the rules below otherwise.
  * 4. Session [RestoreSessionState.Failed] — retryable failure.
- * 5. [restoredPathExists] or [statusRestored] — already restored here.
+ * 5. [restoredPathExists] and not [isCloudOnly] — a downloaded copy is
+ *    proven present. [statusRestored] alone is only a database flag: after
+ *    the copy is deleted it must not lock the button on "On Device".
  * 6. [hasLocalOriginal] and not [isCloudOnly] — the original never left
  *    this device, so there is nothing to download.
  * 7. [DownloadButtonState.Idle].
@@ -185,7 +187,7 @@ fun deriveDownloadButtonState(
         return DownloadButtonState.Failed
     }
 
-    if (restoredPathExists || statusRestored) {
+    if (restoredPathExists && !isCloudOnly) {
         return DownloadButtonState.AlreadyOnDevice
     }
 
@@ -214,6 +216,61 @@ private fun RestoreActiveProgress.toButtonState(): DownloadButtonState {
         RestorePhase.SAVING -> DownloadButtonState.Saving
     }
 }
+
+
+/**
+ * Single cloud-only truth for badges/labels: an item is cloud-only when the
+ * local-presence scan says it is missing, or when its original source is
+ * gone (deleted-local marker / blank) AND no downloaded copy is recorded.
+ * A recorded [restoredPath] cancels the deleted-local veto, so a file saved
+ * to Download/TelegramAutoBackup reads "Local + Cloud" even though its
+ * original gallery source was deleted earlier. The missing set still wins:
+ * it is refreshed against the restored copy itself, so a stale restoredPath
+ * whose copy was deleted externally returns to cloud-only.
+ */
+fun isCloudOnlyBadge(
+    isMissingLocal: Boolean,
+    sourceUri: String,
+    restoredPath: String?
+): Boolean {
+    if (isMissingLocal) return true
+    val originalGone = sourceUri.isBlank() || sourceUri.startsWith("deleted_local://")
+    return originalGone && restoredPath.isNullOrBlank()
+}
+
+/**
+ * Whether local presence is proven by either the original source file or a
+ * verified downloaded copy. Missing-local means neither is present.
+ */
+fun hasLocalPresenceEvidence(
+    originalPresent: Boolean,
+    restoredCopyPresent: Boolean
+): Boolean = originalPresent || restoredCopyPresent
+
+/**
+ * Display name of the downloaded copy recorded in [restoredPath]
+ * (e.g. "Download/TelegramAutoBackup/photo (1).jpg" -> "photo (1).jpg",
+ * or an absolute app-folder path). Falls back to [fallbackName] when the
+ * recorded path carries no usable name segment.
+ */
+fun restoredCopyDisplayName(restoredPath: String?, fallbackName: String): String? {
+    val segment = restoredPath
+        ?.trim()
+        ?.trimEnd('/')
+        ?.substringAfterLast('/')
+        ?.trim()
+        .orEmpty()
+    if (segment.isNotEmpty() && !segment.contains("://")) return segment
+    return fallbackName.trim().takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Status after the local copy is deleted (cloud backup kept): a restored
+ * item returns to plain backed-up so no surface keeps claiming the file is
+ * on device. Every other status is untouched.
+ */
+fun statusAfterLocalDelete(status: String): String =
+    if (status == "RESTORED") "COMPLETED" else status
 
 /** Whether a cached full-size preview file can be saved as the original. */
 enum class CacheReuseDecision {
