@@ -18,7 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -45,6 +47,8 @@ import com.example.data.db.BackupCategory
 import com.example.data.db.BackupDatabase
 import com.example.data.db.BackupItemEntity
 import com.example.data.db.BackupPartEntity
+import com.example.data.db.CollectionHiddenItemEntity
+import com.example.data.db.collectionItemKey
 import com.example.data.db.JobStatus
 import com.example.data.prefs.AppPreferencesRepository
 import com.example.data.prefs.BackupSettingsState
@@ -403,19 +407,42 @@ class Stage8AnrAndMultiSelectTest {
     }
 
     @Test
-    fun `CollectionScreen multi-select bar supports Select All and triggers BatchDeleteCollectionItemsDialog`() {
+    fun `CollectionScreen multi-select date circle completes and releases one date and eye-off replaces select all`() {
+        // Tanggal tetap tengah hari agar kunci hari stabil di zona mana pun.
+        val dayCal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.JANUARY, 15, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val dayTs = dayCal.timeInMillis
+        val dayKey = "%04d%02d%02d".format(
+            java.util.Locale.US,
+            dayCal.get(java.util.Calendar.YEAR),
+            dayCal.get(java.util.Calendar.MONTH) + 1,
+            dayCal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
         val items = listOf(
-            createSampleItem("ui_1", "file:///tmp/photo_1.jpg", "photo_1.jpg", "image/jpeg", BackupCategory.PHOTO.name, JobStatus.COMPLETED, 100L),
-            createSampleItem("ui_2", "file:///tmp/video_2.mp4", "video_2.mp4", "video/mp4", BackupCategory.VIDEO.name, JobStatus.COMPLETED, 200L),
+            createSampleItem("ui_1", "file:///tmp/photo_1.jpg", "photo_1.jpg", "image/jpeg", BackupCategory.PHOTO.name, JobStatus.COMPLETED, 100L)
+                .copy(createdAt = dayTs, updatedAt = dayTs, backedUpAt = dayTs),
+            createSampleItem("ui_2", "file:///tmp/video_2.mp4", "video_2.mp4", "video/mp4", BackupCategory.VIDEO.name, JobStatus.COMPLETED, 200L)
+                .copy(createdAt = dayTs - 60_000L, updatedAt = dayTs, backedUpAt = dayTs),
             createSampleItem("ui_3", "file:///tmp/music_3.mp3", "music_3.mp3", "audio/mpeg", BackupCategory.MUSIC.name, JobStatus.QUEUED, 300L)
+                .copy(createdAt = dayTs - 120_000L, updatedAt = dayTs, backedUpAt = null),
+            createSampleItem("ui_4", "file:///tmp/photo_4.jpg", "photo_4.jpg", "image/jpeg", BackupCategory.PHOTO.name, JobStatus.COMPLETED, 400L)
+                .copy(
+                    createdAt = dayTs - 86_400_000L,
+                    updatedAt = dayTs - 86_400_000L,
+                    backedUpAt = dayTs - 86_400_000L
+                )
         )
         var confirmedMode: DeleteCollectionMode? = null
         var confirmedCount = 0
+        var hideSelectedClicks = 0
 
         composeTestRule.setContent {
             var selectedTab by remember { mutableStateOf(CollectionTab.ALL) }
             var multiSelectMode by remember { mutableStateOf(true) }
-            var selectedIds by remember { mutableStateOf(setOf("ui_1")) }
+            // Sebagian tanggal 15 terpilih + satu item tanggal lain.
+            var selectedIds by remember { mutableStateOf(setOf("ui_1", "ui_4")) }
             var dialogItems by remember { mutableStateOf<List<BackupItemEntity>>(emptyList()) }
 
             TelegramAutoBackupTheme {
@@ -439,10 +466,13 @@ class Stage8AnrAndMultiSelectTest {
                     onToggleItemSelection = { item ->
                         selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
                     },
-                    onSelectAllClick = { visible ->
-                        val visibleIds = visible.mapTo(LinkedHashSet()) { it.id }
-                        selectedIds = if (visibleIds.all { it in selectedIds }) selectedIds - visibleIds else selectedIds + visibleIds
+                    onToggleDateSelection = { itemIds ->
+                        selectedIds = MainBackupViewModel.toggleDateSelectionIds(
+                            selectedIds,
+                            itemIds
+                        )
                     },
+                    onHideSelectedClick = { hideSelectedClicks++ },
                     onExitMultiSelect = {
                         multiSelectMode = false
                         selectedIds = emptySet()
@@ -469,12 +499,30 @@ class Stage8AnrAndMultiSelectTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("collection_selection_action_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("text_selected_count").assertTextContains("2 dipilih")
+        // Pilih Semua global sudah digantikan mata tertutup.
+        composeTestRule.onNodeWithTag("btn_select_all_collection").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_hide_selected_collection")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+
+        // Lingkaran tanggal sebagian -> lengkapi tanggal ini saja.
+        composeTestRule.onNodeWithTag("btn_toggle_date_$dayKey").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("text_selected_count").assertTextContains("4 dipilih")
+
+        // Penuh -> lepas tanggal ini saja, pilihan tanggal lain tetap.
+        composeTestRule.onNodeWithTag("btn_toggle_date_$dayKey").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("text_selected_count").assertTextContains("1 dipilih")
 
-        // Tap "Pilih Semua"
-        composeTestRule.onNodeWithTag("btn_select_all_collection").performClick()
+        // Lengkapi lagi lalu ketuk mata tertutup.
+        composeTestRule.onNodeWithTag("btn_toggle_date_$dayKey").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("text_selected_count").assertTextContains("3 dipilih")
+        composeTestRule.onNodeWithTag("text_selected_count").assertTextContains("4 dipilih")
+        composeTestRule.onNodeWithTag("btn_hide_selected_collection").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, hideSelectedClicks)
 
         // Open batch delete confirmation dialog
         composeTestRule.onNodeWithTag("btn_batch_delete_collection").performClick()
@@ -485,7 +533,220 @@ class Stage8AnrAndMultiSelectTest {
         composeTestRule.waitForIdle()
 
         assertEquals(DeleteCollectionMode.DELETE_FROM_COLLECTION_AND_DEVICE, confirmedMode)
-        assertEquals(3, confirmedCount)
+        assertEquals(4, confirmedCount)
+    }
+
+
+    // =========================================================================
+    // 2b. SEMBUNYI MASSAL: LINGKARAN TANGGAL + MATA TERTUTUP + URUNGKAN
+    // =========================================================================
+
+    @Test
+    fun `date selection partial completes full releases only that date`() {
+        val dateIds = listOf("d1", "d2", "d3")
+        // Kosong -> penuh, pilihan lain utuh.
+        assertEquals(
+            setOf("other", "d1", "d2", "d3"),
+            MainBackupViewModel.toggleDateSelectionIds(setOf("other"), dateIds)
+        )
+        // Sebagian -> lengkapi, bukan melepas yang sudah terpilih.
+        assertEquals(
+            setOf("other", "d1", "d2", "d3"),
+            MainBackupViewModel.toggleDateSelectionIds(setOf("other", "d2"), dateIds)
+        )
+        // Penuh -> lepas tanggal ini saja.
+        assertEquals(
+            setOf("other"),
+            MainBackupViewModel.toggleDateSelectionIds(
+                setOf("other", "d1", "d2", "d3"),
+                dateIds
+            )
+        )
+        // ID dobel di header tidak mengubah semantik.
+        assertEquals(
+            setOf("d1"),
+            MainBackupViewModel.toggleDateSelectionIds(emptySet(), listOf("d1", "d1"))
+        )
+    }
+
+    @Test
+    fun `hide plan mixed synthetic playing by id and duplicate by key unresolved distinct keys`() {
+        val dbPhoto = createSampleItem(
+            "mix_db", "file:///tmp/mix_db.jpg", "mix_db.jpg", "image/jpeg",
+            BackupCategory.PHOTO.name, JobStatus.COMPLETED, 111L
+        )
+        // Item hanya-di-perangkat: merge menghasilkan ID sintetis device_*.
+        val merged = MainBackupViewModel.mergeFilterAndSortCollectionItems(
+            dbItems = listOf(dbPhoto),
+            deviceCandidates = listOf(
+                com.example.backup.MediaCandidateSummary(
+                    uri = Uri.parse("content://media/external/images/media/4242"),
+                    displayName = "device_only.jpg",
+                    sizeBytes = 222L,
+                    mimeType = "image/jpeg",
+                    dateAddedMillis = 1_700_000_000_000L
+                )
+            ),
+            tab = CollectionTab.ALL,
+            query = "",
+            sort = SortOption.NEWEST
+        )
+        val synthetic = merged.first { it.displayName == "device_only.jpg" }
+        assertTrue(synthetic.id.startsWith("device_"))
+
+        val playing = createSampleItem(
+            "mix_song", "file:///tmp/mix_song.mp3", "mix_song.mp3", "audio/mpeg",
+            BackupCategory.MUSIC.name, JobStatus.COMPLETED, 333L
+        )
+        // Duplikat berkunci sama dengan lagu antre, ID berbeda.
+        val queuedDuplicate = playing.copy(id = "mix_song_dup")
+        val duplicateOfDb = dbPhoto.copy(id = "mix_db_dup")
+        val targets = listOf(dbPhoto, duplicateOfDb, synthetic, playing, queuedDuplicate)
+        val snapshotIds = targets.mapTo(LinkedHashSet()) { it.id } + "mix_missing"
+
+        val plan = MainBackupViewModel.planHideSelected(
+            snapshotIds = snapshotIds,
+            targets = targets,
+            queuedIds = setOf(playing.id),
+            queuedKeys = setOf(collectionItemKey(playing))
+        )
+
+        assertEquals(
+            setOf(dbPhoto.id, duplicateOfDb.id, synthetic.id),
+            plan.toHide.mapTo(HashSet()) { it.id }
+        )
+        // Diputar (id) dan duplikatnya (kunci) sama-sama dilewati.
+        assertEquals(
+            setOf(playing.id, queuedDuplicate.id),
+            plan.skippedPlayingOrQueued.mapTo(HashSet()) { it.id }
+        )
+        assertEquals(setOf("mix_missing"), plan.unresolvedIds)
+        // Hitungan jujur per kunci unik: duplikat DB tidak dihitung dua kali.
+        assertEquals(2, plan.hiddenKeys.size)
+        assertEquals(1, plan.skippedKeys.size)
+        // Nama file tidak bocor lewat kunci rencana yang dipakai pesan.
+        assertFalse(plan.hiddenKeys.any { it.contains("mix_db.jpg") && it.contains("file:") })
+    }
+
+    @Test
+    fun `undo keys only newly inserted and selection removal preserves new skipped unresolved`() {
+        assertEquals(
+            listOf("name:new.jpg:10"),
+            MainBackupViewModel.newlyInsertedHiddenKeys(
+                listOf("name:old.jpg:10", "name:new.jpg:10"),
+                setOf("name:old.jpg:10")
+            )
+        )
+        // Pilihan baru selama proses + yang dilewati + tak teresolusi tetap.
+        assertEquals(
+            setOf("new_pick", "skipped_song", "unresolved_id"),
+            MainBackupViewModel.selectionAfterHide(
+                current = setOf("hidden_1", "new_pick", "skipped_song", "unresolved_id"),
+                hiddenIds = setOf("hidden_1")
+            )
+        )
+    }
+
+    @Test
+    fun `hidden keys chunked insert and batch delete beyond sqlite variable limit`() = runBlocking {
+        val keys = (1..950).map { "name:chunk_$it.jpg:$it" }
+        db.backupDao().insertCollectionHiddenItemsChunked(
+            keys.map { CollectionHiddenItemEntity(itemKey = it) }
+        )
+        assertEquals(950, db.backupDao().getAllCollectionHiddenItems().size)
+        db.backupDao().deleteCollectionHiddenItemsChunked(keys)
+        assertTrue(db.backupDao().getAllCollectionHiddenItems().isEmpty())
+    }
+
+    @Test
+    fun `hide selected mixed already hidden unresolved double tap then undo only new keys`() = runBlocking {
+        val alreadyHidden = createSampleItem(
+            "hide_old", "file:///tmp/hide_old.jpg", "hide_old.jpg", "image/jpeg",
+            BackupCategory.PHOTO.name, JobStatus.COMPLETED, 101L
+        )
+        val fresh = createSampleItem(
+            "hide_new", "file:///tmp/hide_new.jpg", "hide_new.jpg", "image/jpeg",
+            BackupCategory.PHOTO.name, JobStatus.COMPLETED, 202L
+        )
+        // Batch cukup besar agar jendela proses berjalan tidak balapan
+        // dengan asersi ketuk-dobel di bawah.
+        val freshBatch = (1..200).map { idx ->
+            createSampleItem(
+                "hide_batch_$idx", "file:///tmp/hide_batch_$idx.jpg",
+                "hide_batch_$idx.jpg", "image/jpeg",
+                BackupCategory.PHOTO.name, JobStatus.COMPLETED, 1_000L + idx
+            )
+        }
+        val unresolved = createSampleItem(
+            "hide_missing", "file:///tmp/hide_missing.jpg", "hide_missing.jpg",
+            "image/jpeg", BackupCategory.PHOTO.name, JobStatus.COMPLETED, 303L
+        )
+        db.backupDao().upsertItemsBatch(listOf(alreadyHidden, fresh) + freshBatch)
+        db.backupDao().insertCollectionHiddenItem(
+            CollectionHiddenItemEntity(itemKey = collectionItemKey(alreadyHidden))
+        )
+
+        val vm = createManagedViewModel()
+        delay(200L)
+        vm.enterCollectionMultiSelectWithItem(alreadyHidden)
+        vm.toggleCollectionItemSelection(fresh)
+        freshBatch.forEach { vm.toggleCollectionItemSelection(it) }
+        vm.toggleCollectionItemSelection(unresolved)
+        assertEquals(203, vm.selectedCollectionItemIds.value.size)
+
+        vm.hideSelectedCollectionItems()
+        // Guard sinkron: tombol mati seketika, ketuk kedua ditolak.
+        assertTrue(vm.isHideSelectedInFlight.value)
+        vm.hideSelectedCollectionItems()
+
+        val deadline = System.currentTimeMillis() + 4_000L
+        while ((vm.isHideSelectedInFlight.value ||
+                vm.snackbarMessage.value?.actionLabel == null) &&
+            System.currentTimeMillis() < deadline
+        ) {
+            delay(40L)
+        }
+        assertFalse(vm.isHideSelectedInFlight.value)
+        // Yang tersembunyi keluar dari pilihan; tak teresolusi tetap terpilih.
+        assertEquals(setOf(unresolved.id), vm.selectedCollectionItemIds.value)
+        assertTrue(vm.isCollectionMultiSelectMode.value)
+        val hiddenKeys = db.backupDao().getAllCollectionHiddenItems()
+            .mapTo(HashSet()) { it.itemKey }
+        assertEquals(202, hiddenKeys.size)
+        assertTrue(collectionItemKey(alreadyHidden) in hiddenKeys)
+        assertTrue(collectionItemKey(fresh) in hiddenKeys)
+        val snackbar = vm.snackbarMessage.value
+        assertNotNull(snackbar)
+        assertNotNull(snackbar!!.actionLabel)
+        // Pesan hitungan saja, tanpa nama file. Hitungan jujur: 201
+        // baru disembunyikan, 1 sudah tersembunyi sebelumnya.
+        assertTrue(snackbar.message.contains("201 file disembunyikan"))
+        assertTrue(snackbar.message.contains("1 file sudah tersembunyi sebelumnya"))
+        assertFalse(snackbar.message.contains("hide_new.jpg"))
+        assertFalse(snackbar.message.contains("hide_old.jpg"))
+
+        // Urungkan hanya kunci baru batch ini; yang lama tetap tersembunyi.
+        vm.undoHideSelected(snackbar.id)
+        val undoDeadline = System.currentTimeMillis() + 4_000L
+        while (db.backupDao().getAllCollectionHiddenItems()
+                .any { it.itemKey == collectionItemKey(fresh) } &&
+            System.currentTimeMillis() < undoDeadline
+        ) {
+            delay(40L)
+        }
+        assertEquals(
+            setOf(collectionItemKey(alreadyHidden)),
+            db.backupDao().getAllCollectionHiddenItems()
+                .mapTo(HashSet()) { it.itemKey }
+        )
+        // Token sekali pakai: urungkan lagi dengan id sama tidak berbuat apa-apa.
+        vm.undoHideSelected(snackbar.id)
+        delay(150L)
+        assertEquals(
+            setOf(collectionItemKey(alreadyHidden)),
+            db.backupDao().getAllCollectionHiddenItems()
+                .mapTo(HashSet()) { it.itemKey }
+        )
     }
 
     // =========================================================================
