@@ -1,5 +1,10 @@
 ## Catatan Rilis
 
+### v2.1.5-beta.3 (Build 297)
+- **Pilih per tanggal di Koleksi:** pada mode Pilih Banyak, setiap header tanggal kini memiliki lingkaran kecil di samping jumlah item. Lingkaran kosong berarti belum ada item tanggal itu yang dipilih, titik di tengah berarti sebagian, dan centang penuh berarti semuanya terpilih. Mengetuk lingkaran yang sebagian akan melengkapi pilihan tanggal tersebut, sedangkan mengetuk lingkaran yang penuh hanya membatalkan pilihan tanggal itu tanpa mengganggu pilihan dari tanggal lain.
+- **Sembunyikan banyak file sekaligus:** tombol Pilih Semua pada bilah Pilih Banyak digantikan ikon mata tertutup untuk memasukkan seluruh file terpilih ke File Tersembunyi dalam satu proses, termasuk file yang hanya ada di perangkat dan belum dicadangkan. Tombol tidak dapat ditekan berulang selama proses berjalan. Lagu yang sedang diputar atau berada dalam antrean tidak ikut disembunyikan dan tetap terpilih, begitu pula pilihan yang tidak ditemukan, dengan jumlah yang dilaporkan secara jujur pada pesan hasil.
+- **Urungkan dari pesan hasil:** setelah file disembunyikan, pesan hasil menyediakan tombol Urungkan yang tampil lebih lama. Urungkan hanya menampilkan kembali file yang baru disembunyikan pada proses tersebut; file yang sudah berada di File Tersembunyi sebelumnya tetap tersembunyi. Pratinjau atau rincian file yang baru disembunyikan juga ditutup agar tidak tertinggal di layar.
+
 ### v2.1.5-beta.2 (Build 296)
 - **Tombol kini terasa hidup saat ditekan:** tombol utama, chip pilihan, tab segmen (termasuk pilihan tema), dan kartu yang bisa ditekan menyusut sedikit dan menyala glow warna tema begitu disentuh, lalu kembali dengan spring halus satu overshoot kecil. Tidak ada lagi ripple datar dan layout tidak bergeser.
 - **Switch meregang saat meluncur:** knob switch memanjang saat ditekan dan bergerak ke posisi baru, lalu membulat lagi saat menetap, jadi keadaan on/off terasa fisik.
