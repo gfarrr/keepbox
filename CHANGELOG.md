@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v2.1.5-beta.1 (Build 295)
+- **PIN dan kode Telegram kini kotak kaca Liquid Glass:** jumlah kotak menyesuaikan panjangnya — PIN 4, 5, atau 6 kotak mengikuti PIN kamu, kode Telegram selalu 6 kotak. Digit masuk dengan pop, kotak aktif menyala warna tema, PIN tetap tersamar titik, dan digit kode Telegram terlihat jelas. Layar PIN dan layar kode Telegram tetap dibedakan tegas.
+- **Lengkap langsung verifikasi:** begitu digit terakhir masuk, PIN/kode langsung diperiksa tanpa tombol tambahan. Benar: kotak melebur jadi lingkaran spinner lalu centang hijau sebelum brankas terbuka. Salah: kotak goyang merah, kosong lagi, dan siap ketik ulang. Membuat PIN baru tetap memakai tombol Lanjut karena panjangnya kamu yang menentukan, dan konfirmasi PIN mengikuti panjang PIN yang baru dibuat. PIN yang sudah ada sebelum versi ini: buka pertama kali kotaknya tumbuh mengikuti ketikan dan memakai tombol Buka, setelah itu jumlah kotaknya tetap dan verifikasi otomatis.
+- **Keypad memberi feedback tekan:** tombol angka menyusut dan menyala warna tema saat ditekan, lalu kembali dengan spring halus.
+- **Keamanan tidak berubah:** PIN tetap hash PBKDF2 di vault terenkripsi (yang dicatat hanya panjangnya untuk jumlah kotak, bukan PIN-nya), kode Telegram tetap hash, sekali pakai, 10 menit, maksimal 5 percobaan, kirim ulang tetap menunggu hitungan mundur yang terlihat tidak bisa ditekan, lockout PIN salah dan kunci ulang saat meninggalkan layar tetap berlaku, dan digit kode yang sudah diketik tetap bertahan saat pindah ke Telegram lalu kembali.
+
 ### v2.1.2 (Build 294)
 - **Tombol Unduh Asli kini memberi respons:** di penampil foto/video/musik, menu Koleksi, dan dialog rincian, tombol langsung berubah mengikuti prosesnya — Menyiapkan, Mengunduh beserta persen, Menyusun, Verifikasi, Menyimpan, lalu Tersimpan — dan tidak bisa ditekan berulang selama unduhan berjalan. Pesan proses tidak lagi tertutup di belakang penampil.
 - **Tidak ada lagi unduhan dobel:** menekan tombol berkali-kali tetap satu unduhan, termasuk lewat entri duplikat file yang sama. File yang terbukti sudah ada di Download/TelegramAutoBackup (nama, ukuran, dan SHA-256 cocok) tidak diunduh ulang dan tidak melahirkan salinan (1), (2); menu Koleksi dan rincian menyediakan Unduh Lagi eksplisit bila salinan tambahan memang diinginkan.
