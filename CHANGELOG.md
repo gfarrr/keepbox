@@ -1,5 +1,11 @@
 ## Catatan Rilis
 
+### v2.1.5-beta.2 (Build 296)
+- **Tombol kini terasa hidup saat ditekan:** tombol utama, chip pilihan, tab segmen (termasuk pilihan tema), dan kartu yang bisa ditekan menyusut sedikit dan menyala glow warna tema begitu disentuh, lalu kembali dengan spring halus satu overshoot kecil. Tidak ada lagi ripple datar dan layout tidak bergeser.
+- **Switch meregang saat meluncur:** knob switch memanjang saat ditekan dan bergerak ke posisi baru, lalu membulat lagi saat menetap, jadi keadaan on/off terasa fisik.
+- **Ikon berubah dengan pop:** hati Love membesar sesaat saat ditandai lalu menetap terisi, dan ikon play/pause player musik bermorph dengan spring saat berganti. Keadaan akhir tetap tampil di tombolnya sendiri.
+- **Tetap ringan:** Mode Performa memakai susutan jauh lebih kecil tanpa glow dan tanpa overshoot, dan semua warna mengikuti tema serta mode terang/gelap yang dipilih.
+
 ### v2.1.5-beta.1 (Build 295)
 - **PIN dan kode Telegram kini kotak kaca Liquid Glass:** jumlah kotak menyesuaikan panjangnya — PIN 4, 5, atau 6 kotak mengikuti PIN kamu, kode Telegram selalu 6 kotak. Digit masuk dengan pop, kotak aktif menyala warna tema, PIN tetap tersamar titik, dan digit kode Telegram terlihat jelas. Layar PIN dan layar kode Telegram tetap dibedakan tegas.
 - **Lengkap langsung verifikasi:** begitu digit terakhir masuk, PIN/kode langsung diperiksa tanpa tombol tambahan. Benar: kotak melebur jadi lingkaran spinner lalu centang hijau sebelum brankas terbuka. Salah: kotak goyang merah, kosong lagi, dan siap ketik ulang. Membuat PIN baru tetap memakai tombol Lanjut karena panjangnya kamu yang menentukan, dan konfirmasi PIN mengikuti panjang PIN yang baru dibuat. PIN yang sudah ada sebelum versi ini: buka pertama kali kotaknya tumbuh mengikuti ketikan dan memakai tombol Buka, setelah itu jumlah kotaknya tetap dan verifikasi otomatis.
