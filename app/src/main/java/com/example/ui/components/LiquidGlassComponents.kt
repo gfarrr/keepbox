@@ -7,6 +7,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.runtime.mutableFloatStateOf
@@ -118,6 +119,88 @@ private val BottomBarShape32 = RoundedCornerShape(32.dp)
 private val BottomPillShape24 = RoundedCornerShape(24.dp)
 private val IconBadgeShape12 = RoundedCornerShape(12.dp)
 private val SnackbarShape24 = RoundedCornerShape(24.dp)
+
+/**
+ * Pola feedback tekan bersama Keepbox (inspirasi micro-interaction
+ * "9 taps"): ditekan menyusut + glow warna tema, dilepas kembali
+ * dengan satu overshoot spring kecil lalu menetap. Tanpa ripple,
+ * tanpa geser layout (graphicsLayer saja). Mode Performa/low-end:
+ * susut jauh lebih kecil, tanpa glow, tanpa overshoot.
+ */
+@Composable
+fun Modifier.liquidPressFeedback(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    shape: Shape = ButtonShape16,
+    glowColor: Color = LocalLiquidGlassColors.current.accentCyan
+): Modifier {
+    val lowEnd = LocalLowEndRenderMode.current
+    val pressed by interactionSource.collectIsPressedAsState()
+    val active = pressed && enabled
+    val scale by animateFloatAsState(
+        targetValue = if (active) {
+            if (lowEnd) 1f - (1f - pressedScale) * 0.35f else pressedScale
+        } else {
+            1f
+        },
+        animationSpec = spring(
+            dampingRatio = if (lowEnd) 1f else 0.55f,
+            stiffness = 420f
+        ),
+        label = "liquidPressScale"
+    )
+    val glow by animateDpAsState(
+        targetValue = if (active && !lowEnd) 12.dp else 0.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "liquidPressGlow"
+    )
+    return this
+        .shadow(
+            elevation = glow,
+            shape = shape,
+            clip = false,
+            ambientColor = glowColor.copy(alpha = 0.55f),
+            spotColor = glowColor.copy(alpha = 0.55f)
+        )
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+}
+
+/**
+ * Pop ikon sekali saat keadaan berubah (Love terisi, play/pause):
+ * membesar cepat lalu spring kembali dengan satu overshoot.
+ * Keadaan akhir tetap tampil; render pertama tidak pop.
+ */
+@Composable
+fun Modifier.liquidPopOnChange(key: Any?): Modifier {
+    val lowEnd = LocalLowEndRenderMode.current
+    val scale = remember { Animatable(1f) }
+    var first by remember { mutableStateOf(true) }
+    LaunchedEffect(key) {
+        if (first) {
+            first = false
+        } else {
+            scale.animateTo(
+                targetValue = if (lowEnd) 1.10f else 1.28f,
+                animationSpec = tween(durationMillis = 90)
+            )
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = if (lowEnd) 1f else 0.45f,
+                    stiffness = 380f
+                )
+            )
+        }
+    }
+    return this.graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+    }
+}
 
 /**
  * Latar belakang utama bergaya Liquid Glass dengan shader ter-cache via drawWithCache
@@ -575,21 +658,39 @@ fun LiquidGlassCard(
         edgeShimmer = true
     )
 
+    val cardInteraction = remember { MutableInteractionSource() }
     val clickMod = when {
         onClick != null && onLongClick != null -> {
             Modifier.combinedClickable(
+                interactionSource = cardInteraction,
+                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
         }
         onClick != null -> {
-            Modifier.clickable(onClick = onClick)
+            Modifier.clickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                onClick = onClick
+            )
         }
         else -> Modifier
     }
 
     Column(
         modifier = modifier
+            .then(
+                if (onClick != null) {
+                    Modifier.liquidPressFeedback(
+                        interactionSource = cardInteraction,
+                        pressedScale = 0.985f,
+                        shape = shape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .then(surfaceModifier)
             .then(clickMod)
             .padding(contentPadding),
@@ -781,9 +882,16 @@ fun LiquidSegmentedBar(
                 Color.Transparent
             }
 
+            val segmentInteraction = remember(option.testTag, option.label) { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .liquidPressFeedback(
+                        interactionSource = segmentInteraction,
+                        pressedScale = 0.94f,
+                        shape = SegmentPillShape14,
+                        glowColor = accentColor
+                    )
                     .defaultMinSize(minHeight = 40.dp)
                     .clip(SegmentPillShape14)
                     .then(
@@ -794,7 +902,7 @@ fun LiquidSegmentedBar(
                         if (selected) Modifier.border(1.dp, pillBorder, SegmentPillShape14)
                         else Modifier
                     )
-                    .clickable { onSelect(index) }
+                    .clickable(interactionSource = segmentInteraction, indication = null) { onSelect(index) }
                     .then(if (option.testTag != null) Modifier.testTag(option.testTag) else Modifier)
                     .padding(horizontal = 8.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center
@@ -844,8 +952,15 @@ fun LiquidOptionChip(
         glass.textSecondary
     }
 
+    val chipInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .liquidPressFeedback(
+                interactionSource = chipInteraction,
+                pressedScale = 0.94f,
+                shape = PillShape50,
+                glowColor = accentColor
+            )
             .defaultMinSize(minHeight = 38.dp)
             .frostedGlassSurface(
                 shape = PillShape50,
@@ -854,7 +969,11 @@ fun LiquidOptionChip(
                 highlight = borderColor,
                 highlightBottom = borderColor.copy(alpha = borderColor.alpha * 0.5f)
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = chipInteraction,
+                indication = null,
+                onClick = onClick
+            )
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .padding(horizontal = 13.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
@@ -940,9 +1059,8 @@ fun LiquidGlassButton(
         )
     }
 
+    val buttonInteraction = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
-        enabled = enabled,
         shape = ButtonShape16,
         color = Color.Transparent,
         border = borderStroke,
@@ -957,6 +1075,12 @@ fun LiquidGlassButton(
             3.dp
         },
         modifier = modifier
+            .liquidPressFeedback(
+                interactionSource = buttonInteraction,
+                enabled = enabled,
+                pressedScale = 0.96f,
+                shape = ButtonShape16
+            )
             .minimumInteractiveComponentSize()
             .then(
                 if (isPrimary && enabled && glass.edgeShimmer) {
@@ -968,6 +1092,14 @@ fun LiquidGlassButton(
                         spotColor = glass.accentViolet.copy(alpha = 0.45f)
                     )
                 } else Modifier
+            )
+            .clip(ButtonShape16)
+            .clickable(
+                interactionSource = buttonInteraction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
             )
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -1055,8 +1187,27 @@ fun LiquidGlassSwitch(
     enabled: Boolean = true
 ) {
     val glass = LocalLiquidGlassColors.current
+    val switchInteraction = remember { MutableInteractionSource() }
+    val switchPressed by switchInteraction.collectIsPressedAsState()
+    val lowEndSwitch = LocalLowEndRenderMode.current
+    // Knob meregang saat ditekan/meluncur lalu membulat lagi menetap
+    // (prinsip toggle di reel). Mode Performa: regangan jauh lebih kecil.
+    val thumbWidth by animateDpAsState(
+        targetValue = if (switchPressed && enabled) {
+            if (lowEndSwitch) 26.dp else 30.dp
+        } else {
+            24.dp
+        },
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f),
+        label = "switchThumbStretch"
+    )
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 24.dp else 4.dp,
+        targetValue = when {
+            checked && switchPressed && enabled && !lowEndSwitch -> 18.dp
+            checked && switchPressed && enabled -> 22.dp
+            checked -> 24.dp
+            else -> 4.dp
+        },
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
         label = "switchThumb"
     )
@@ -1102,6 +1253,8 @@ fun LiquidGlassSwitch(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
+                interactionSource = switchInteraction,
+                indication = null,
                 onValueChange = onCheckedChange
             ),
         contentAlignment = Alignment.CenterStart
@@ -1109,7 +1262,7 @@ fun LiquidGlassSwitch(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(24.dp)
+                .size(width = thumbWidth, height = 24.dp)
                 .shadow(elevation = 3.dp, shape = CircleShape, clip = false)
                 .clip(CircleShape)
                 .background(
