@@ -109,6 +109,16 @@ class HiddenFilesPinManager(
 
     fun isPinEnabled(): Boolean = loadState().optString("pinHash").isNotBlank()
 
+    /**
+     * Panjang PIN (4-6) untuk jumlah kotak di layar buka kunci, atau
+     * null bila PIN dibuat sebelum metadata ini ada. Hanya angka
+     * panjang, tinggal di slot vault terenkripsi yang sama dengan
+     * hash; PIN-nya sendiri tidak pernah disimpan. PIN lama belajar
+     * panjangnya sendiri saat pertama kali berhasil diverifikasi.
+     */
+    fun pinLength(): Int? =
+        loadState().optInt("pinLength", 0).takeIf { it in 4..6 }
+
     /** Tujuan backup berupa grup/supergrup/channel (chat id negatif). */
     fun backupTargetIsGroup(): Boolean =
         (tokenStore.getBackupBotConfig()?.verifiedChatId ?: 0L) < 0L
@@ -124,6 +134,7 @@ class HiddenFilesPinManager(
         state.put("pinSalt", Base64.encodeToString(salt, Base64.NO_WRAP))
         state.put("pinHash", Base64.encodeToString(hash, Base64.NO_WRAP))
         state.put("pinIterations", PIN_ITERATIONS)
+        state.put("pinLength", pin.length)
         state.put("failCount", 0)
         state.put("lockUntilWall", 0L)
         clearOtp(state)
@@ -135,6 +146,7 @@ class HiddenFilesPinManager(
         state.remove("pinSalt")
         state.remove("pinHash")
         state.remove("pinIterations")
+        state.remove("pinLength")
         state.put("failCount", 0)
         state.put("lockUntilWall", 0L)
         clearOtp(state)
@@ -191,6 +203,9 @@ class HiddenFilesPinManager(
         val iterations = state.optInt("pinIterations", PIN_ITERATIONS).coerceAtLeast(1)
         val actual = pbkdf2(pin, salt, iterations)
         if (constantTimeEquals(actual, expected)) {
+            // PIN terbukti benar: catat panjangnya saja agar layar
+            // berikutnya tahu jumlah kotak (PIN lama belum punya).
+            state.put("pinLength", pin.length)
             state.put("failCount", 0)
             state.put("lockUntilWall", 0L)
             saveState(state)
