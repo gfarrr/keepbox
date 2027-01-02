@@ -51,7 +51,9 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -277,11 +279,25 @@ fun TelegramAutoBackupApp(viewModel: MainBackupViewModel) {
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(snackbarMessage) {
-        snackbarMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.dismissSnackbar()
+    // Snackbar terstruktur: id unik per pesan agar pesan yang sama
+    // berurutan tetap tampil lagi, dan pesan lama yang selesai tidak
+    // menghapus pesan baru. Pesan beraksi (Urungkan sembunyi massal)
+    // tampil lebih lama agar sempat diketuk.
+    LaunchedEffect(snackbarMessage?.id) {
+        val snackbar = snackbarMessage ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = snackbar.message,
+            actionLabel = snackbar.actionLabel,
+            duration = if (snackbar.actionLabel != null) {
+                SnackbarDuration.Long
+            } else {
+                SnackbarDuration.Short
+            }
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoHideSelected(snackbar.id)
         }
+        viewModel.dismissSnackbar(snackbar.id)
     }
 
     val openMultipleDocumentsLauncher = rememberLauncherForActivityResult(
@@ -966,6 +982,7 @@ private fun CollectionRoute(
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val isMultiSelectMode by viewModel.isCollectionMultiSelectMode.collectAsStateWithLifecycle()
     val selectedItemIds by viewModel.selectedCollectionItemIds.collectAsStateWithLifecycle()
+    val isHideInFlight by viewModel.isHideSelectedInFlight.collectAsStateWithLifecycle()
     val collectionFolders by viewModel.collectionFolders.collectAsStateWithLifecycle()
     val collectionFolderMemberships by viewModel.collectionFolderMemberships.collectAsStateWithLifecycle()
     val favoriteItemKeys by viewModel.favoriteItemKeys.collectAsStateWithLifecycle()
@@ -997,7 +1014,9 @@ private fun CollectionRoute(
         selectedItemIds = selectedItemIds,
         onEnterMultiSelect = viewModel::enterCollectionMultiSelectWithItem,
         onToggleItemSelection = viewModel::toggleCollectionItemSelection,
-        onSelectAllClick = viewModel::selectAllCollectionItems,
+        onToggleDateSelection = viewModel::toggleCollectionDateSelection,
+        onHideSelectedClick = viewModel::hideSelectedCollectionItems,
+        isHideInFlight = isHideInFlight,
         onExitMultiSelect = viewModel::clearCollectionSelection,
         onBatchDeleteClick = viewModel::requestBatchDeleteSelectedItems,
         folders = collectionFolders,
