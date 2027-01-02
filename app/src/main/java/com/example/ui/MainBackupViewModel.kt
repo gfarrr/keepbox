@@ -168,6 +168,27 @@ data class InAppMediaPreviewState(
     val isCompleted: Boolean = true
 )
 
+/**
+ * Snackbar terstruktur: [id] unik per pesan (pesan sama berurutan tetap
+ * tampil lagi dan penutupan pesan lama tidak menghapus pesan baru),
+ * [actionLabel] opsional untuk aksi seperti Urungkan.
+ */
+@Immutable
+data class SnackbarUiState(
+    val id: Long,
+    val message: String,
+    val actionLabel: String? = null
+)
+
+/** Rencana sembunyi massal: yang disembunyikan, dilewati, tak teresolusi. */
+internal data class HideSelectedPlan(
+    val toHide: List<BackupItemEntity>,
+    val skippedPlayingOrQueued: List<BackupItemEntity>,
+    val unresolvedIds: Set<String>,
+    val hiddenKeys: List<String>,
+    val skippedKeys: List<String>
+)
+
 class MainBackupViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
@@ -895,6 +916,22 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     private val _selectedCollectionItemIds = MutableStateFlow<Set<String>>(emptySet())
     val selectedCollectionItemIds: StateFlow<Set<String>> = _selectedCollectionItemIds.asStateFlow()
 
+    // Sembunyi massal (mata tertutup di Pilih Banyak): guard atomik agar
+    // ketuk dobel tidak menjalankan dua batch, StateFlow agar tombolnya
+    // mati selama proses berjalan.
+    private val hideSelectedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val _isHideSelectedInFlight = MutableStateFlow(false)
+    val isHideSelectedInFlight: StateFlow<Boolean> = _isHideSelectedInFlight.asStateFlow()
+
+    // Token Urungkan sembunyi massal: hanya kunci yang benar-benar baru
+    // disisipkan batch itu (kunci yang sudah tersembunyi sebelumnya tidak
+    // ikut ditampilkan lagi). Id token = id snackbar aksinya.
+    private data class HideUndoToken(val snackbarId: Long, val keys: List<String>)
+
+    private val hideUndoLock = Any()
+    private var pendingHideUndo: HideUndoToken? = null
+    private val snackbarIdSequence = java.util.concurrent.atomic.AtomicLong(0L)
+
     private val _itemsPendingBatchDelete = MutableStateFlow<List<BackupItemEntity>>(emptyList())
     val itemsPendingBatchDelete: StateFlow<List<BackupItemEntity>> = _itemsPendingBatchDelete.asStateFlow()
 
@@ -984,8 +1021,8 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         return MediaDeleteConsentOutcome.Granted(grantedMedia + grantedSources)
     }
 
-    private val _snackbarMessage = MutableStateFlow<String?>(null)
-    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+    private val _snackbarMessage = MutableStateFlow<SnackbarUiState?>(null)
+    val snackbarMessage: StateFlow<SnackbarUiState?> = _snackbarMessage.asStateFlow()
 
     private val _previewCacheSizeBytes = MutableStateFlow(0L)
     val previewCacheSizeBytes: StateFlow<Long> = _previewCacheSizeBytes.asStateFlow()
@@ -2157,12 +2194,39 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun dismissSnackbar() {
+    /** Tutup snackbar [id] saja; pesan baru yang sudah menggantikannya utuh. */
+    fun dismissSnackbar(id: Long? = null) {
+        val current = _snackbarMessage.value ?: return
+        if (id != null && current.id != id) return
         _snackbarMessage.value = null
+        synchronized(hideUndoLock) {
+            if (pendingHideUndo?.snackbarId == current.id) {
+                pendingHideUndo = null
+            }
+        }
     }
 
     fun postMessage(msg: String) {
-        _snackbarMessage.value = msg
+        // Pesan biasa menggantikan snackbar aksi: token Urungkan lama
+        // tidak lagi bisa diketuk, jadi dibuang agar tidak basi.
+        synchronized(hideUndoLock) { pendingHideUndo = null }
+        _snackbarMessage.value = SnackbarUiState(
+            id = snackbarIdSequence.incrementAndGet(),
+            message = msg
+        )
+    }
+
+    /** Snackbar beraksi Urungkan untuk batch sembunyi yang baru selesai. */
+    private fun postHideUndoSnackbar(message: String, undoKeys: List<String>) {
+        val id = snackbarIdSequence.incrementAndGet()
+        synchronized(hideUndoLock) {
+            pendingHideUndo = HideUndoToken(snackbarId = id, keys = undoKeys)
+        }
+        _snackbarMessage.value = SnackbarUiState(
+            id = id,
+            message = message,
+            actionLabel = tr("Urungkan", "Undo")
+        )
     }
 
     private fun readBotConfigForUi(isBackupBot: Boolean, allowBlockingIo: Boolean): VerifiedBotConfig? =
@@ -2719,27 +2783,42 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      * atau antre tidak boleh disembunyikan (engine tidak punya
      * remove-from-queue), pesannya jujur.
      */
+    /**
+     * ID + kunci koleksi lagu yang sedang diputar/antre (engine + seed
+     * mini player yang masih dibangun). Kunci ikut dijaga karena entri
+     * duplikat berkunci sama yang disembunyikan akan ikut menyembunyikan
+     * lagu antre itu dari Koleksi.
+     */
+    private fun queuedMusicIdsAndKeys(): Pair<Set<String>, Set<String>> {
+        val queuedItems = ArrayList<BackupItemEntity>()
+        if (locator.isMusicEngineInitialized) {
+            val engineState = locator.musicEngine.musicState.value
+            queuedItems.addAll(engineState.queue)
+            engineState.activeItem?.let { queuedItems.add(it) }
+        }
+        _pendingMusicSeed.value?.state?.let { pendingState ->
+            queuedItems.addAll(pendingState.queue)
+            pendingState.activeItem?.let { queuedItems.add(it) }
+        }
+        return queuedItems.mapTo(HashSet()) { it.id } to
+            queuedItems.mapTo(HashSet()) { com.example.data.db.collectionItemKey(it) }
+    }
+
     fun hideCollectionItem(item: BackupItemEntity) {
-        if (isAudioBackupItem(item)) {
-            val engineState = if (locator.isMusicEngineInitialized) {
-                locator.musicEngine.musicState.value
-            } else {
-                null
-            }
-            val pending = _pendingMusicSeed.value
-            val inQueue = engineState?.queue?.any { it.id == item.id } == true ||
-                engineState?.activeItem?.id == item.id ||
-                pending?.state?.queue?.any { it.id == item.id } == true ||
-                pending?.state?.activeItem?.id == item.id
-            if (inQueue) {
-                postMessage(
-                    tr(
-                        "Lagu ini sedang diputar atau antre, jadi belum bisa disembunyikan. Hentikan pemutaran dulu.",
-                        "This song is playing or queued, so it can't be hidden yet. Stop playback first."
-                    )
+        // Tanpa gerbang audio: entri non-audio berkunci koleksi sama
+        // dengan lagu diputar/antre pun akan ikut menyembunyikan lagu
+        // itu, jadi sama-sama diblokir (seperti rencana sembunyi massal).
+        val (queuedIds, queuedKeys) = queuedMusicIdsAndKeys()
+        val inQueue = item.id in queuedIds ||
+            com.example.data.db.collectionItemKey(item) in queuedKeys
+        if (inQueue) {
+            postMessage(
+                tr(
+                    "File ini sedang diputar atau antre, jadi belum bisa disembunyikan. Hentikan pemutaran dulu.",
+                    "This file is playing or queued, so it can't be hidden yet. Stop playback first."
                 )
-                return
-            }
+            )
+            return
         }
         val key = com.example.data.db.collectionItemKey(item)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -2768,8 +2847,269 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 )
             }.onFailure { err ->
-                postMessage(tr("Gagal menyembunyikan file: ${err.message}", "Failed to hide the file: ${err.message}"))
+                postMessage(tr("Gagal menyembunyikan file. Coba lagi.", "Failed to hide the file. Please try again."))
             }
+        }
+    }
+
+    /**
+     * Sembunyikan semua item terpilih sekaligus (tombol mata tertutup di
+     * mode Pilih Banyak, menggantikan Pilih Semua global; pemilihan per
+     * tanggal lewat lingkaran header tanggal).
+     *
+     * Semantik jujur:
+     * - Pilihan di-snapshot saat tombol diketuk; pilihan baru yang dibuat
+     *   selama proses berjalan tidak ikut disembunyikan dan tidak hilang.
+     * - Item hanya-di-perangkat (sintetis, belum ada baris DB) ikut
+     *   teresolusi lewat merge Koleksi yang sama.
+     * - Lagu diputar/antre (id ATAU kunci koleksi sama) dilewati dan
+     *   tetap terpilih; ID yang tidak teresolusi juga tetap terpilih.
+     * - Hitungan pesan per kunci unik, bukan per baris duplikat.
+     * - Hanya ID yang benar-benar tersembunyi yang dikeluarkan dari
+     *   pilihan; mode Pilih Banyak tetap hidup bila masih ada sisa.
+     * - Urungkan hanya menampilkan lagi kunci yang baru disisipkan
+     *   batch ini; kunci yang sudah tersembunyi sebelumnya tetap
+     *   tersembunyi.
+     * Bukan enkripsi: file tetap di galeri/chat Telegram, auto-backup
+     * jalan, nama generik di notifikasi/log (gerbang hidden yang sama).
+     * Nama file tidak pernah masuk pesan/log jalur ini.
+     */
+    fun hideSelectedCollectionItems() {
+        val snapshotIds = LinkedHashSet(_selectedCollectionItemIds.value)
+        if (snapshotIds.isEmpty()) return
+        if (!hideSelectedGuard.compareAndSet(false, true)) return
+        _isHideSelectedInFlight.value = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val targets = resolveSelectedCollectionItems(
+                    selectedIds = snapshotIds,
+                    includeHidden = true
+                ).distinctBy { it.id }
+                val (queuedIds, queuedKeys) = queuedMusicIdsAndKeys()
+                val plan = planHideSelected(snapshotIds, targets, queuedIds, queuedKeys)
+                if (plan.toHide.isEmpty()) {
+                    postMessage(hideSelectedNothingHiddenMessage(plan))
+                    return@launch
+                }
+                // Baca kunci tersembunyi yang sudah ada SEBELUM menyisipkan,
+                // agar token Urungkan hanya berisi kunci baru batch ini.
+                val existingHiddenKeys = locator.dao.getAllCollectionHiddenItems()
+                    .mapTo(HashSet()) { it.itemKey }
+                val newlyInsertedKeys = newlyInsertedHiddenKeys(
+                    plan.hiddenKeys,
+                    existingHiddenKeys
+                )
+                locator.dao.insertCollectionHiddenItemsChunked(
+                    plan.hiddenKeys.map { key ->
+                        com.example.data.db.CollectionHiddenItemEntity(itemKey = key)
+                    }
+                )
+                // Cache pratinjau dibersihkan khusus item berkunci sama,
+                // kecuali yang sedang dipakai Unduh Asli aktif (lease).
+                val hiddenKeySet = plan.hiddenKeys.toSet()
+                val matchingIds = (
+                    plan.toHide.map { it.id } +
+                        allItems.value
+                            .filter { com.example.data.db.collectionItemKey(it) in hiddenKeySet }
+                            .map { it.id }
+                    ).distinct()
+                matchingIds.forEach { id ->
+                    if (locator.orchestrator.isCacheInUse(id)) return@forEach
+                    runCatching {
+                        File(appContext.cacheDir, "collection_preview/$id")
+                            .deleteRecursively()
+                    }
+                }
+                closePreviewOrDetailIfHidden(
+                    hiddenIds = plan.toHide.mapTo(HashSet()) { it.id },
+                    hiddenKeys = hiddenKeySet
+                )
+                removeHiddenIdsFromSelection(plan.toHide.mapTo(HashSet()) { it.id })
+                val message = hideSelectedDoneMessage(plan, newlyInsertedKeys.size)
+                if (newlyInsertedKeys.isNotEmpty()) {
+                    postHideUndoSnackbar(message, newlyInsertedKeys)
+                } else {
+                    postMessage(message)
+                }
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                // Tanpa detail exception: bisa memuat nama/path file.
+                postMessage(
+                    tr(
+                        "Gagal menyembunyikan file terpilih. Pilihanmu tidak diubah, coba lagi.",
+                        "Failed to hide the selected files. Your selection was left unchanged, please try again."
+                    )
+                )
+            } finally {
+                hideSelectedGuard.set(false)
+                _isHideSelectedInFlight.value = false
+            }
+        }
+    }
+
+    /**
+     * Urungkan batch sembunyi terakhir: hapus massal hanya kunci yang
+     * baru disisipkan batch itu (token [snackbarId]), dipecah per
+     * potongan aman SQLite. Token sekali pakai; ketuk dobel tidak
+     * menghapus apa pun dua kali.
+     */
+    fun undoHideSelected(snackbarId: Long) {
+        val token = synchronized(hideUndoLock) {
+            val pending = pendingHideUndo
+            if (pending == null || pending.snackbarId != snackbarId) {
+                null
+            } else {
+                pendingHideUndo = null
+                pending
+            }
+        } ?: return
+        if (token.keys.isEmpty()) return
+        if (!hideSelectedGuard.compareAndSet(false, true)) {
+            // Batch lain sedang berjalan: tampilkan lagi snackbar
+            // Urungkan (id baru), karena snackbar lama sudah tertutup
+            // oleh ketukan aksi dan dismiss-nya akan membuang token
+            // yang sekadar dikembalikan.
+            postHideUndoSnackbar(
+                tr(
+                    "Proses lain sedang berjalan. Ketuk Urungkan untuk mencoba lagi.",
+                    "Another process is running. Tap Undo to try again."
+                ),
+                token.keys
+            )
+            return
+        }
+        _isHideSelectedInFlight.value = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                locator.dao.deleteCollectionHiddenItemsChunked(token.keys)
+                postMessage(
+                    tr(
+                        "${token.keys.size} file ditampilkan lagi di Koleksi.",
+                        "${token.keys.size} files are shown in the Collection again."
+                    )
+                )
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                // Penghapusan per potongan atomik; menawarkan Urungkan lagi
+                // aman karena kunci yang sudah terhapus tinggal dilewati.
+                postHideUndoSnackbar(
+                    tr(
+                        "Gagal menampilkan lagi file. Ketuk Urungkan untuk mencoba lagi.",
+                        "Failed to show the files again. Tap Undo to try again."
+                    ),
+                    token.keys
+                )
+            } finally {
+                hideSelectedGuard.set(false)
+                _isHideSelectedInFlight.value = false
+            }
+        }
+    }
+
+    /** Pesan jujur saat tidak ada satu pun yang bisa disembunyikan. */
+    private fun hideSelectedNothingHiddenMessage(plan: HideSelectedPlan): String {
+        val skipped = plan.skippedKeys.size
+        val unresolved = plan.unresolvedIds.size
+        return when {
+            skipped > 0 && unresolved > 0 -> tr(
+                "Belum ada yang disembunyikan: $skipped lagu sedang diputar/antre dan $unresolved pilihan tidak ditemukan di Koleksi. Semuanya tetap terpilih.",
+                "Nothing was hidden yet: $skipped songs are playing/queued and $unresolved selections weren't found in the Collection. Everything stays selected."
+            )
+            skipped > 0 -> tr(
+                "Lagu terpilih sedang diputar atau antre, jadi belum bisa disembunyikan. Hentikan pemutaran dulu. Pilihan tetap dipertahankan.",
+                "The selected songs are playing or queued, so they can't be hidden yet. Stop playback first. Your selection is kept."
+            )
+            else -> tr(
+                "File terpilih tidak ditemukan di Koleksi, jadi belum ada yang disembunyikan. Pilihan tetap dipertahankan.",
+                "The selected files weren't found in the Collection, so nothing was hidden. Your selection is kept."
+            )
+        }
+    }
+
+    /**
+     * Pesan selesai sembunyi massal, hitungan per kunci unik yang
+     * benar-benar baru disembunyikan batch ini; kunci yang sudah
+     * tersembunyi sebelumnya dilaporkan terpisah, bukan dihitung lagi.
+     */
+    private fun hideSelectedDoneMessage(
+        plan: HideSelectedPlan,
+        newlyHiddenCount: Int
+    ): String {
+        val alreadyHiddenCount = plan.hiddenKeys.size - newlyHiddenCount
+        val base = if (newlyHiddenCount > 0) {
+            tr(
+                "$newlyHiddenCount file disembunyikan dari Koleksi. Buka lewat Pengaturan → File Tersembunyi. File tetap terlihat di galeri dan chat Telegram.",
+                "$newlyHiddenCount files hidden from the Collection. Open them via Settings → Hidden Files. They stay visible in the gallery and Telegram chat."
+            )
+        } else {
+            tr(
+                "File terpilih sudah ada di File Tersembunyi, jadi tidak ada yang baru disembunyikan.",
+                "The selected files were already in Hidden Files, so nothing new was hidden."
+            )
+        }
+        val notes = StringBuilder()
+        if (newlyHiddenCount > 0 && alreadyHiddenCount > 0) {
+            notes.append(
+                tr(
+                    " $alreadyHiddenCount file sudah tersembunyi sebelumnya dan tetap tersembunyi.",
+                    " $alreadyHiddenCount files were already hidden and stay hidden."
+                )
+            )
+        }
+        if (plan.skippedKeys.isNotEmpty()) {
+            notes.append(
+                tr(
+                    " ${plan.skippedKeys.size} lagu dilewati karena sedang diputar/antre dan tetap terpilih.",
+                    " ${plan.skippedKeys.size} songs were skipped because they are playing/queued and stay selected."
+                )
+            )
+        }
+        if (plan.unresolvedIds.isNotEmpty()) {
+            notes.append(
+                tr(
+                    " ${plan.unresolvedIds.size} pilihan tidak ditemukan di Koleksi dan tetap terpilih.",
+                    " ${plan.unresolvedIds.size} selections weren't found in the Collection and stay selected."
+                )
+            )
+        }
+        return base + notes.toString()
+    }
+
+    /** Tutup pratinjau/rincian yang itemnya baru saja disembunyikan. */
+    private fun closePreviewOrDetailIfHidden(
+        hiddenIds: Set<String>,
+        hiddenKeys: Set<String>
+    ) {
+        fun matches(item: BackupItemEntity?): Boolean =
+            item != null && (
+                item.id in hiddenIds ||
+                    com.example.data.db.collectionItemKey(item) in hiddenKeys
+                )
+        if (matches(_selectedDetailItem.value)) {
+            closeItemDetail()
+        }
+        val musicPreviewItem = if (locator.isMusicEngineInitialized) {
+            locator.musicEngine.previewStateFlow.value?.item
+        } else {
+            null
+        }
+        if (matches(_nonAudioMediaPreview.value?.item) || matches(musicPreviewItem)) {
+            closeInAppMediaPreview()
+        }
+    }
+
+    /**
+     * Keluarkan hanya ID yang tersembunyi dari pilihan saat ini; pilihan
+     * baru selama proses, yang dilewati, dan yang tak teresolusi tetap.
+     * Mode Pilih Banyak mati hanya bila pilihan benar-benar kosong.
+     */
+    private fun removeHiddenIdsFromSelection(hiddenIds: Set<String>) {
+        val updated = selectionAfterHide(_selectedCollectionItemIds.value, hiddenIds)
+        _selectedCollectionItemIds.value = updated
+        if (updated.isEmpty()) {
+            _isCollectionMultiSelectMode.value = false
         }
     }
 
@@ -2782,7 +3122,7 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
             }.onSuccess {
                 postMessage(tr("File ditampilkan lagi di Koleksi.", "File is shown in the Collection again."))
             }.onFailure { err ->
-                postMessage(tr("Gagal menampilkan file: ${err.message}", "Failed to unhide the file: ${err.message}"))
+                postMessage(tr("Gagal menampilkan file. Coba lagi.", "Failed to unhide the file. Please try again."))
             }
         }
     }
@@ -2841,8 +3181,9 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun selectedCollectionItems(): List<BackupItemEntity> {
-        val selectedIds = _selectedCollectionItemIds.value
+    private fun selectedCollectionItems(
+        selectedIds: Set<String>
+    ): List<BackupItemEntity> {
         if (selectedIds.isEmpty()) return emptyList()
         return filteredCatalogItems.value.filter { it.id in selectedIds }
     }
@@ -2851,19 +3192,33 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
      * File terpilih bisa berasal dari tab lain (pilihan tidak dibersihkan
      * saat ganti tab). Bila daftar tampil saat ini tidak memuat semuanya,
      * selesaikan dari gabungan seluruh Koleksi seperti jalur hapus massal.
+     * Merge yang sama juga menghasilkan item hanya-di-perangkat
+     * (sintetis, belum ada baris DB), jadi pilihan file yang belum
+     * di-backup tetap teresolusi walau tab/pencarian sudah berganti.
+     * [includeHidden] untuk sembunyi massal: pilihan basi yang kuncinya
+     * sudah tersembunyi tetap teresolusi agar bisa dikeluarkan dari
+     * pilihan dengan jujur (dan tidak ikut token Urungkan).
      */
-    private suspend fun resolveSelectedCollectionItems(): List<BackupItemEntity> {
-        val selectedIds = _selectedCollectionItemIds.value
+    private suspend fun resolveSelectedCollectionItems(
+        selectedIds: Set<String> = _selectedCollectionItemIds.value,
+        includeHidden: Boolean = false
+    ): List<BackupItemEntity> {
         if (selectedIds.isEmpty()) return emptyList()
-        val visible = selectedCollectionItems()
-        if (visible.size >= selectedIds.size) return visible
+        val visible = selectedCollectionItems(selectedIds)
+        if (visible.mapTo(HashSet()) { it.id }.containsAll(selectedIds)) {
+            return visible.distinctBy { it.id }
+        }
         val dbItems = runCatching { locator.dao.getAllItemsSnapshot() }
             .getOrDefault(emptyList())
         val settings = runCatching { locator.preferences.getSnapshot() }
             .getOrDefault(settingsState.value)
-        val hiddenKeys = runCatching {
-            locator.dao.getAllCollectionHiddenItems().mapTo(HashSet()) { it.itemKey }
-        }.getOrDefault(emptySet())
+        val hiddenKeys = if (includeHidden) {
+            emptySet()
+        } else {
+            runCatching {
+                locator.dao.getAllCollectionHiddenItems().mapTo(HashSet()) { it.itemKey }
+            }.getOrDefault(emptySet())
+        }
         val mergedAll = mergeFilterAndSortCollectionItems(
             dbItems = dbItems,
             deviceCandidates = _deviceMediaCandidates.value,
@@ -3710,16 +4065,17 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun selectAllCollectionItems(visibleItems: List<BackupItemEntity>) {
-        if (visibleItems.isEmpty()) return
-        val visibleIds = visibleItems.mapTo(LinkedHashSet(visibleItems.size)) { it.id }
-        val current = _selectedCollectionItemIds.value
-        val allVisibleSelected = visibleIds.all { it in current }
-        _selectedCollectionItemIds.value = if (allVisibleSelected) {
-            current - visibleIds
-        } else {
-            current + visibleIds
-        }
+    /**
+     * Lingkaran header tanggal: belum/sebagian terpilih -> lengkapi
+     * tanggal ini; sudah penuh -> lepas tanggal ini saja. Pilihan
+     * tanggal/tab lain tidak disentuh.
+     */
+    fun toggleCollectionDateSelection(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        _selectedCollectionItemIds.value = toggleDateSelectionIds(
+            _selectedCollectionItemIds.value,
+            itemIds
+        )
     }
 
     fun clearCollectionSelection() {
@@ -5473,6 +5829,64 @@ class MainBackupViewModel(application: Application) : AndroidViewModel(applicati
     companion object {
         /** Jeda scan galeri penuh setelah resume pertama (pengaman ANR). */
         const val FIRST_RESUME_FULL_SCAN_DELAY_MS = 5_000L
+
+        /** Lingkaran tanggal: sebagian -> lengkapi, penuh -> lepas tanggal itu saja. */
+        internal fun toggleDateSelectionIds(
+            current: Set<String>,
+            itemIds: List<String>
+        ): Set<String> {
+            val dateIds = itemIds.toCollection(LinkedHashSet())
+            if (dateIds.isEmpty()) return current
+            return if (dateIds.all { it in current }) {
+                current - dateIds
+            } else {
+                current + dateIds
+            }
+        }
+
+        /**
+         * Pisahkan target sembunyi massal: lagu diputar/antre (id ATAU
+         * kunci koleksi sama dengan antrean) dilewati, ID snapshot yang
+         * tidak teresolusi dicatat apa adanya. Kunci hasil unik berurutan
+         * agar hitungan pesan jujur per file, bukan per duplikat.
+         */
+        internal fun planHideSelected(
+            snapshotIds: Set<String>,
+            targets: List<BackupItemEntity>,
+            queuedIds: Set<String>,
+            queuedKeys: Set<String>
+        ): HideSelectedPlan {
+            val distinctTargets = targets.distinctBy { it.id }
+            val skipped = distinctTargets.filter { item ->
+                item.id in queuedIds ||
+                    com.example.data.db.collectionItemKey(item) in queuedKeys
+            }
+            val skippedIds = skipped.mapTo(HashSet()) { it.id }
+            val toHide = distinctTargets.filter { it.id !in skippedIds }
+            return HideSelectedPlan(
+                toHide = toHide,
+                skippedPlayingOrQueued = skipped,
+                unresolvedIds = snapshotIds - distinctTargets.mapTo(HashSet()) { it.id },
+                hiddenKeys = toHide
+                    .map { com.example.data.db.collectionItemKey(it) }
+                    .distinct(),
+                skippedKeys = skipped
+                    .map { com.example.data.db.collectionItemKey(it) }
+                    .distinct()
+            )
+        }
+
+        /** Kunci yang benar-benar baru disisipkan batch ini (token Urungkan). */
+        internal fun newlyInsertedHiddenKeys(
+            hiddenKeys: List<String>,
+            existingHiddenKeys: Set<String>
+        ): List<String> = hiddenKeys.filter { it !in existingHiddenKeys }
+
+        /** Pilihan sesudah sembunyi: hanya ID tersembunyi yang keluar. */
+        internal fun selectionAfterHide(
+            current: Set<String>,
+            hiddenIds: Set<String>
+        ): Set<String> = current - hiddenIds
 
         /** Baris pemenang merge: prioritas status, seri dimenangkan yang punya salinan Downloads. */
         private fun preferredOver(
