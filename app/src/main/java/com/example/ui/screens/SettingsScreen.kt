@@ -7,7 +7,13 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -102,6 +109,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -299,11 +308,22 @@ fun SettingsScreen(
     var pendingNewPin by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
     var pinBusy by remember { mutableStateOf(false) }
+    // Epoch sesi PIN: naik setiap relock (pindah tab/kategori, ON_STOP).
+    // Transisi sukses async hanya sah bila epoch-nya masih sama, jadi
+    // morph 700ms tidak bisa membuka brankas setelah pengguna pergi.
+    var pinSessionEpoch by remember { mutableStateOf(0) }
     var showPinActivationWarnings by remember { mutableStateOf(false) }
     val pinScope = rememberCoroutineScope()
+    // Transisi buka brankas hanya sah selagi aplikasi di depan;
+    // relock latar belakang tidak boleh dibatalkan penyelesaian async.
+    fun pinForeground(): Boolean =
+        (pinContext as? androidx.activity.ComponentActivity)?.lifecycle
+            ?.currentState
+            ?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) == true
     LaunchedEffect(selectedCategory, isActive) {
         pinEnabled = pinManager.isPinEnabled()
         if (selectedCategory != SettingsCategory.HIDDEN_FILES || !isActive) {
+            pinSessionEpoch++
             vaultUnlocked = false
             pendingNewPin = ""
             // Pengecualian relock: pemulihan OTP yang kodenya masih
@@ -347,6 +367,7 @@ fun SettingsScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    pinSessionEpoch++
                     vaultUnlocked = false
                     pendingNewPin = ""
                     // Jangan relock ke PIN di tengah pemulihan OTP aktif:
@@ -380,9 +401,9 @@ fun SettingsScreen(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
     // FLAG_SECURE hanya di layar PIN/brankas saat PIN aktif.
-    DisposableEffect(pinEnabled, selectedCategory, isActive) {
+    DisposableEffect(pinEnabled, pinMode, selectedCategory, isActive) {
         val window = (pinContext as? android.app.Activity)?.window
-        val secure = pinEnabled &&
+        val secure = (pinEnabled || pinMode != HiddenPinMode.NONE) &&
             selectedCategory == SettingsCategory.HIDDEN_FILES && isActive
         if (secure) {
             window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -2059,6 +2080,9 @@ fun SettingsScreen(
                         error = pinError,
                         otpEntered = otpEntered,
                         onOtpEnteredChange = { otpEntered = it },
+                        pendingNewPinLength = pendingNewPin.length.takeIf { it in 4..6 },
+                        sessionEpoch = pinSessionEpoch,
+                        onConfirmMatches = { pin -> pin == pendingNewPin },
                         onBusyChange = { pinBusy = it },
                         onErrorChange = { pinError = it },
                         onUnlocked = {
@@ -2074,14 +2098,18 @@ fun SettingsScreen(
                         onConfirmNewPin = { pin ->
                             if (pin == pendingNewPin) {
                                 pinBusy = true
+                                val epochAtStart = pinSessionEpoch
                                 pinScope.launch {
-                                    pinManager.setPin(pin)
-                                    pinEnabled = true
-                                    vaultUnlocked = true
-                                    pendingNewPin = ""
-                                    pinMode = HiddenPinMode.NONE
-                                    pinError = null
-                                    pinBusy = false
+                                    try {
+                                        pinManager.setPin(pin)
+                                        pinEnabled = true
+                                        vaultUnlocked = pinForeground() && epochAtStart == pinSessionEpoch
+                                        pendingNewPin = ""
+                                        pinMode = HiddenPinMode.NONE
+                                        pinError = null
+                                    } finally {
+                                        pinBusy = false
+                                    }
                                 }
                             } else {
                                 pendingNewPin = ""
@@ -2098,13 +2126,17 @@ fun SettingsScreen(
                         },
                         onVerifiedForDisable = {
                             pinBusy = true
+                            val epochAtStart = pinSessionEpoch
                             pinScope.launch {
-                                pinManager.disablePin()
-                                pinEnabled = false
-                                vaultUnlocked = true
-                                pinMode = HiddenPinMode.NONE
-                                pinError = null
-                                pinBusy = false
+                                try {
+                                    pinManager.disablePin()
+                                    pinEnabled = false
+                                    vaultUnlocked = pinForeground() && epochAtStart == pinSessionEpoch
+                                    pinMode = HiddenPinMode.NONE
+                                    pinError = null
+                                } finally {
+                                    pinBusy = false
+                                }
                             }
                         },
                         onForgotPin = { purpose ->
@@ -2124,12 +2156,16 @@ fun SettingsScreen(
                                     pinMode = HiddenPinMode.SET_NEW
                                 HiddenOtpPurpose.DISABLE -> {
                                     pinBusy = true
+                                    val epochAtStart = pinSessionEpoch
                                     pinScope.launch {
-                                        pinManager.disablePin()
-                                        pinEnabled = false
-                                        vaultUnlocked = true
-                                        pinMode = HiddenPinMode.NONE
-                                        pinBusy = false
+                                        try {
+                                            pinManager.disablePin()
+                                            pinEnabled = false
+                                            vaultUnlocked = pinForeground() && epochAtStart == pinSessionEpoch
+                                            pinMode = HiddenPinMode.NONE
+                                        } finally {
+                                            pinBusy = false
+                                        }
                                     }
                                 }
                             }
@@ -2140,13 +2176,17 @@ fun SettingsScreen(
                         },
                         onResetChoiceDisable = {
                             pinBusy = true
+                            val epochAtStart = pinSessionEpoch
                             pinScope.launch {
-                                pinManager.disablePin()
-                                pinEnabled = false
-                                vaultUnlocked = true
-                                pinMode = HiddenPinMode.NONE
-                                pinError = null
-                                pinBusy = false
+                                try {
+                                    pinManager.disablePin()
+                                    pinEnabled = false
+                                    vaultUnlocked = pinForeground() && epochAtStart == pinSessionEpoch
+                                    pinMode = HiddenPinMode.NONE
+                                    pinError = null
+                                } finally {
+                                    pinBusy = false
+                                }
                             }
                         },
                         onCancel = {
@@ -4296,6 +4336,9 @@ private fun HiddenPinFlowCard(
     error: String?,
     otpEntered: String,
     onOtpEnteredChange: (String) -> Unit,
+    pendingNewPinLength: Int?,
+    onConfirmMatches: (String) -> Boolean,
+    sessionEpoch: Int,
     onBusyChange: (Boolean) -> Unit,
     onErrorChange: (String?) -> Unit,
     onUnlocked: () -> Unit,
@@ -4321,14 +4364,16 @@ private fun HiddenPinFlowCard(
             } else null
         )
     }
+    val storedPinLength = remember(mode) { pinManager.pinLength() }
     var lockRemainingMs by remember(mode) {
         mutableStateOf(pinManager.lockoutRemainingMs())
     }
-    LaunchedEffect(mode) {
-        while (true) {
-            lockRemainingMs = pinManager.lockoutRemainingMs()
-            if (lockRemainingMs <= 0L) break
+    // Ticker harus hidup lagi saat lockout baru muncul di tengah sesi
+    // (PIN salah ke-5), bukan hanya saat masuk layar terkunci.
+    LaunchedEffect(mode, lockRemainingMs > 0L) {
+        while (lockRemainingMs > 0L) {
             kotlinx.coroutines.delay(500L)
+            lockRemainingMs = pinManager.lockoutRemainingMs()
         }
     }
     // Hitungan mundur kirim ulang OTP: tombol harus terlihat tidak bisa
@@ -4375,38 +4420,35 @@ private fun HiddenPinFlowCard(
         return "%d:%02d".format(totalSeconds / 60L, totalSeconds % 60L)
     }
 
-    fun verifyOldPin(pin: String, onSuccess: () -> Unit) {
+    suspend fun verifyOldPin(pin: String): Boolean {
         onBusyChange(true)
-        scope.launch {
-            when (val result = pinManager.verifyPin(pin)) {
-                HiddenFilesPinManager.PinResult.Success -> {
-                    onBusyChange(false)
-                    onSuccess()
-                }
-                is HiddenFilesPinManager.PinResult.Wrong -> {
-                    onBusyChange(false)
-                    onErrorChange(
-                        com.example.ui.tr(
-                            "PIN salah. ${result.attemptsLeftBeforeLockout} percobaan lagi sebelum terkunci sementara.",
-                            "Wrong PIN. ${result.attemptsLeftBeforeLockout} attempts left before a temporary lockout."
-                        )
+        onErrorChange(null)
+        try {
+            return when (val result = pinManager.verifyPin(pin)) {
+            HiddenFilesPinManager.PinResult.Success -> true
+            is HiddenFilesPinManager.PinResult.Wrong -> {
+                onErrorChange(
+                    com.example.ui.tr(
+                        "PIN salah. ${result.attemptsLeftBeforeLockout} percobaan lagi sebelum terkunci sementara.",
+                        "Wrong PIN. ${result.attemptsLeftBeforeLockout} attempts left before a temporary lockout."
                     )
-                }
-                is HiddenFilesPinManager.PinResult.Locked -> {
-                    onBusyChange(false)
-                    lockRemainingMs = result.remainingMs
-                    onErrorChange(
-                        com.example.ui.tr(
-                            "Terlalu banyak PIN salah. Coba lagi nanti, atau pakai Lupa PIN.",
-                            "Too many wrong PINs. Try again later, or use Forgot PIN."
-                        )
-                    )
-                }
-                HiddenFilesPinManager.PinResult.NoPin -> {
-                    onBusyChange(false)
-                    onUnlocked()
-                }
+                )
+                false
             }
+            is HiddenFilesPinManager.PinResult.Locked -> {
+                lockRemainingMs = result.remainingMs
+                onErrorChange(
+                    com.example.ui.tr(
+                        "Terlalu banyak PIN salah. Coba lagi nanti, atau pakai Lupa PIN.",
+                        "Too many wrong PINs. Try again later, or use Forgot PIN."
+                    )
+                )
+                false
+            }
+                HiddenFilesPinManager.PinResult.NoPin -> true
+            }
+        } finally {
+            onBusyChange(false)
         }
     }
 
@@ -4452,6 +4494,7 @@ private fun HiddenPinFlowCard(
                         "Verify Telegram Code"
                     ),
                     exactLength = 6,
+                    sessionEpoch = sessionEpoch,
                     isOtp = true,
                     enteredValue = otpEntered,
                     onEnteredValueChange = onOtpEnteredChange,
@@ -4459,42 +4502,45 @@ private fun HiddenPinFlowCard(
                     error = error,
                     onSubmit = { code ->
                         onBusyChange(true)
-                        scope.launch {
+                        onErrorChange(null)
+                        try {
                             when (val result = pinManager.verifyOtp(code)) {
-                                HiddenFilesPinManager.OtpVerifyResult.Success -> {
-                                    onBusyChange(false)
-                                    onOtpVerified()
-                                }
-                                is HiddenFilesPinManager.OtpVerifyResult.Wrong -> {
-                                    onBusyChange(false)
-                                    onErrorChange(
-                                        com.example.ui.tr(
-                                            "Kode salah. Sisa percobaan: ${result.attemptsLeft}.",
-                                            "Wrong code. Attempts left: ${result.attemptsLeft}."
-                                        )
+                            HiddenFilesPinManager.OtpVerifyResult.Success -> true
+                            is HiddenFilesPinManager.OtpVerifyResult.Wrong -> {
+                                onErrorChange(
+                                    com.example.ui.tr(
+                                        "Kode salah. Sisa percobaan: ${result.attemptsLeft}.",
+                                        "Wrong code. Attempts left: ${result.attemptsLeft}."
                                     )
-                                }
-                                HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone -> {
-                                    onBusyChange(false)
-                                    onErrorChange(
-                                        com.example.ui.tr(
-                                            "Kode kedaluwarsa atau belum diminta. Minta kode baru; file kamu tetap aman.",
-                                            "The code expired or was never requested. Request a new one; your files stay safe."
-                                        )
-                                    )
-                                }
-                                HiddenFilesPinManager.OtpVerifyResult.Burned -> {
-                                    onBusyChange(false)
-                                    onErrorChange(
-                                        com.example.ui.tr(
-                                            "Kode hangus karena terlalu banyak salah. Minta kode baru; file kamu tetap aman.",
-                                            "The code was burned after too many wrong tries. Request a new one; your files stay safe."
-                                        )
-                                    )
-                                }
+                                )
+                                false
                             }
+                            HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone -> {
+                                onErrorChange(
+                                    com.example.ui.tr(
+                                        "Kode kedaluwarsa atau belum diminta. Minta kode baru; file kamu tetap aman.",
+                                        "The code expired or was never requested. Request a new one; your files stay safe."
+                                    )
+                                )
+                                false
+                            }
+                            HiddenFilesPinManager.OtpVerifyResult.Burned -> {
+                                onErrorChange(
+                                    com.example.ui.tr(
+                                        "Kode hangus karena terlalu banyak salah. Minta kode baru; file kamu tetap aman.",
+                                        "The code was burned after too many wrong tries. Request a new one; your files stay safe."
+                                    )
+                                )
+                                false
+                            }
+                            }
+                        } finally {
+                            onBusyChange(false)
                         }
                     },
+                    successLabel = com.example.ui.tr("Kode benar!", "Code accepted!"),
+                    onSuccessComplete = { onOtpVerified() },
+                    onDigitEdited = { if (error != null) onErrorChange(null) },
                     extraActionLabel = when {
                         otpSending -> com.example.ui.tr(
                             "Mengirim kode ke Telegram…",
@@ -4524,6 +4570,7 @@ private fun HiddenPinFlowCard(
                         onBusyChange(true)
                         onErrorChange(null)
                         scope.launch {
+                            try {
                             when (val result = pinManager.sendOtp()) {
                                 HiddenFilesPinManager.OtpSendResult.Sent -> {
                                     otpSending = false
@@ -4576,8 +4623,11 @@ private fun HiddenPinFlowCard(
                                     )
                                 }
                             }
-                            otpSending = false
-                            refreshOtpDeadlines()
+                            } finally {
+                                otpSending = false
+                                onBusyChange(false)
+                                refreshOtpDeadlines()
+                            }
                         }
                     },
                     onCancel = onCancel
@@ -4620,21 +4670,66 @@ private fun HiddenPinFlowCard(
                         HiddenPinMode.CONFIRM_NEW -> com.example.ui.tr("Simpan PIN", "Save PIN")
                         else -> com.example.ui.tr("Lanjut", "Continue")
                     },
-                    exactLength = null,
-                    busy = busy || (!isSet && lockRemainingMs > 0L),
+                    exactLength = when (mode) {
+                        HiddenPinMode.CONFIRM_NEW -> pendingNewPinLength
+                        HiddenPinMode.UNLOCK,
+                        HiddenPinMode.VERIFY_CHANGE,
+                        HiddenPinMode.VERIFY_DISABLE -> storedPinLength
+                        else -> null
+                    },
+                    busy = busy,
+                    sessionEpoch = sessionEpoch,
+                    inputLocked = !isSet && lockRemainingMs > 0L,
                     error = error,
                     onSubmit = { pin ->
                         when (mode) {
+                            HiddenPinMode.SET_NEW -> true
+                            HiddenPinMode.CONFIRM_NEW -> {
+                                val matches = onConfirmMatches(pin)
+                                if (!matches) {
+                                    onErrorChange(
+                                        com.example.ui.tr(
+                                            "PIN tidak sama, ulangi dari awal.",
+                                            "PINs do not match, start over."
+                                        )
+                                    )
+                                }
+                                matches
+                            }
+                            HiddenPinMode.UNLOCK,
+                            HiddenPinMode.VERIFY_CHANGE,
+                            HiddenPinMode.VERIFY_DISABLE -> verifyOldPin(pin)
+                            else -> false
+                        }
+                    },
+                    successLabel = when (mode) {
+                        HiddenPinMode.UNLOCK ->
+                            com.example.ui.tr("Benar — terbuka!", "Correct — unlocked!")
+                        HiddenPinMode.SET_NEW ->
+                            com.example.ui.tr("Ulangi sekali lagi ya", "Repeat it once more")
+                        HiddenPinMode.CONFIRM_NEW ->
+                            com.example.ui.tr("PIN cocok!", "PIN matches!")
+                        else ->
+                            com.example.ui.tr("PIN benar!", "PIN accepted!")
+                    },
+                    onSuccessComplete = { pin ->
+                        when (mode) {
                             HiddenPinMode.SET_NEW -> onSetNewPinReady(pin)
                             HiddenPinMode.CONFIRM_NEW -> onConfirmNewPin(pin)
-                            HiddenPinMode.UNLOCK -> verifyOldPin(pin, onUnlocked)
-                            HiddenPinMode.VERIFY_CHANGE ->
-                                verifyOldPin(pin, onVerifiedForChange)
-                            HiddenPinMode.VERIFY_DISABLE ->
-                                verifyOldPin(pin, onVerifiedForDisable)
+                            HiddenPinMode.UNLOCK -> onUnlocked()
+                            HiddenPinMode.VERIFY_CHANGE -> onVerifiedForChange()
+                            HiddenPinMode.VERIFY_DISABLE -> onVerifiedForDisable()
                             else -> Unit
                         }
                     },
+                    onFailureComplete = { pin ->
+                        // Konfirmasi tidak sama: parent mengembalikan
+                        // alur ke buat PIN dari awal setelah goyang.
+                        if (mode == HiddenPinMode.CONFIRM_NEW) {
+                            onConfirmNewPin(pin)
+                        }
+                    },
+                    onDigitEdited = { if (error != null) onErrorChange(null) },
                     extraActionLabel = if (isSet) null else
                         com.example.ui.tr("Lupa PIN? Kirim kode ke Telegram", "Forgot PIN? Send a Telegram code"),
                     onExtraAction = if (isSet) null else ({
@@ -4653,7 +4748,17 @@ private fun HiddenPinFlowCard(
     }
 }
 
-/** Keypad PIN kaca: titik PIN, angka 1-9/0, hapus, tombol aksi. */
+private enum class HiddenPinPadPhase { IDLE, VERIFYING, SUCCESS, WRONG }
+
+/**
+ * Pad PIN/kode Liquid Glass: kotak kaca menyesuaikan panjang
+ * (PIN 4-6, kode Telegram 6), digit pop, kotak aktif menyala warna
+ * tema, lengkap langsung verifikasi, benar melebur jadi lingkaran
+ * spinner lalu centang, salah goyang merah lalu kosong lagi.
+ * PIN tersamar titik; digit kode Telegram terlihat (layar dilindungi
+ * FLAG_SECURE saat PIN aktif). Keamanan tidak berubah: verifikasi
+ * tetap lewat HiddenFilesPinManager, digit hanya di memori.
+ */
 @Composable
 private fun HiddenPinPad(
     title: String,
@@ -4662,16 +4767,23 @@ private fun HiddenPinPad(
     exactLength: Int?,
     busy: Boolean,
     error: String?,
+    inputLocked: Boolean = false,
+    sessionEpoch: Int = 0,
+    successLabel: String? = null,
     isOtp: Boolean = false,
     enteredValue: String? = null,
     onEnteredValueChange: ((String) -> Unit)? = null,
-    onSubmit: (String) -> Unit,
+    onSubmit: suspend (String) -> Boolean,
+    onSuccessComplete: (String) -> Unit,
+    onFailureComplete: (String) -> Unit = {},
+    onDigitEdited: () -> Unit = {},
     extraActionLabel: String? = null,
     extraActionEnabled: Boolean = true,
     onExtraAction: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null
 ) {
     val glass = LocalLiquidGlassColors.current
+    val scope = rememberCoroutineScope()
     var localEntered by remember(title) { mutableStateOf("") }
     // OTP memakai state hoisted dari parent agar digit bertahan saat
     // pindah aplikasi; PIN tetap lokal dan hilang saat relock.
@@ -4680,16 +4792,96 @@ private fun HiddenPinPad(
         if (onEnteredValueChange != null) onEnteredValueChange(value)
         else localEntered = value
     }
-    // Kode/PIN yang salah harus dikosongkan: kalau titik tetap penuh,
-    // ketikan kode baru berikutnya diabaikan (sudah mencapai batas)
-    // dan tombol verifikasi mengirim ulang kode lama yang salah.
+    var phase by remember(title) { mutableStateOf(HiddenPinPadPhase.IDLE) }
+    // Error dari luar fase verifikasi (mis. kirim kode gagal) tetap
+    // mengosongkan ketikan seperti sebelumnya; error hasil verifikasi
+    // ditangani fase WRONG setelah goyang, bukan sebelum.
     LaunchedEffect(error) {
-        if (error != null) updateEntered("")
+        if (error != null && phase == HiddenPinPadPhase.IDLE) updateEntered("")
     }
     val accent = if (isOtp) glass.accentCyan else glass.accentViolet
     val maxLength = exactLength ?: 6
-    val canSubmit = !busy &&
+    // Jumlah kotak: pasti bila panjang diketahui; PIN baru/PIN lama
+    // tanpa metadata mulai 4 kotak lalu tumbuh mengikuti ketikan.
+    val boxCount = exactLength ?: entered.length.coerceIn(4, 6)
+    val autoSubmit = exactLength != null
+    val canSubmit = !busy && !inputLocked && phase == HiddenPinPadPhase.IDLE &&
         if (exactLength != null) entered.length == exactLength else entered.length in 4..6
+    val keysEnabled = !busy && !inputLocked && phase == HiddenPinPadPhase.IDLE
+    // Lupa PIN/Batal tetap hidup saat lockout: itu jalan keluarnya.
+    val escapeEnabled = !busy && phase == HiddenPinPadPhase.IDLE
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val currentSessionEpoch by rememberUpdatedState(sessionEpoch)
+    fun startVerify() {
+        if (phase != HiddenPinPadPhase.IDLE || entered.isEmpty()) return
+        val submitted = entered
+        val epochAtStart = sessionEpoch
+        phase = HiddenPinPadPhase.VERIFYING
+        scope.launch {
+            val ok = try {
+                onSubmit(submitted)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            // Relock menang atas animasi sukses: bila aplikasi sudah
+            // di latar belakang (Home/ganti tab) saat verifikasi atau
+            // morph berjalan, transisi sukses tidak boleh membuka
+            // brankas dari belakang. Pengguna memasukkan PIN lagi.
+            val stillForeground = lifecycleOwner.lifecycle.currentState
+                .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            if (ok) {
+                phase = HiddenPinPadPhase.SUCCESS
+                delay(700L)
+                val foregroundAfterMorph = lifecycleOwner.lifecycle.currentState
+                    .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                phase = HiddenPinPadPhase.IDLE
+                updateEntered("")
+                if (stillForeground && foregroundAfterMorph &&
+                    epochAtStart == currentSessionEpoch
+                ) {
+                    onSuccessComplete(submitted)
+                }
+            } else {
+                phase = HiddenPinPadPhase.WRONG
+                delay(500L)
+                updateEntered("")
+                phase = HiddenPinPadPhase.IDLE
+                if (stillForeground && epochAtStart == currentSessionEpoch) {
+                    onFailureComplete(submitted)
+                }
+            }
+        }
+    }
+    // Lengkap = langsung verifikasi, tanpa tombol. Hanya saat panjang
+    // pasti; PIN baru 4-6 tetap pakai tombol karena pengguna yang
+    // menentukan panjangnya.
+    LaunchedEffect(entered, exactLength, busy, inputLocked) {
+        if (autoSubmit && !busy && !inputLocked && entered.length == exactLength &&
+            phase == HiddenPinPadPhase.IDLE
+        ) {
+            startVerify()
+        }
+    }
+    val shakeX = remember(title) { Animatable(0f) }
+    LaunchedEffect(phase) {
+        if (phase == HiddenPinPadPhase.WRONG) {
+            shakeX.animateTo(
+                0f,
+                keyframes {
+                    durationMillis = 420
+                    0f at 0
+                    -12f at 70
+                    12f at 140
+                    -8f at 210
+                    8f at 280
+                    0f at 420
+                }
+            )
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -4750,54 +4942,191 @@ private fun HiddenPinPad(
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(16.dp))
-        if (isOtp) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                repeat(6) { index ->
-                    val filled = index < entered.length
-                    val isNext = index == entered.length
-                    Box(
-                        modifier = Modifier
-                            .size(width = 38.dp, height = 50.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (filled) accent.copy(alpha = 0.20f)
-                                else glass.fieldSurface
-                            )
-                            .border(
-                                width = if (filled || isNext) 2.dp else 1.dp,
-                                color = if (filled || isNext) accent else glass.fieldBorder,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .testTag("hidden_otp_box_$index"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (filled) "•" else "",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
+        // Area kotak/circle tingginya tetap agar layout tidak melompat
+        // saat kotak melebur jadi lingkaran.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(76.dp)
+                .offset(x = shakeX.value.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (phase == HiddenPinPadPhase.VERIFYING ||
+                phase == HiddenPinPadPhase.SUCCESS
+            ) {
+                val checkScale by animateFloatAsState(
+                    targetValue = if (phase == HiddenPinPadPhase.SUCCESS) 1f else 0.7f,
+                    animationSpec = spring(
+                        dampingRatio = 0.45f,
+                        stiffness = 380f
+                    ),
+                    label = "hiddenPinCheckScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .graphicsLayer {
+                            scaleX = checkScale
+                            scaleY = checkScale
+                        }
+                        .shadow(
+                            elevation = 18.dp,
+                            shape = CircleShape,
+                            ambientColor = accent,
+                            spotColor = accent
+                        )
+                        .clip(CircleShape)
+                        .background(
+                            if (phase == HiddenPinPadPhase.SUCCESS) {
+                                Color(0xFF22C55E).copy(alpha = 0.22f)
+                            } else {
+                                accent.copy(alpha = 0.16f)
+                            }
+                        )
+                        .border(
+                            2.dp,
+                            if (phase == HiddenPinPadPhase.SUCCESS) {
+                                Color(0xFF22C55E)
+                            } else {
+                                accent
+                            },
+                            CircleShape
+                        )
+                        .testTag("hidden_pin_morph_circle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (phase == HiddenPinPadPhase.SUCCESS) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color(0xFF22C55E),
+                            modifier = Modifier.size(40.dp)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(34.dp),
                             color = accent,
-                            textAlign = TextAlign.Center
+                            strokeWidth = 3.dp
                         )
                     }
                 }
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                repeat(maxLength) { index ->
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (index < entered.length) accent
-                                else glass.fieldSurface
-                            )
-                            .border(1.dp, glass.fieldBorder, CircleShape)
-                    )
+            } else {
+                val boxWidth = when (boxCount) {
+                    4 -> 56.dp
+                    5 -> 48.dp
+                    else -> 42.dp
+                }
+                val boxHeight = when (boxCount) {
+                    4 -> 68.dp
+                    5 -> 62.dp
+                    else -> 56.dp
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(boxCount) { index ->
+                        val filled = index < entered.length
+                        val isActive = index == entered.length &&
+                            phase == HiddenPinPadPhase.IDLE
+                        val wrong = phase == HiddenPinPadPhase.WRONG
+                        val digitScale by animateFloatAsState(
+                            targetValue = if (filled) 1f else 0.6f,
+                            animationSpec = spring(
+                                dampingRatio = 0.42f,
+                                stiffness = 520f
+                            ),
+                            label = "hiddenPinDigitPop"
+                        )
+                        val boxScale by animateFloatAsState(
+                            targetValue = if (isActive) 1.05f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.6f,
+                                stiffness = 420f
+                            ),
+                            label = "hiddenPinBoxScale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(width = boxWidth, height = boxHeight)
+                                .graphicsLayer {
+                                    scaleX = boxScale
+                                    scaleY = boxScale
+                                }
+                                .shadow(
+                                    elevation = if (isActive || wrong) 14.dp else 0.dp,
+                                    shape = RoundedCornerShape(14.dp),
+                                    ambientColor = if (wrong) {
+                                        glass.statusError
+                                    } else {
+                                        accent
+                                    },
+                                    spotColor = if (wrong) {
+                                        glass.statusError
+                                    } else {
+                                        accent
+                                    }
+                                )
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    when {
+                                        wrong -> glass.statusError.copy(alpha = 0.18f)
+                                        filled -> accent.copy(alpha = 0.20f)
+                                        else -> glass.fieldSurface
+                                    }
+                                )
+                                .border(
+                                    width = if (filled || isActive || wrong) 2.dp else 1.dp,
+                                    color = when {
+                                        wrong -> glass.statusError
+                                        filled || isActive -> accent
+                                        else -> glass.fieldBorder
+                                    },
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .testTag(
+                                    if (isOtp) "hidden_otp_box_$index"
+                                    else "hidden_pin_box_$index"
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (filled) {
+                                Text(
+                                    if (isOtp) entered[index].toString() else "•",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (wrong) glass.statusError else accent,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = digitScale
+                                        scaleY = digitScale
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
-        if (error != null) {
+        val statusText = when (phase) {
+            HiddenPinPadPhase.VERIFYING ->
+                com.example.ui.tr("Memeriksa…", "Checking…")
+            HiddenPinPadPhase.SUCCESS ->
+                successLabel ?: com.example.ui.tr("Benar!", "Correct!")
+            else -> null
+        }
+        if (statusText != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                statusText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (phase == HiddenPinPadPhase.SUCCESS) {
+                    Color(0xFF22C55E)
+                } else {
+                    glass.textSecondary
+                },
+                textAlign = TextAlign.Center
+            )
+        }
+        if (error != null && phase != HiddenPinPadPhase.SUCCESS) {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 error,
@@ -4820,12 +5149,49 @@ private fun HiddenPinPad(
                     if (key.isEmpty()) {
                         Spacer(modifier = Modifier.size(64.dp))
                     } else {
+                        val interaction = remember(key) { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        val keyScale by animateFloatAsState(
+                            targetValue = if (pressed) 0.9f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.5f,
+                                stiffness = 600f
+                            ),
+                            label = "hiddenPinKeyScale"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(64.dp)
+                                .graphicsLayer {
+                                    scaleX = keyScale
+                                    scaleY = keyScale
+                                }
+                                .shadow(
+                                    elevation = if (pressed) 16.dp else 0.dp,
+                                    shape = CircleShape,
+                                    ambientColor = accent,
+                                    spotColor = accent
+                                )
+                                .graphicsLayer {
+                                    alpha = if (keysEnabled) 1f else 0.45f
+                                }
                                 .frostedGlassSurface(CircleShape, glass.glassSurface)
                                 .clip(CircleShape)
-                                .clickable(enabled = !busy) {
+                                .background(
+                                    if (pressed) accent.copy(alpha = 0.28f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = if (pressed) 2.dp else 0.dp,
+                                    color = if (pressed) accent else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    enabled = keysEnabled
+                                ) {
+                                    onDigitEdited()
                                     updateEntered(
                                         when {
                                             key == "del" -> entered.dropLast(1)
@@ -4856,35 +5222,19 @@ private fun HiddenPinPad(
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
-        if (busy) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    color = accent,
-                    strokeWidth = 2.dp
-                )
-                Text(
-                    com.example.ui.tr("Memeriksa…", "Checking…"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = glass.textSecondary
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+        if (!autoSubmit) {
+            LiquidGlassButton(
+                text = if (busy) {
+                    com.example.ui.tr("Membuka…", "Opening…")
+                } else {
+                    submitLabel
+                },
+                icon = if (isOtp) Icons.AutoMirrored.Filled.Send else Icons.Default.Lock,
+                enabled = canSubmit,
+                testTag = "btn_hidden_pin_submit",
+                onClick = { startVerify() }
+            )
         }
-        LiquidGlassButton(
-            text = if (busy) {
-                com.example.ui.tr("Membuka…", "Opening…")
-            } else {
-                submitLabel
-            },
-            icon = if (isOtp) Icons.AutoMirrored.Filled.Send else Icons.Default.Lock,
-            enabled = canSubmit,
-            testTag = "btn_hidden_pin_submit",
-            onClick = { onSubmit(entered) }
-        )
         if (extraActionLabel != null && onExtraAction != null) {
             Spacer(modifier = Modifier.height(6.dp))
             TextButton(
@@ -4894,11 +5244,11 @@ private fun HiddenPinPad(
                     updateEntered("")
                     onExtraAction()
                 },
-                enabled = !busy && extraActionEnabled
+                enabled = escapeEnabled && extraActionEnabled
             ) {
                 Text(
                     extraActionLabel,
-                    color = if (!busy && extraActionEnabled) {
+                    color = if (escapeEnabled && extraActionEnabled) {
                         accent
                     } else {
                         glass.textSecondary
@@ -4907,7 +5257,7 @@ private fun HiddenPinPad(
             }
         }
         if (onCancel != null) {
-            TextButton(onClick = onCancel, enabled = !busy) {
+            TextButton(onClick = onCancel, enabled = escapeEnabled) {
                 Text(com.example.ui.tr("Batal", "Cancel"), color = glass.textSecondary)
             }
         }
