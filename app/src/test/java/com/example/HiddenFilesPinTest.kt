@@ -11,6 +11,7 @@ import com.example.security.VerifiedBotConfig
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -282,5 +283,40 @@ class HiddenFilesPinTest {
             HiddenFilesPinManager.OtpVerifyResult.ExpiredOrNone,
             manager.verifyOtp("123456")
         )
+    }
+
+    @Test
+    fun pinLengthMetadataForBoxes() = runBlocking {
+        val (manager, _, _) = manager()
+        assertNull(manager.pinLength())
+        manager.setPin("135790")
+        assertEquals(6, manager.pinLength())
+        manager.setPin("1357")
+        assertEquals(4, manager.pinLength())
+        // Siklus kedua: salah lalu benar tetap membuka dan panjang utuh.
+        assertTrue(manager.verifyPin("9999") is HiddenFilesPinManager.PinResult.Wrong)
+        assertEquals(
+            HiddenFilesPinManager.PinResult.Success,
+            manager.verifyPin("1357")
+        )
+        assertEquals(4, manager.pinLength())
+        manager.disablePin()
+        assertNull(manager.pinLength())
+    }
+
+    @Test
+    fun legacyPinLearnsLengthOnFirstVerify() = runBlocking {
+        val (manager, store, _) = manager()
+        manager.setPin("13579")
+        // PIN lama: metadata panjang belum ada di vault.
+        val slot = org.json.JSONObject(store.getVaultSlot("hidden_files_pin")!!)
+        slot.remove("pinLength")
+        store.putVaultSlot("hidden_files_pin", slot.toString())
+        assertNull(manager.pinLength())
+        assertEquals(
+            HiddenFilesPinManager.PinResult.Success,
+            manager.verifyPin("13579")
+        )
+        assertEquals(5, manager.pinLength())
     }
 }
