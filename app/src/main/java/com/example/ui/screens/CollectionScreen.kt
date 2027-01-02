@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -67,8 +68,8 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Edit
@@ -169,6 +170,7 @@ import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidHorizontalChipRow
 import com.example.ui.components.LiquidStatusPill
+import com.example.ui.components.liquidPressFeedback
 import com.example.ui.components.frostedGlassSurface
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.ui.theme.LocalLowEndRenderMode
@@ -434,7 +436,14 @@ sealed class CollectionRowItem(val key: String) {
     data class DateHeader(
         val dateText: String,
         val count: Int,
-        val timestamp: Long
+        val timestamp: Long,
+        // ID item tanggal ini saja (yang tampil terfilter), untuk lingkaran
+        // pilih-per-tanggal di mode Pilih Banyak. Hanya ID, bukan entitas,
+        // agar baris header tetap ringan.
+        val itemIds: List<String> = emptyList(),
+        // Kunci hari stabil (yyyyMMdd) untuk testTag; tidak tergantung
+        // bahasa label tanggal yang tampil.
+        val dayKey: String = ""
     ) : CollectionRowItem("header_$dateText")
 
     data class GridRow(
@@ -589,7 +598,22 @@ internal fun buildCollectionSnapshot(
     val result = ArrayList<CollectionRowItem>(filteredCount + dateGroups.size)
     dateGroups.forEach { (dateHeader, dayCells) ->
         val firstTs = dayCells.firstOrNull()?.item?.effectiveGalleryTimestamp ?: 0L
-        result.add(CollectionRowItem.DateHeader(dateHeader, dayCells.size, firstTs))
+        cal.timeInMillis = firstTs
+        val dayKey = "%04d%02d%02d".format(
+            Locale.US,
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+        result.add(
+            CollectionRowItem.DateHeader(
+                dateText = dateHeader,
+                count = dayCells.size,
+                timestamp = firstTs,
+                itemIds = dayCells.map { it.item.id },
+                dayKey = dayKey
+            )
+        )
         if (isGridView) {
             var idx = 0
             while (idx < dayCells.size) {
@@ -629,6 +653,97 @@ internal fun buildCollectionSnapshot(
     )
 }
 
+/** Keadaan lingkaran pilih-per-tanggal di header tanggal Koleksi. */
+internal enum class DateSelectionState { EMPTY, PARTIAL, FULL }
+
+/**
+ * Lingkaran kecil pilih-semua-per-tanggal (mode Pilih Banyak saja):
+ * kosong = belum ada yang dipilih tanggal ini, titik tengah = sebagian,
+ * centang penuh = semua item tanggal ini terpilih. Visual 25dp di dalam
+ * area sentuh 44dp agar tetap mudah diketuk tanpa memenuhi header.
+ * Ketuk saat sebagian melengkapi tanggal ini; ketuk saat penuh melepas
+ * tanggal ini saja (pilihan tanggal lain tidak disentuh).
+ */
+@Composable
+private fun DateSelectionCircle(
+    state: DateSelectionState,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val glass = LocalLiquidGlassColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val description = when (state) {
+        DateSelectionState.EMPTY -> tr(
+            "Pilih semua item tanggal ini",
+            "Select all items on this date"
+        )
+        DateSelectionState.PARTIAL -> tr(
+            "Sebagian item tanggal ini terpilih, ketuk untuk memilih semuanya",
+            "Some items on this date are selected, tap to select all of them"
+        )
+        DateSelectionState.FULL -> tr(
+            "Semua item tanggal ini terpilih, ketuk untuk membatalkan tanggal ini",
+            "All items on this date are selected, tap to deselect this date"
+        )
+    }
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Checkbox,
+                onClick = onClick
+            )
+            .semantics { contentDescription = description }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(25.dp)
+                .liquidPressFeedback(
+                    interactionSource = interactionSource,
+                    shape = CircleShape
+                )
+                .clip(CircleShape)
+                .background(
+                    when (state) {
+                        DateSelectionState.EMPTY -> glass.fieldSurface
+                        DateSelectionState.PARTIAL ->
+                            glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.16f)
+                        DateSelectionState.FULL -> glass.accentCyan
+                    }
+                )
+                .border(
+                    width = 1.5.dp,
+                    color = when (state) {
+                        DateSelectionState.EMPTY -> glass.textSecondary.copy(alpha = 0.65f)
+                        DateSelectionState.PARTIAL, DateSelectionState.FULL -> glass.accentCyan
+                    },
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            when (state) {
+                DateSelectionState.EMPTY -> Unit
+                DateSelectionState.PARTIAL -> Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(glass.accentCyan)
+                )
+                DateSelectionState.FULL -> Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = glass.onAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun CollectionScreen(
     items: List<BackupItemEntity>,
@@ -658,7 +773,9 @@ fun CollectionScreen(
     selectedItemIds: Set<String> = emptySet(),
     onEnterMultiSelect: (BackupItemEntity) -> Unit = {},
     onToggleItemSelection: (BackupItemEntity) -> Unit = {},
-    onSelectAllClick: (List<BackupItemEntity>) -> Unit = {},
+    onToggleDateSelection: (List<String>) -> Unit = {},
+    onHideSelectedClick: () -> Unit = {},
+    isHideInFlight: Boolean = false,
     onExitMultiSelect: () -> Unit = {},
     onBatchDeleteClick: () -> Unit = {},
     // v1.5.0-beta.1: Love + folder custom (pengelompokan di app saja)
@@ -832,8 +949,6 @@ fun CollectionScreen(
 
         // Header: Mode Pilih Banyak File (Multi-Select) vs Header Standar Galeri & Sortir
         if (isMultiSelectMode) {
-            val visibleItems = snapshot.visibleItems
-            val allVisibleSelected = visibleItems.isNotEmpty() && visibleItems.all { it.id in selectedItemIds }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -886,30 +1001,40 @@ fun CollectionScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Mata tertutup: masukkan yang dipilih ke File
+                    // Tersembunyi (menggantikan Pilih Semua global;
+                    // pemilihan per tanggal lewat lingkaran di header
+                    // tanggal). Mati bila belum ada pilihan atau proses
+                    // menyembunyikan sedang berjalan.
                     IconButton(
-                        onClick = { onSelectAllClick(visibleItems) },
-                        enabled = visibleItems.isNotEmpty(),
+                        onClick = onHideSelectedClick,
+                        enabled = selectedItemIds.isNotEmpty() && !isHideInFlight,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (allVisibleSelected) {
-                                    glass.accentCyan.copy(alpha = if (glass.isDark) 0.22f else 0.14f)
-                                } else {
-                                    glass.fieldSurface
-                                }
-                            )
+                            .background(glass.fieldSurface)
                             .border(
                                 width = 1.dp,
-                                color = if (allVisibleSelected) glass.accentCyan else glass.fieldBorder,
+                                color = if (selectedItemIds.isNotEmpty() && !isHideInFlight) {
+                                    glass.accentCyan.copy(alpha = 0.65f)
+                                } else {
+                                    glass.fieldBorder
+                                },
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .testTag("btn_select_all_collection")
+                            .testTag("btn_hide_selected_collection")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.DoneAll,
-                            contentDescription = if (allVisibleSelected) tr("Batal Pilih Semua", "Deselect All") else tr("Pilih Semua yang Tampil", "Select All Visible"),
-                            tint = if (allVisibleSelected) glass.accentCyan else glass.textPrimary
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = tr(
+                                "Masukkan yang dipilih ke File Tersembunyi",
+                                "Move selected to Hidden Files"
+                            ),
+                            tint = if (selectedItemIds.isNotEmpty() && !isHideInFlight) {
+                                glass.accentCyan
+                            } else {
+                                glass.textSecondary
+                            }
                         )
                     }
 
@@ -1411,19 +1536,41 @@ fun CollectionScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 6.dp, bottom = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = row.dateText,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = glass.accentCyan
+                                            color = glass.accentCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = tr("${row.count} item", "${row.count} items"),
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = glass.textSecondary
+                                            color = glass.textSecondary,
+                                            maxLines = 1
                                         )
+                                        if (isMultiSelectMode && row.itemIds.isNotEmpty()) {
+                                            val selectedInDate = row.itemIds.count {
+                                                it in selectedItemIds
+                                            }
+                                            DateSelectionCircle(
+                                                state = when {
+                                                    selectedInDate == 0 ->
+                                                        DateSelectionState.EMPTY
+                                                    selectedInDate >= row.itemIds.size ->
+                                                        DateSelectionState.FULL
+                                                    else -> DateSelectionState.PARTIAL
+                                                },
+                                                onClick = {
+                                                    onToggleDateSelection(row.itemIds)
+                                                },
+                                                testTag = "btn_toggle_date_${row.dayKey}"
+                                            )
+                                        }
                                     }
                                 }
 
