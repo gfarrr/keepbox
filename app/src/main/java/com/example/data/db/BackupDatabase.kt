@@ -602,11 +602,44 @@ interface BackupDao {
     @Query("DELETE FROM collection_hidden_items WHERE itemKey = :itemKey")
     suspend fun deleteCollectionHiddenItem(itemKey: String)
 
+    // Hapus massal kunci tersembunyi (Urungkan sembunyi massal).
+    // Pemanggil wajib memecah daftar menjadi potongan <= 900 kunci agar
+    // tidak melewati batas variabel SQLite perangkat lama.
+    @Query("DELETE FROM collection_hidden_items WHERE itemKey IN (:itemKeys)")
+    suspend fun deleteCollectionHiddenItems(itemKeys: List<String>)
+
     @Query("SELECT * FROM collection_hidden_items ORDER BY hiddenAt DESC")
     suspend fun getAllCollectionHiddenItems(): List<CollectionHiddenItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCollectionHiddenItems(hidden: List<CollectionHiddenItemEntity>)
+
+    /**
+     * Sisipkan kunci tersembunyi massal dalam satu transaksi, dipecah
+     * 400 baris per INSERT (2 variabel per baris = 800, di bawah batas
+     * 999 variabel SQLite lama). Gagal di tengah = tidak ada yang
+     * setengah tersembunyi.
+     */
+    @Transaction
+    suspend fun insertCollectionHiddenItemsChunked(
+        hidden: List<CollectionHiddenItemEntity>
+    ) {
+        hidden.chunked(400).forEach { chunk ->
+            insertCollectionHiddenItems(chunk)
+        }
+    }
+
+    /**
+     * Hapus kunci tersembunyi massal (Urungkan) dalam satu transaksi,
+     * dipecah 900 kunci per DELETE IN (...) agar di bawah batas
+     * variabel SQLite lama.
+     */
+    @Transaction
+    suspend fun deleteCollectionHiddenItemsChunked(itemKeys: List<String>) {
+        itemKeys.chunked(900).forEach { chunk ->
+            deleteCollectionHiddenItems(chunk)
+        }
+    }
 
     @Query("DELETE FROM collection_hidden_items")
     suspend fun deleteAllCollectionHiddenItems()
