@@ -12,11 +12,19 @@ awalnya app ini kubuat karena aku pengen backup foto & file jalan sendiri di lat
 
 ## download
 
-ambil versi resmi terbaru di sini (sekarang **v2.1.2** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
+ambil versi resmi terbaru di sini (sekarang **v2.1.5** ya). website-nya juga ada di https://keepbox-gfar.vercel.app/ kalau mau lihat-lihat dulu:
 
 **[download Keepbox (releases)](https://github.com/gfarrr/keepbox/releases/latest)**
 
 install apk-nya seperti biasa. habis install atau update, buka app-nya sekali dulu ya, biar backup latar belakangnya bisa jalan sendiri setelahnya.
+
+## yang baru di v2.1.5
+
+- **PIN dan kode telegram jadi kotak kaca** — kotaknya ngikutin panjang PIN kamu (4/5/6), kode telegram selalu 6 kotak. digit masuk ada pop-nya, kotak aktif nyala warna tema, lengkap langsung diperiksa: benar melebur jadi centang hijau, salah goyang merah terus kosong lagi. keamanannya tetap sama persis, cuma ganti pakaian.
+- **tombol terasa hidup** — tombol utama, chip, tab segmen, dan kartu menyusut dikit + glow warna tema pas ditekan, baliknya spring halus. knob switch meregang pas meluncur, hati Love pop, play/pause morph. mode performa tetap ringan tanpa glow.
+- **pilih per tanggal di Koleksi** — di mode Pilih Banyak tiap tanggal ada bulatan kecil di samping jumlah item: sekali ketuk semua file tanggal itu kepilih, ketuk lagi batal, tanggal lain nggak ikut.
+- **sembunyikan banyak file sekali jalan** — tombol Pilih Semua diganti mata tertutup buat masukin semua yang kepilih ke File Tersembunyi, termasuk yang belum ter-backup, lengkap sama tombol Urungkan. lagu yang lagi diputar/antre nggak ikut kesembunyi.
+- unduh asli pintar, widget, apk 41,4 MB, dan kawan-kawannya dari v2.1.2 di bawah ini tetap ada.
 
 ## yang baru di v2.1.2
 
