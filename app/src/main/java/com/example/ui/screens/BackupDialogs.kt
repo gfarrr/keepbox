@@ -253,6 +253,8 @@ import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidStatusPill
 import com.example.ui.components.frostedGlassSurface
+import com.example.ui.components.liquidPopOnChange
+import com.example.ui.components.liquidPressFeedback
 import com.example.ui.theme.LiquidElectricCyan
 import com.example.ui.theme.LocalLiquidGlassColors
 import java.text.SimpleDateFormat
@@ -830,7 +832,8 @@ fun InAppMediaPreviewDialog(
                                 } else {
                                     tr("Tandai Love", "Mark as Love")
                                 },
-                                tint = if (isFavorite) Color(0xFFF472B6) else glass.textPrimary
+                                tint = if (isFavorite) Color(0xFFF472B6) else glass.textPrimary,
+                                modifier = Modifier.liquidPopOnChange(isFavorite)
                             )
                         }
                         IconButton(
@@ -3975,16 +3978,26 @@ fun InAppMusicPlayerView(
                         tint = if (hasPreviousTrack) glass.textPrimary else glass.textSecondary.copy(alpha = 0.35f)
                     )
                 }
+                val playInteraction = remember { MutableInteractionSource() }
                 val playSecondStop = if (glass.edgeShimmer) glass.accentViolet
                     else lerp(animatedAccent, glass.accentViolet, 0.45f)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(64.dp)
+                        .liquidPressFeedback(
+                            interactionSource = playInteraction,
+                            pressedScale = 0.92f,
+                            shape = CircleShape,
+                            glowColor = animatedAccent
+                        )
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(animatedAccent, playSecondStop)))
                         .border(1.5.dp, rimBrush, CircleShape)
-                        .clickable {
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null
+                        ) {
                             if (isManagedByBackgroundEngine && onTogglePlayPause != null) {
                                 onTogglePlayPause()
                             } else if (resolveExoEffectivePlaying(exoPlayer)) {
@@ -4007,12 +4020,29 @@ fun InAppMusicPlayerView(
                         }
                         .testTag("btn_music_play_pause")
                 ) {
-                    Icon(
-                        if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (effectiveIsPlaying) "Pause" else tr("Putar", "Play"),
-                        tint = if (animatedAccent.luminance() > 0.34f) Color(0xFF0A0F18) else Color(0xFFF8FAFC),
-                        modifier = Modifier.size(32.dp)
-                    )
+                    AnimatedContent(
+                        targetState = effectiveIsPlaying,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(durationMillis = 140)) +
+                                scaleIn(
+                                    initialScale = 0.7f,
+                                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f)
+                                )) togetherWith
+                                (fadeOut(animationSpec = tween(durationMillis = 100)) +
+                                    scaleOut(
+                                        targetScale = 0.7f,
+                                        animationSpec = tween(durationMillis = 100)
+                                    ))
+                        },
+                        label = "music_play_pause_morph"
+                    ) { playing ->
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) "Pause" else tr("Putar", "Play"),
+                            tint = if (animatedAccent.luminance() > 0.34f) Color(0xFF0A0F18) else Color(0xFFF8FAFC),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { onNextTrack?.invoke() },
